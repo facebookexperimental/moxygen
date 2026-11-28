@@ -35,6 +35,13 @@ DEFINE_uint64(
     conn_window,
     16 * 1024 * 1024,
     "Connection flow control window in bytes; 0 keeps the mvfst default");
+DEFINE_bool(
+    fc_time_based_updates,
+    false,
+    "True restores the mvfst default of also sending a flow control update "
+    "whenever more than two RTTs have passed since the last one; false turns "
+    "those off, as Meta's mobile clients do, leaving only the update once "
+    "half a window is consumed");
 
 // Constants for moq-test scheme parameters
 constexpr uint64_t kStartGroup = 0;
@@ -111,6 +118,7 @@ folly::coro::Task<void> SubscriberState::connect() {
           if (FLAGS_conn_window > 0) {
             ts.advertisedInitialConnectionFlowControlWindow = FLAGS_conn_window;
           }
+          ts.disableFlowControlTimeBasedUpdates = !FLAGS_fc_time_based_updates;
           return ts;
         }(),
         getMoqtProtocols(FLAGS_versions, true));
