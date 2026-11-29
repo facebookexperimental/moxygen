@@ -3736,6 +3736,8 @@ void MoQSession::start() {
     startControlWriteLoop(controlStream.writeHandle);
 
     proxygen::WebTransport::StreamData streamData{nullptr, false};
+    // The loop outlives the call, so it starts without the caller's context.
+    folly::RequestContextScopeGuard guard;
     co_withExecutor(
         exec_.get(),
         co_withCancellation(
@@ -4793,6 +4795,8 @@ MoQSession::SendRequestResult MoQSession::sendRequest(
     setOnPeerTermination(control, std::move(onPeerTermination));
     auto mergedToken = folly::cancellation_token_merge(
         cancellationSource_.getToken(), control->getReadCancelToken());
+    // The loop outlives the call, so it starts without the caller's context.
+    folly::RequestContextScopeGuard guard;
     co_withExecutor(
         exec_.get(),
         co_withCancellation(
