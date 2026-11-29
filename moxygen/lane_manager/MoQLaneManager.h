@@ -83,6 +83,7 @@ class MoQLaneManager : public std::enable_shared_from_this<MoQLaneManager> {
   class LaneConsumer;
   class PendingSubscription;
   class VirtualHandle;
+  struct LaneEntry;
   struct SubscriptionSet;
 
   static Publisher::SubscribeResult makeSubscribeError(
@@ -90,25 +91,27 @@ class MoQLaneManager : public std::enable_shared_from_this<MoQLaneManager> {
       RequestErrorCode code,
       std::string reason);
   bool isCurrent(const SubscriptionSet& set) const;
-  SwitchingSet readyLanes(const SubscriptionSet& set, const SwitchingSet& lanes)
-      const;
-  bool liveLaneReady(const SubscriptionSet& set);
-  SwitchingSet readyReplacementLanes(
+  static SwitchingSet readyLanes(
+      const SubscriptionSet& set,
+      const SwitchingSet& lanes);
+  static bool liveLaneReady(const SubscriptionSet& set);
+  static SwitchingSet readyReplacementLanes(
       const SubscriptionSet& set,
       const SwitchingSet& lanes);
   static void finishSelection(SubscriptionSet& set);
   static void onLaneReady(
       std::weak_ptr<MoQLaneManager> manager,
       std::weak_ptr<SubscriptionSet> set,
-      const std::string& lane);
-
-  static folly::coro::Task<void> startSubscription(
-      std::shared_ptr<ManagedSubscription> subscription,
+      std::weak_ptr<LaneEntry> lane);
+  static void onLaneFailure(
+      std::weak_ptr<MoQLaneManager> manager,
       std::weak_ptr<SubscriptionSet> set,
-      std::string lane);
+      std::weak_ptr<LaneEntry> lane,
+      const MoQPublishError& error);
+
   std::shared_ptr<ManagedSubscription> makeSubscription(
       SubscriptionSet& set,
-      std::string lane);
+      const std::shared_ptr<LaneEntry>& lane);
   void onCatalogUpdate();
   void ensureSubscriptions(SubscriptionSet& set, const SwitchingSet& lanes);
 
@@ -116,7 +119,7 @@ class MoQLaneManager : public std::enable_shared_from_this<MoQLaneManager> {
   folly::Expected<std::shared_ptr<SubgroupConsumer>, MoQPublishError>
   beginSubgroup(
       SubscriptionSet& set,
-      std::string_view lane,
+      const std::shared_ptr<LaneEntry>& lane,
       uint64_t group,
       uint64_t subgroup,
       Priority priority,
@@ -124,7 +127,9 @@ class MoQLaneManager : public std::enable_shared_from_this<MoQLaneManager> {
   void expireHold(SubscriptionSet& set);
   // Ends `set` with PUBLISH_DONE, after the current callback returns.
   void fail(SubscriptionSet& set, const MoQPublishError& error);
-  void laneUnavailable(SubscriptionSet& set, std::string_view lane);
+  void laneUnavailable(
+      SubscriptionSet& set,
+      const std::shared_ptr<LaneEntry>& lane);
   // Ends `set` if it is still its role's; the lanes are UNSUBSCRIBEd.
   void unsubscribe(const SubscriptionSet& set);
   void close(SubscriptionSet& set);
