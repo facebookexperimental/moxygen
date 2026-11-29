@@ -24,8 +24,10 @@
 
 #include <algorithm>
 #include <array>
+#include <functional>
 #include <random>
 #include <stdexcept>
+#include <tuple>
 #include <utility>
 
 namespace moxygen::lane_manager { namespace {
@@ -319,6 +321,173 @@ class LaneManagerTest : public testing::Test {
   std::vector<FullTrackName> upstreamSubscriptions_;
   std::vector<FullTrackName> upstreamFetches_;
 };
+
+class LaneManagerCatalogTerminalTest : public LaneManagerTest {
+ public:
+  using Terminal = std::pair<uint64_t, PublishDoneStatusCode>;
+
+  folly::Expected<folly::Unit, MoQPublishError> publishCatalogDone(
+      PublishDoneStatusCode status) {
+    return lanes_.at("catalog")->publishDone(
+        PublishDone{
+            handles_.at("catalog")->subscribeOk().requestID,
+            status,
+            0,
+            "catalog test"});
+  }
+
+  folly::Expected<folly::Unit, MoQPublishError> recordCatalogTerminal(
+      const PublishDone& done) {
+    catalogTerminals_.emplace_back(done.requestID.value, done.statusCode);
+    return folly::unit;
+  }
+
+  bool hasCatalogTerminals(size_t count) const {
+    return catalogTerminals_.size() >= count;
+  }
+
+  folly::coro::Task<Publisher::FetchResult> answerCatalogWithoutObject(
+      const Fetch& fetch,
+      std::shared_ptr<FetchConsumer> /*consumer*/) {
+    upstreamFetches_.push_back(fetch.fullTrackName);
+    catalogFetchStarted_.setValue();
+    return folly::coro::makeTask<Publisher::FetchResult>(emptyCatalogFetch_);
+  }
+
+  folly::coro::Task<
+      std::tuple<Publisher::SubscribeResult, Publisher::FetchResult>>
+  endCatalogBeforeInitialReady() {
+    auto request = SubscribeRequest::make(FullTrackName{kBroadcast, "r--abr"});
+    request.requestID = 1;
+    auto subscribing =
+        folly::coro::co_withExecutor(
+            executor_.get(),
+            manager_->subscribe(
+                std::move(request), client_, Role::Video, policy_))
+            .start();
+    co_await catalogFetchStarted_.getFuture();
+
+    Fetch fetch(RequestID(3), RequestID(1), 0, FetchType::RELATIVE_JOINING);
+    fetch.fullTrackName = FullTrackName{kBroadcast, "r--abr"};
+    auto fetching = folly::coro::co_withExecutor(
+                        executor_.get(),
+                        manager_->fetch(
+                            std::move(fetch),
+                            std::make_shared<NiceMock<MockFetchConsumer>>(),
+                            Role::Video))
+                        .start();
+    co_await folly::coro::co_reschedule_on_current_executor;
+    EXPECT_FALSE(laneFetch_);
+    EXPECT_TRUE(
+        publishCatalogDone(PublishDoneStatusCode::TRACK_ENDED).hasValue());
+
+    auto subscribed = co_await std::move(subscribing);
+    auto fetched = co_await std::move(fetching);
+    co_return std::make_tuple(std::move(subscribed), std::move(fetched));
+  }
+
+ protected:
+  folly::coro::SharedPromise<void> catalogFetchStarted_;
+  std::shared_ptr<MockFetchHandle> emptyCatalogFetch_;
+  std::vector<Terminal> catalogTerminals_;
+};
+
+TEST_F(LaneManagerCatalogTerminalTest, TrackEndClosesBothRolesExactlyOnce) {
+  auto video = subscribe(Role::Video, 1);
+  ASSERT_TRUE(video.hasValue());
+  auto audio = subscribe(Role::Audio, 2);
+  ASSERT_TRUE(audio.hasValue());
+  for (const auto& lane : {"video0", "video1", "audio0"}) {
+    EXPECT_CALL(*handles_.at(lane), unsubscribe()).Times(1);
+  }
+  EXPECT_CALL(*client_, publishDone(_))
+      .Times(2)
+      .WillRepeatedly(
+          Invoke(this, &LaneManagerCatalogTerminalTest::recordCatalogTerminal));
+
+  EXPECT_TRUE(
+      publishCatalogDone(PublishDoneStatusCode::TRACK_ENDED).hasValue());
+  EXPECT_TRUE(
+      publishCatalogDone(PublishDoneStatusCode::TRACK_ENDED).hasValue());
+  ASSERT_TRUE(
+      run(folly::coro::timeout(
+          waitUntil(
+              std::bind_front(
+                  &LaneManagerCatalogTerminalTest::hasCatalogTerminals,
+                  this,
+                  size_t{2})),
+          5s)));
+
+  std::sort(catalogTerminals_.begin(), catalogTerminals_.end());
+  EXPECT_EQ(
+      catalogTerminals_,
+      (std::vector<Terminal>{
+          {1, PublishDoneStatusCode::TRACK_ENDED},
+          {2, PublishDoneStatusCode::TRACK_ENDED}}));
+  auto rejected = subscribe(Role::Video, 3);
+  ASSERT_TRUE(rejected.hasError());
+  EXPECT_EQ(rejected.error().errorCode, RequestErrorCode::DOES_NOT_EXIST);
+  video.value()->unsubscribe();
+  audio.value()->unsubscribe();
+}
+
+TEST_F(
+    LaneManagerCatalogTerminalTest,
+    TrackEndUnblocksInitialSubscribeAndJoiningFetch) {
+  emptyCatalogFetch_ = std::make_shared<NiceMock<MockFetchHandle>>(FetchOk{});
+  EXPECT_CALL(*emptyCatalogFetch_, fetchCancel()).Times(1);
+  EXPECT_CALL(
+      *proxy_,
+      fetch(
+          testing::Field(
+              &Fetch::fullTrackName, FullTrackName{kBroadcast, "catalog"}),
+          _))
+      .WillOnce(Invoke(
+          this, &LaneManagerCatalogTerminalTest::answerCatalogWithoutObject));
+  EXPECT_CALL(*client_, publishDone(_)).Times(0);
+
+  auto [subscribed, fetched] =
+      run(folly::coro::timeout(endCatalogBeforeInitialReady(), 5s));
+
+  ASSERT_TRUE(subscribed.hasError());
+  EXPECT_EQ(subscribed.error().errorCode, RequestErrorCode::DOES_NOT_EXIST);
+  ASSERT_TRUE(fetched.hasError());
+  EXPECT_EQ(fetched.error().errorCode, FetchErrorCode::DOES_NOT_EXIST);
+  EXPECT_FALSE(laneFetch_);
+  EXPECT_EQ(
+      upstreamSubscriptions_,
+      (std::vector<FullTrackName>{FullTrackName{kBroadcast, "catalog"}}));
+}
+
+TEST_F(LaneManagerCatalogTerminalTest, TransientEndKeepsBothRolesLive) {
+  auto video = subscribe(Role::Video, 1);
+  ASSERT_TRUE(video.hasValue());
+  auto audio = subscribe(Role::Audio, 2);
+  ASSERT_TRUE(audio.hasValue());
+  auto catalog =
+      std::dynamic_pointer_cast<ManagedSubscription>(lanes_.at("catalog"));
+  ASSERT_TRUE(catalog);
+  publish("video0", 6);
+  publish("audio0", 6);
+  EXPECT_CALL(*client_, publishDone(_)).Times(0);
+
+  EXPECT_TRUE(publishCatalogDone(PublishDoneStatusCode::GOING_AWAY).hasValue());
+  ASSERT_TRUE(run(folly::coro::timeout(catalog->subscribe(), 5s)).hasValue());
+  publish("video0", 7);
+  publish("audio0", 7);
+
+  EXPECT_EQ(subscribeAttempts_.at("catalog"), 2);
+  EXPECT_EQ(subscribeAttempts_.at("video0"), 1);
+  EXPECT_EQ(subscribeAttempts_.at("video1"), 1);
+  EXPECT_EQ(subscribeAttempts_.at("audio0"), 1);
+  EXPECT_EQ(
+      sent_,
+      (std::vector<Sent>{
+          {6, "video0", "v0"},
+          {6, "audio0", "a0"},
+          {7, "video0", ""},
+          {7, "audio0", ""}}));
+}
 
 const std::string kBitrateCatalog = R"({"tracks":[
 {"name":"video0","role":"video","altGroup":0,"codec":"avc1","bitrate":300000,"initRef":"v0"},

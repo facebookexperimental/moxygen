@@ -45,6 +45,11 @@ class CatalogReader {
   std::optional<FetchError> error() const;
   void close();
   void setUpdateCallback(std::function<void()> onUpdate);
+  void setTerminalCallback(
+      std::function<void(PublishDoneStatusCode)> onTerminal);
+  std::optional<PublishDoneStatusCode> terminalStatus() const {
+    return terminalStatus_;
+  }
 
   // The role's lanes that share its first track's altGroup.
   const SwitchingSet* switchingSet(Role role) const;
@@ -69,7 +74,7 @@ class CatalogReader {
       RequestID requestID);
   void fail(FetchError error);
   void onCatalog(AbsoluteLocation location, Payload payload);
-  void onSubscriptionDone();
+  void onSubscriptionDone(PublishDoneStatusCode statusCode);
 
   std::shared_ptr<Publisher> proxy_;
   FullTrackName track_;
@@ -80,7 +85,9 @@ class CatalogReader {
   std::chrono::milliseconds firstCatalogWait_;
   Mode mode_;
   std::function<void()> onUpdate_;
+  std::function<void(PublishDoneStatusCode)> onTerminal_;
   std::optional<AbsoluteLocation> latestCatalogLocation_;
+  std::optional<PublishDoneStatusCode> terminalStatus_;
 };
 
 } // namespace moxygen::lane_manager

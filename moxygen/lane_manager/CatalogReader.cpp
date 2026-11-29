@@ -165,9 +165,9 @@ class CatalogReader::Callback : public ObjectReceiverCallback {
       const ObjectHeader& /*header*/) override {}
   void onEndOfStream() override {}
   void onError(ResetStreamErrorCode /*error*/) override {}
-  void onPublishDone(PublishDone /*done*/) override {
+  void onPublishDone(PublishDone done) override {
     if (reader) {
-      reader->onSubscriptionDone();
+      reader->onSubscriptionDone(done.statusCode);
     }
   }
 
@@ -405,24 +405,35 @@ void CatalogReader::close() {
   }
 }
 
-void CatalogReader::onSubscriptionDone() {
+void CatalogReader::onSubscriptionDone(PublishDoneStatusCode statusCode) {
   auto acquisition = acquisition_;
-  if (acquisition->subscription && acquisition->subscription->ended()) {
-    if (acquisition->needsCatalog()) {
-      acquisition->error = acquisition->subscription->terminalError();
-    }
-    acquisition->closed = true;
-    callback_->reader = nullptr;
-    acquisition->cancelled.requestCancellation();
-    acquisition->cancelFetch();
-    if (!acquisition->ready.isFulfilled()) {
-      acquisition->ready.setValue();
-    }
+  if (!acquisition->subscription || !acquisition->subscription->ended()) {
+    return;
+  }
+  if (acquisition->needsCatalog()) {
+    acquisition->error = acquisition->subscription->terminalError();
+  }
+  auto onTerminal = onTerminal_;
+  terminalStatus_ = statusCode;
+  acquisition->closed = true;
+  callback_->reader = nullptr;
+  acquisition->cancelled.requestCancellation();
+  acquisition->cancelFetch();
+  if (!acquisition->ready.isFulfilled()) {
+    acquisition->ready.setValue();
+  }
+  if (onTerminal) {
+    onTerminal(statusCode);
   }
 }
 
 void CatalogReader::setUpdateCallback(std::function<void()> onUpdate) {
   onUpdate_ = std::move(onUpdate);
+}
+
+void CatalogReader::setTerminalCallback(
+    std::function<void(PublishDoneStatusCode)> onTerminal) {
+  onTerminal_ = std::move(onTerminal);
 }
 
 const SwitchingSet* CatalogReader::switchingSet(Role role) const {
@@ -440,17 +451,18 @@ void CatalogReader::onCatalog(AbsoluteLocation location, Payload payload) {
   if (!catalog) {
     return;
   }
+  auto onUpdate = onUpdate_;
   latestCatalogLocation_ = location;
   video_ = makeSet(*catalog, "video");
   audio_ = makeSet(*catalog, "audio");
   if (video_ && audio_) {
     video_->audioAllowanceBps = audio_->lanes.front().bitrateBps;
   }
-  if (onUpdate_) {
-    onUpdate_();
-  }
   if (!acquisition->ready.isFulfilled()) {
     acquisition->ready.setValue();
+  }
+  if (onUpdate) {
+    onUpdate();
   }
 }
 

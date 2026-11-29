@@ -20,6 +20,8 @@
 #include <folly/portability/GMock.h>
 #include <folly/portability/GTest.h>
 
+#include <functional>
+
 namespace moxygen::lane_manager { namespace {
 
 using namespace std::chrono_literals;
@@ -73,6 +75,17 @@ class CatalogReaderTest : public testing::Test {
     if (!attemptStarted_.isFulfilled()) {
       attemptStarted_.setValue();
     }
+  }
+
+  void recordTerminal(PublishDoneStatusCode status) {
+    ASSERT_TRUE(reader_.terminalStatus().has_value());
+    EXPECT_EQ(*reader_.terminalStatus(), status);
+    terminalStatuses_.push_back(status);
+  }
+
+  void watchTerminal() {
+    reader_.setTerminalCallback(
+        std::bind_front(&CatalogReaderTest::recordTerminal, this));
   }
 
   void expectSubscribe() {
@@ -132,6 +145,7 @@ class CatalogReaderTest : public testing::Test {
   std::shared_ptr<TrackConsumer> live_;
   std::shared_ptr<MockSubscriptionHandle> subscription_;
   std::vector<SessionId> subscribeSessions_;
+  std::vector<PublishDoneStatusCode> terminalStatuses_;
   folly::coro::SharedPromise<void> attemptStarted_;
   uint64_t group_{0};
 };
@@ -610,6 +624,32 @@ TEST_F(CatalogReaderTest, WaitsForTheNextCatalogWhenTheFetchFails) {
   EXPECT_NE(reader_.switchingSet(Role::Video), nullptr);
 }
 
+TEST_F(CatalogReaderTest, FetchCompletionIsNotTerminal) {
+  watchTerminal();
+  expectSubscribe();
+  expectFetch(kFbmsCatalog);
+
+  EXPECT_TRUE(run(reader_.subscribe(kRequestID)));
+
+  EXPECT_FALSE(reader_.terminalStatus().has_value());
+  EXPECT_TRUE(terminalStatuses_.empty());
+}
+
+TEST_F(CatalogReaderTest, TransientOutageIsNotTerminal) {
+  watchTerminal();
+  expectSubscribe();
+  expectFetch(kFbmsCatalog);
+  EXPECT_TRUE(run(reader_.subscribe(kRequestID)));
+
+  live_->publishDone(
+      PublishDone{
+          kRequestID, PublishDoneStatusCode::GOING_AWAY, 0, "reconnect"});
+
+  EXPECT_FALSE(reader_.terminalStatus().has_value());
+  EXPECT_TRUE(terminalStatuses_.empty());
+  reader_.close();
+}
+
 TEST_F(CatalogReaderTest, RetriesATransientSubscribeFailure) {
   EXPECT_CALL(*publisher_, subscribe(_, _))
       .WillOnce([this](
@@ -645,6 +685,7 @@ TEST_F(CatalogReaderTest, RetriesATransientSubscribeFailure) {
 }
 
 TEST_F(CatalogReaderTest, TrackEndIsTerminal) {
+  watchTerminal();
   expectSubscribe();
   expectFetch(kFbmsCatalog);
   EXPECT_TRUE(run(reader_.subscribe(kRequestID)));
@@ -655,6 +696,11 @@ TEST_F(CatalogReaderTest, TrackEndIsTerminal) {
   evb_.loop();
 
   EXPECT_FALSE(run(reader_.subscribe(kRequestID)));
+  ASSERT_TRUE(reader_.terminalStatus().has_value());
+  EXPECT_EQ(*reader_.terminalStatus(), PublishDoneStatusCode::TRACK_ENDED);
+  EXPECT_EQ(
+      terminalStatuses_,
+      std::vector<PublishDoneStatusCode>{PublishDoneStatusCode::TRACK_ENDED});
   EXPECT_EQ(subscribeSessions_.size(), 1);
 }
 

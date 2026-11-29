@@ -870,30 +870,70 @@ MoQLaneManager::MoQLaneManager(
           broadcast_,
           std::chrono::seconds(5),
           abr_.immutableCatalog ? CatalogReader::Mode::ImmutableSnapshot
-                                : CatalogReader::Mode::Live) {
-  catalog_.setUpdateCallback(
-      std::bind_front(&MoQLaneManager::onCatalogUpdate, this));
-}
+                                : CatalogReader::Mode::Live) {}
 
-void MoQLaneManager::onCatalogUpdate() {
-  for (auto& [role, set] : sets_) {
+void MoQLaneManager::onCatalogUpdate(std::weak_ptr<MoQLaneManager> manager) {
+  auto owner = manager.lock();
+  if (!owner) {
+    return;
+  }
+  for (auto& [role, set] : owner->sets_) {
     if (!set->switcher) {
       continue;
     }
     set->selectedGroup.reset();
-    const auto* lanes = catalog_.switchingSet(role);
+    const auto* lanes = owner->catalog_.switchingSet(role);
     for (const auto& [name, lane] : set->laneSubs) {
       if (!lanes || !lanes->find(name.trackName)) {
-        XLOG(DBG1) << "[lane_manager] " << broadcast_.describe()
+        XLOG(DBG1) << "[lane_manager] " << owner->broadcast_.describe()
                    << " catalogRemovedStillTracked=" << name
                    << " ready=" << lane->subscription->ready()
                    << " ended=" << lane->subscription->ended();
       }
     }
     if (lanes) {
-      ensureSubscriptions(*set, *lanes);
+      owner->ensureSubscriptions(*set, *lanes);
     }
   }
+}
+
+void MoQLaneManager::onCatalogDone(
+    std::weak_ptr<MoQLaneManager> manager,
+    PublishDoneStatusCode status) {
+  auto owner = manager.lock();
+  if (!owner) {
+    return;
+  }
+  std::vector<std::shared_ptr<SubscriptionSet>> sets;
+  sets.reserve(owner->sets_.size());
+  for (const auto& [role, set] : owner->sets_) {
+    sets.push_back(set);
+  }
+  for (const auto& set : sets) {
+    if (!owner->isCurrent(*set) || set->closed) {
+      continue;
+    }
+    if (!set->track) {
+      owner->unsubscribe(*set);
+      continue;
+    }
+    owner->close(*set);
+    set->unsubscribeAllLanes();
+    set->executor.add(
+        std::bind_front(&MoQLaneManager::finishCatalogEnd, owner, set, status));
+  }
+}
+
+void MoQLaneManager::finishCatalogEnd(
+    std::shared_ptr<MoQLaneManager> manager,
+    std::shared_ptr<SubscriptionSet> set,
+    PublishDoneStatusCode status) {
+  if (!manager->isCurrent(*set)) {
+    return;
+  }
+  manager->unsubscribe(*set);
+  std::ignore = set->client->publishDone(
+      PublishDone{set->requestID, status, 0, "catalog ended"});
 }
 
 MoQLaneManager::~MoQLaneManager() {
@@ -913,6 +953,14 @@ folly::coro::Task<Publisher::SubscribeResult> MoQLaneManager::subscribe(
     error->requestID = request.requestID;
     co_return folly::makeUnexpected(std::move(*error));
   }
+  if (catalog_.terminalStatus()) {
+    co_return makeSubscribeError(
+        request.requestID, RequestErrorCode::DOES_NOT_EXIST, "catalog ended");
+  }
+  catalog_.setUpdateCallback(
+      std::bind_front(&MoQLaneManager::onCatalogUpdate, weak_from_this()));
+  catalog_.setTerminalCallback(
+      std::bind_front(&MoQLaneManager::onCatalogDone, weak_from_this()));
   auto [it, inserted] = sets_.try_emplace(role);
   if (!inserted) {
     co_return makeSubscribeError(

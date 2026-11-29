@@ -112,7 +112,14 @@ class MoQLaneManager : public std::enable_shared_from_this<MoQLaneManager> {
   std::shared_ptr<ManagedSubscription> makeSubscription(
       SubscriptionSet& set,
       const std::shared_ptr<LaneEntry>& lane);
-  void onCatalogUpdate();
+  static void onCatalogUpdate(std::weak_ptr<MoQLaneManager> manager);
+  static void onCatalogDone(
+      std::weak_ptr<MoQLaneManager> manager,
+      PublishDoneStatusCode status);
+  static void finishCatalogEnd(
+      std::shared_ptr<MoQLaneManager> manager,
+      std::shared_ptr<SubscriptionSet> set,
+      PublishDoneStatusCode status);
   void ensureSubscriptions(SubscriptionSet& set, const SwitchingSet& lanes);
 
   // Sends, drops or holds a lane's new subgroup.
