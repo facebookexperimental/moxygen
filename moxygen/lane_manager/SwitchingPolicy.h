@@ -18,6 +18,8 @@ namespace moxygen::lane_manager {
 
 using Clock = std::chrono::steady_clock;
 
+enum class CurrentLaneState { Available, Unavailable };
+
 // Asks for a subscription set to move to another lane at the next group.
 struct SwitchPlan {
   std::string targetLane;
@@ -57,13 +59,16 @@ class SwitchingPolicy {
   // Called when `group` starts on the live lane, except while a switch is
   // pending; when a switch commits or is cancelled, it is called for the group
   // where that happened. A returned plan takes effect at the next group. `set`
-  // holds the ready lanes that can be picked now. The live lane is absent
-  // while its subscription is recovering.
+  // holds the ready lanes that can be picked now. Unavailable means a known
+  // physical-subscription failure while the live lane remains advertised.
+  // In that state, a nonempty set contains compatible replacements and the
+  // policy must return a plan for one of them.
   virtual std::optional<SwitchPlan> select(
       const SwitchingSet& set,
       std::string_view liveLane,
       uint64_t group,
-      Clock::time_point now) = 0;
+      Clock::time_point now,
+      CurrentLaneState currentLaneState) = 0;
 
   virtual void onSwitchOutcome(const SwitchOutcome& /*outcome*/) {}
 };

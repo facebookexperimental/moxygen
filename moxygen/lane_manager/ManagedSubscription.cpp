@@ -13,6 +13,7 @@
 #include <folly/coro/WithCancellation.h>
 #include <folly/futures/Future.h>
 #include <folly/io/async/Request.h>
+#include <folly/logging/xlog.h>
 
 #include <algorithm>
 #include <tuple>
@@ -25,6 +26,24 @@ using namespace std::chrono_literals;
 
 constexpr auto kJoiningFetchWait = 5s;
 const folly::RequestToken kMoQSessionToken{"moq_session"};
+
+const char* stateName(ManagedSubscription::State state) {
+  switch (state) {
+    case ManagedSubscription::State::Idle:
+      return "idle";
+    case ManagedSubscription::State::Pending:
+      return "pending";
+    case ManagedSubscription::State::Active:
+      return "active";
+    case ManagedSubscription::State::RetryWaiting:
+      return "retry-waiting";
+    case ManagedSubscription::State::Ended:
+      return "ended";
+    case ManagedSubscription::State::Stopped:
+      return "stopped";
+  }
+  return "unknown";
+}
 
 bool retryable(const SubscribeError& error) {
   if (error.retryInterval && error.retryInterval->count() == 0) {
@@ -281,7 +300,20 @@ ManagedSubscription::issueJoiningFetch(
       kMoQSessionToken,
       std::make_unique<MoQSession::MoQSessionRequestData>(
           std::move(requestSession)));
-  co_return co_await upstream->fetch(std::move(fetch), std::move(consumer));
+  XLOG(DBG1) << "[managed_subscription] track="
+             << requestTemplate_.fullTrackName
+             << " joiningFetch=" << downstreamRequestID
+             << " joiningRequest=" << requestTemplate_.requestID
+             << " attempt=" << attemptNumber_;
+  auto result = co_await upstream->fetch(std::move(fetch), std::move(consumer));
+  XLOG(DBG1) << "[managed_subscription] track="
+             << requestTemplate_.fullTrackName
+             << " joiningFetch=" << downstreamRequestID
+             << " ok=" << result.hasValue() << " error="
+             << (result.hasError()
+                     ? static_cast<uint64_t>(result.error().errorCode)
+                     : 0);
+  co_return result;
 }
 
 void ManagedSubscription::unsubscribe() {
@@ -295,6 +327,10 @@ void ManagedSubscription::unsubscribe() {
   }
 }
 
+void ManagedSubscription::setReadyCallback(std::function<void()> callback) {
+  readyCallback_ = std::move(callback);
+}
+
 void ManagedSubscription::setState(State state) {
   if (state_ == state) {
     return;
@@ -304,6 +340,11 @@ void ManagedSubscription::setState(State state) {
   } else if (state_ == State::Active) {
     retryBackoff_.onInactive(std::chrono::steady_clock::now());
   }
+  XLOG(DBG1) << "[managed_subscription] track="
+             << requestTemplate_.fullTrackName
+             << " request=" << requestTemplate_.requestID
+             << " attempt=" << attemptNumber_ << " state=" << stateName(state_)
+             << "->" << stateName(state);
   state_ = state;
   if ((state == State::Ended || state == State::Stopped) &&
       !attemptRegistered_->isFulfilled()) {
@@ -312,6 +353,10 @@ void ManagedSubscription::setState(State state) {
   auto changed = std::exchange(
       stateChanged_, std::make_shared<folly::coro::SharedPromise<void>>());
   changed->setValue();
+  if (state == State::Active && state_ == State::Active && readyCallback_) {
+    auto callback = readyCallback_;
+    callback();
+  }
 }
 
 void ManagedSubscription::startAttempts(std::chrono::milliseconds delay) {
@@ -337,6 +382,10 @@ folly::coro::Task<void> ManagedSubscription::runAttempts(
   while (self->state_ != State::Ended && self->state_ != State::Stopped) {
     if (delay.count() > 0) {
       self->setState(State::RetryWaiting);
+      XLOG(DBG1) << "[managed_subscription] track="
+                 << self->requestTemplate_.fullTrackName
+                 << " retryDelayMs=" << delay.count()
+                 << " previousAttempt=" << self->attemptNumber_;
       auto waited = co_await folly::coro::co_awaitTry(
           folly::coro::co_withCancellation(
               token, detail::waitForSubscriptionRetry(delay)));
@@ -350,6 +399,7 @@ folly::coro::Task<void> ManagedSubscription::runAttempts(
 
     auto registration = self->attemptRegistered_ =
         std::make_shared<folly::coro::SharedPromise<bool>>();
+    ++self->attemptNumber_;
     self->setState(State::Pending);
     auto requestSession = self->requestSession_.lock();
     if (!requestSession) {
@@ -360,6 +410,10 @@ folly::coro::Task<void> ManagedSubscription::runAttempts(
     if (self->wasActive_) {
       request.filter = LocationFilter::relativeStart(0);
     }
+    XLOG(DBG1) << "[managed_subscription] track="
+               << self->requestTemplate_.fullTrackName
+               << " subscribeAttempt=" << self->attemptNumber_
+               << " recovery=" << self->wasActive_;
     folly::Try<Publisher::SubscribeResult> attempted;
     {
       folly::RequestContextScopeGuard context;
@@ -399,6 +453,9 @@ folly::coro::Task<void> ManagedSubscription::runAttempts(
           "subscription timeout",
           1ms};
       delay = self->nextRetryDelay(self->lastError_->retryInterval);
+      XLOG(DBG1) << "[managed_subscription] track="
+                 << self->requestTemplate_.fullTrackName
+                 << " subscribeTimeout retryDelayMs=" << delay.count();
       continue;
     }
     if (attempted.hasException()) {
@@ -432,6 +489,10 @@ folly::coro::Task<void> ManagedSubscription::runAttempts(
       co_return;
     }
     self->lastError_ = std::move(result.error());
+    XLOG(DBG1) << "[managed_subscription] track="
+               << self->requestTemplate_.fullTrackName << " subscribeError="
+               << static_cast<uint64_t>(self->lastError_->errorCode)
+               << " retryable=" << retryable(*self->lastError_);
     if (!retryable(*self->lastError_)) {
       self->setState(State::Ended);
       std::ignore = self->downstreamLaneConsumer_->publishDone(
@@ -489,6 +550,11 @@ folly::Expected<folly::Unit, MoQPublishError> ManagedSubscription::datagram(
 folly::Expected<folly::Unit, MoQPublishError> ManagedSubscription::publishDone(
     PublishDone pubDone) {
   auto self = shared_from_this();
+  XLOG(DBG1) << "[managed_subscription] track="
+             << requestTemplate_.fullTrackName
+             << " publishDone=" << static_cast<uint64_t>(pubDone.statusCode)
+             << " retryable=" << retryable(pubDone.statusCode)
+             << " state=" << stateName(state_) << " attempt=" << attemptNumber_;
   if (state_ != State::Active && state_ != State::Pending) {
     return folly::unit;
   }

@@ -52,7 +52,8 @@ bool SwitchExecutor::plan(
       (plan.maxWait && plan.maxWait->count() < 0)) {
     return false;
   }
-  pending_ = Pending{plan, group, std::nullopt, Clock::time_point{}};
+  const auto after = std::max(group, lastSent_.value_or(group));
+  pending_ = Pending{plan, after, std::nullopt, Clock::time_point{}};
   return true;
 }
 

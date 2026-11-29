@@ -48,7 +48,11 @@ class MockSwitchingPolicy : public SwitchingPolicy {
   MOCK_METHOD(
       std::optional<SwitchPlan>,
       select,
-      (const SwitchingSet&, std::string_view, uint64_t, Clock::time_point),
+      (const SwitchingSet&,
+       std::string_view,
+       uint64_t,
+       Clock::time_point,
+       CurrentLaneState),
       (override));
   MOCK_METHOD(void, onSwitchOutcome, (const SwitchOutcome&), (override));
 };
@@ -484,7 +488,7 @@ TEST_F(LaneManagerTest, HooksSeeTheStartAndEachOutcome) {
   };
   manager_ = std::make_shared<MoQLaneManager>(
       proxy_, kBroadcast, kMaxWait, std::move(abr));
-  ON_CALL(*policy_, select(_, "video0", _, _))
+  ON_CALL(*policy_, select(_, "video0", _, _, CurrentLaneState::Available))
       .WillByDefault(Return(planTo("video1", 50ms)));
   auto handle = subscribe(Role::Video);
   ASSERT_TRUE(handle.hasValue());
@@ -515,7 +519,7 @@ TEST_F(LaneManagerTest, CatalogInitModeSendsNoInitProperties) {
   abr.initializationFromCatalog = true;
   manager_ = std::make_shared<MoQLaneManager>(
       proxy_, kBroadcast, kMaxWait, std::move(abr));
-  ON_CALL(*policy_, select(_, "video0", _, _))
+  ON_CALL(*policy_, select(_, "video0", _, _, CurrentLaneState::Available))
       .WillByDefault(Return(planTo("video1", 50ms)));
   auto handle = subscribe(Role::Video);
   ASSERT_TRUE(handle.hasValue());
@@ -529,13 +533,13 @@ TEST_F(LaneManagerTest, CatalogInitModeSendsNoInitProperties) {
 TEST_F(LaneManagerTest, PolicyChangeSendsTheHeldGroupAndAsksAgain) {
   auto handle = subscribe(Role::Video);
   ASSERT_TRUE(handle.hasValue());
-  ON_CALL(*policy_, select(_, "video0", 6, _))
+  ON_CALL(*policy_, select(_, "video0", 6, _, CurrentLaneState::Available))
       .WillByDefault(Return(planTo("video1", 10s)));
   publish("video0", 6);
   publish("video0", 7);
   ASSERT_EQ(sent_, (std::vector<Sent>{{6, "video0", "v0"}}));
 
-  EXPECT_CALL(*policy_, select(_, "video0", 7, _))
+  EXPECT_CALL(*policy_, select(_, "video0", 7, _, CurrentLaneState::Available))
       .WillOnce(Return(std::nullopt));
   manager_->onPolicyChanged(Role::Video);
   publish("video1", 7);
@@ -548,7 +552,7 @@ TEST_F(LaneManagerTest, HeldBufferOverflowEndsOnlyTheAffectedSubscription) {
   abr.holdLimits.bytes = 128;
   manager_ = std::make_shared<MoQLaneManager>(
       proxy_, kBroadcast, kMaxWait, std::move(abr));
-  ON_CALL(*policy_, select(_, "video0", 6, _))
+  ON_CALL(*policy_, select(_, "video0", 6, _, CurrentLaneState::Available))
       .WillByDefault(Return(planTo("video1", 10s)));
   auto handle = subscribe(Role::Video);
   ASSERT_TRUE(handle.hasValue());
@@ -574,7 +578,7 @@ TEST_F(LaneManagerTest, HeldBufferLimitCoversAllHeldSubgroups) {
   abr.holdLimits.bytes = 200;
   manager_ = std::make_shared<MoQLaneManager>(
       proxy_, kBroadcast, kMaxWait, std::move(abr));
-  ON_CALL(*policy_, select(_, "video0", 6, _))
+  ON_CALL(*policy_, select(_, "video0", 6, _, CurrentLaneState::Available))
       .WillByDefault(Return(planTo("video1", 10s)));
   auto handle = subscribe(Role::Video);
   ASSERT_TRUE(handle.hasValue());
@@ -600,7 +604,7 @@ TEST_F(LaneManagerTest, TooManyHeldSubgroupsEndTheSubscription) {
   abr.holdLimits.subgroups = 1;
   manager_ = std::make_shared<MoQLaneManager>(
       proxy_, kBroadcast, kMaxWait, std::move(abr));
-  ON_CALL(*policy_, select(_, "video0", 6, _))
+  ON_CALL(*policy_, select(_, "video0", 6, _, CurrentLaneState::Available))
       .WillByDefault(Return(planTo("video1", 10s)));
   auto handle = subscribe(Role::Video);
   ASSERT_TRUE(handle.hasValue());
@@ -613,7 +617,7 @@ TEST_F(LaneManagerTest, TooManyHeldSubgroupsEndTheSubscription) {
 }
 
 TEST_F(LaneManagerTest, HeldReplayFailureIsReportedToTheClient) {
-  ON_CALL(*policy_, select(_, "video0", 6, _))
+  ON_CALL(*policy_, select(_, "video0", 6, _, CurrentLaneState::Available))
       .WillByDefault(Return(planTo("video1", 1ms)));
   auto handle = subscribe(Role::Video);
   ASSERT_TRUE(handle.hasValue());
@@ -988,7 +992,7 @@ TEST_F(
   ASSERT_TRUE(recovering);
   publish("audio0", 6);
   EXPECT_CALL(*client_, publishDone(_)).Times(0);
-  EXPECT_CALL(*policy_, select(_, _, _, _)).Times(0);
+  EXPECT_CALL(*policy_, select(_, _, _, _, _)).Times(0);
 
   lanes_.at("audio0")->publishDone(
       PublishDone{RequestID(1), PublishDoneStatusCode::GOING_AWAY, 0, ""});
@@ -1013,8 +1017,8 @@ TEST_F(LaneManagerTest, BackgroundTransientFailureRetries) {
   ASSERT_TRUE(recovering);
   publish("video0", 6);
   EXPECT_CALL(*client_, publishDone(_)).Times(0);
-  EXPECT_CALL(*policy_, select(_, _, _, _))
-      .WillOnce([](const SwitchingSet& set, auto, auto, auto) {
+  EXPECT_CALL(*policy_, select(_, _, _, _, CurrentLaneState::Available))
+      .WillOnce([](const SwitchingSet& set, auto, auto, auto, auto) {
         EXPECT_EQ(set.find("video1"), nullptr);
         return std::nullopt;
       });
@@ -1296,7 +1300,7 @@ TEST_F(LaneManagerTest, LanePublishDoneEndsTheVirtualTrack) {
 TEST_F(LaneManagerTest, SwitchesAtTheNextGroupWithTheTargetsInit) {
   auto video = subscribe(Role::Video);
   ASSERT_TRUE(video.hasValue());
-  ON_CALL(*policy_, select(_, "video0", 6, _))
+  ON_CALL(*policy_, select(_, "video0", 6, _, CurrentLaneState::Available))
       .WillByDefault(Return(planTo("video1", 10s)));
 
   publish("video0", 6);
@@ -1312,7 +1316,7 @@ TEST_F(LaneManagerTest, SwitchesAtTheNextGroupWithTheTargetsInit) {
 TEST_F(LaneManagerTest, SendsTheHeldGroupWhenTheTargetMissesTheWait) {
   auto video = subscribe(Role::Video);
   ASSERT_TRUE(video.hasValue());
-  ON_CALL(*policy_, select(_, "video0", 6, _))
+  ON_CALL(*policy_, select(_, "video0", 6, _, CurrentLaneState::Available))
       .WillByDefault(Return(planTo("video1", 1ms)));
 
   publish("video0", 6);
@@ -1327,7 +1331,7 @@ TEST_F(LaneManagerTest, SendsTheHeldGroupWhenTheTargetMissesTheWait) {
 TEST_F(LaneManagerTest, UnsubscribeDuringHeldGroupOpenDropsBufferedObjects) {
   auto video = subscribe(Role::Video);
   ASSERT_TRUE(video.hasValue());
-  ON_CALL(*policy_, select(_, "video0", 6, _))
+  ON_CALL(*policy_, select(_, "video0", 6, _, CurrentLaneState::Available))
       .WillByDefault(Return(planTo("video1", 1ms)));
   publish("video0", 6);
   publish("video0", 7);
@@ -1352,7 +1356,7 @@ TEST_F(LaneManagerTest, UnsubscribeDuringHeldGroupOpenDropsBufferedObjects) {
 TEST_F(LaneManagerTest, UnsubscribeDuringHeldReplayDropsRemainingObjects) {
   auto video = subscribe(Role::Video);
   ASSERT_TRUE(video.hasValue());
-  ON_CALL(*policy_, select(_, "video0", 6, _))
+  ON_CALL(*policy_, select(_, "video0", 6, _, CurrentLaneState::Available))
       .WillByDefault(Return(planTo("video1", 1ms)));
   publish("video0", 6);
   auto held = lanes_.at("video0")->beginSubgroup(7, 0, kDefaultPriority, {});
@@ -1385,7 +1389,7 @@ TEST_F(LaneManagerTest, UnsubscribeCancelsHoldWhileJoiningFetchIsPending) {
         return holdFetch(
             std::move(fetch), std::move(consumer), fetchStarted, releaseFetch);
       });
-  ON_CALL(*policy_, select(_, "video0", 6, _))
+  ON_CALL(*policy_, select(_, "video0", 6, _, CurrentLaneState::Available))
       .WillByDefault(Return(planTo("video1", 1ms)));
   ON_CALL(*policy_, onSwitchOutcome(_))
       .WillByDefault([this, &lateOutcome](const SwitchOutcome& outcome) {
@@ -1432,8 +1436,8 @@ TEST_F(LaneManagerTest, BackgroundLaneEndOnlyRemovesTheLane) {
   }
   EXPECT_EQ(subscribeAttempts_.at("video1"), 1);
 
-  EXPECT_CALL(*policy_, select(_, _, _, _))
-      .WillOnce([](const SwitchingSet& set, auto, auto, auto) {
+  EXPECT_CALL(*policy_, select(_, _, _, _, CurrentLaneState::Available))
+      .WillOnce([](const SwitchingSet& set, auto, auto, auto, auto) {
         EXPECT_EQ(set.find("video1"), nullptr);
         return std::nullopt;
       });
@@ -1444,7 +1448,7 @@ TEST_F(LaneManagerTest, BackgroundLaneEndOnlyRemovesTheLane) {
 TEST_F(LaneManagerTest, TrackEndSendsTheHeldGroupFirst) {
   auto video = subscribe(Role::Video);
   ASSERT_TRUE(video.hasValue());
-  ON_CALL(*policy_, select(_, "video0", 6, _))
+  ON_CALL(*policy_, select(_, "video0", 6, _, CurrentLaneState::Available))
       .WillByDefault(Return(planTo("video1", 10s)));
   publish("video0", 6);
   publish("video0", 7);
@@ -1465,7 +1469,7 @@ TEST_F(LaneManagerTest, TrackEndSendsTheHeldGroupFirst) {
 TEST_F(LaneManagerTest, AnEndedTargetCancelsThePendingSwitch) {
   auto video = subscribe(Role::Video);
   ASSERT_TRUE(video.hasValue());
-  ON_CALL(*policy_, select(_, "video0", 6, _))
+  ON_CALL(*policy_, select(_, "video0", 6, _, CurrentLaneState::Available))
       .WillByDefault(Return(planTo("video1", 10s)));
   publish("video0", 6);
   publish("video0", 7);
@@ -1480,7 +1484,7 @@ TEST_F(LaneManagerTest, LastLaneEndCompletesThePendingSwitchFailure) {
   auto video = subscribe(Role::Video);
   ASSERT_TRUE(video.hasValue());
   publish("video0", 6);
-  ON_CALL(*policy_, select(_, "video0", 6, _))
+  ON_CALL(*policy_, select(_, "video0", 6, _, CurrentLaneState::Unavailable))
       .WillByDefault(Return(planTo("video1", 10s)));
 
   size_t completions = 0;
@@ -1511,7 +1515,7 @@ TEST_F(LaneManagerTest, EndedSwitchTargetLeavesTheLiveLaneRecovering) {
       std::dynamic_pointer_cast<ManagedSubscription>(lanes_.at("video0"));
   ASSERT_TRUE(recovering);
   publish("video0", 6);
-  ON_CALL(*policy_, select(_, "video0", 6, _))
+  ON_CALL(*policy_, select(_, "video0", 6, _, CurrentLaneState::Unavailable))
       .WillByDefault(Return(planTo("video1", 10s)));
   EXPECT_CALL(*client_, publishDone(_)).Times(0);
 
@@ -1537,7 +1541,7 @@ TEST_F(LaneManagerTest, TerminalLiveLaneWaitsForTheRecoveringBackup) {
       std::dynamic_pointer_cast<ManagedSubscription>(lanes_.at("video1"));
   ASSERT_TRUE(recovering);
   publish("video0", 6);
-  ON_CALL(*policy_, select(_, "video0", 6, _))
+  ON_CALL(*policy_, select(_, "video0", 6, _, CurrentLaneState::Unavailable))
       .WillByDefault(Return(planTo("video1", 10s)));
   EXPECT_CALL(*client_, publishDone(_)).Times(0);
 
@@ -1548,12 +1552,15 @@ TEST_F(LaneManagerTest, TerminalLiveLaneWaitsForTheRecoveringBackup) {
   ASSERT_TRUE(
       run(folly::coro::timeout(recovering->subscribe(), 5s)).hasValue());
 
+  ASSERT_EQ(outcomes_, (std::vector<Kind>{Kind::Prepared}));
   publish("video1", 7);
   publish("video1", 8);
   EXPECT_EQ(subscribeAttempts_.at("video0"), 1);
   EXPECT_EQ(subscribeAttempts_.at("video1"), 2);
   EXPECT_EQ(
-      sent_, (std::vector<Sent>{{6, "video0", "v0"}, {8, "video1", "v1"}}));
+      sent_,
+      (std::vector<Sent>{
+          {6, "video0", "v0"}, {7, "video1", "v1"}, {8, "video1", ""}}));
   EXPECT_EQ(outcomes_, (std::vector<Kind>{Kind::Prepared, Kind::Committed}));
 }
 
@@ -1561,7 +1568,7 @@ TEST_F(LaneManagerTest, SwitchCancellationCanUnsubscribeBeforeCompletion) {
   auto video = subscribe(Role::Video);
   ASSERT_TRUE(video.hasValue());
   publish("video0", 6);
-  ON_CALL(*policy_, select(_, "video0", 6, _))
+  ON_CALL(*policy_, select(_, "video0", 6, _, CurrentLaneState::Unavailable))
       .WillByDefault(Return(planTo("video1", 10s)));
   ON_CALL(*policy_, onSwitchOutcome(_))
       .WillByDefault([&](const SwitchOutcome& outcome) {
@@ -1638,8 +1645,8 @@ TEST_F(LaneManagerTest, JoiningFetchFailsWhenItsSubscribeFails) {
 TEST_F(LaneManagerTest, ALateOlderGroupIsNotPlannedFrom) {
   auto video = subscribe(Role::Video);
   ASSERT_TRUE(video.hasValue());
-  EXPECT_CALL(*policy_, select(_, _, 8, _));
-  EXPECT_CALL(*policy_, select(_, _, 7, _)).Times(0);
+  EXPECT_CALL(*policy_, select(_, _, 8, _, CurrentLaneState::Available));
+  EXPECT_CALL(*policy_, select(_, _, 7, _, _)).Times(0);
 
   publish("video0", 8);
   publish("video0", 7);

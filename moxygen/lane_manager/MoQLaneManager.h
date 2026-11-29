@@ -92,6 +92,15 @@ class MoQLaneManager : public std::enable_shared_from_this<MoQLaneManager> {
   bool isCurrent(const SubscriptionSet& set) const;
   SwitchingSet readyLanes(const SubscriptionSet& set, const SwitchingSet& lanes)
       const;
+  bool liveLaneReady(const SubscriptionSet& set);
+  SwitchingSet readyReplacementLanes(
+      const SubscriptionSet& set,
+      const SwitchingSet& lanes);
+  static void finishSelection(SubscriptionSet& set);
+  static void onLaneReady(
+      std::weak_ptr<MoQLaneManager> manager,
+      std::weak_ptr<SubscriptionSet> set,
+      const std::string& lane);
 
   static folly::coro::Task<void> startSubscription(
       std::shared_ptr<ManagedSubscription> subscription,
@@ -100,6 +109,7 @@ class MoQLaneManager : public std::enable_shared_from_this<MoQLaneManager> {
   std::shared_ptr<ManagedSubscription> makeSubscription(
       SubscriptionSet& set,
       std::string lane);
+  void onCatalogUpdate();
   void ensureSubscriptions(SubscriptionSet& set, const SwitchingSet& lanes);
 
   // Sends, drops or holds a lane's new subgroup.
@@ -120,8 +130,13 @@ class MoQLaneManager : public std::enable_shared_from_this<MoQLaneManager> {
   void close(SubscriptionSet& set);
   void applyOutcomes(SubscriptionSet& set);
   void notify(SubscriptionSet& set, const SwitchOutcome& outcome);
-  // Asks the policy for a plan once per live group, while no switch is
-  // pending.
+  bool prepareSwitch(
+      SubscriptionSet& set,
+      const SwitchingSet& lanes,
+      const SwitchPlan& plan,
+      Clock::time_point now);
+  // Normally asks once per live group; explicit failover also runs when a
+  // replacement becomes ready.
   void select(SubscriptionSet& set);
 
   std::shared_ptr<Publisher> proxy_;
