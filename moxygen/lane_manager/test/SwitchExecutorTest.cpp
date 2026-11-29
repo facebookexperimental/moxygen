@@ -36,12 +36,10 @@ const SwitchingSet kSet{
 
 SwitchPlan to(
     std::string lane,
-    std::optional<std::chrono::milliseconds> maxWait = std::nullopt,
-    TimeoutAction timeoutAction = TimeoutAction::KeepCurrent) {
+    std::optional<std::chrono::milliseconds> maxWait = std::nullopt) {
   SwitchPlan plan;
   plan.targetLane = std::move(lane);
   plan.maxWait = maxWait;
-  plan.timeoutAction = timeoutAction;
   return plan;
 }
 
@@ -88,18 +86,20 @@ TEST(SwitchExecutorTest, CancelsWhenTheWaitRunsOut) {
   EXPECT_EQ(executor.liveLane(), "low");
 }
 
-TEST(SwitchExecutorTest, RetriesAtTheNextGroup) {
+TEST(SwitchExecutorTest, TimeoutRequiresAFreshPlan) {
   SwitchExecutor executor("low", 100ms);
-  ASSERT_TRUE(executor.plan(
-      kSet, to("high", 50ms, TimeoutAction::RetryNextBoundary), 10));
+  ASSERT_TRUE(executor.plan(kSet, to("high", 50ms), 10));
   EXPECT_EQ(executor.onGroup("low", 11, kNow), Action::Hold);
 
   executor.onDeadline(kNow + 50ms);
+  EXPECT_FALSE(executor.pending());
   EXPECT_EQ(executor.onGroup("low", 11, kNow + 50ms), Action::Forward);
-  EXPECT_EQ(executor.onGroup("high", 12, kNow + 60ms), Action::Forward);
+  EXPECT_EQ(executor.onGroup("high", 12, kNow + 60ms), Action::Drop);
+  ASSERT_TRUE(executor.plan(kSet, to("high"), 11));
+  EXPECT_EQ(executor.onGroup("high", 13, kNow + 70ms), Action::Forward);
   EXPECT_EQ(
       outcomes(executor),
-      (Outcomes{{Kind::Retried, 11}, {Kind::Committed, 12}}));
+      (Outcomes{{Kind::Cancelled, 11}, {Kind::Committed, 13}}));
 }
 
 TEST(SwitchExecutorTest, ZeroWaitNeverHolds) {
@@ -117,6 +117,21 @@ TEST(SwitchExecutorTest, RejectsPlansItCannotApply) {
   EXPECT_FALSE(executor.plan(kSet, to("hevc"), 10));
   EXPECT_FALSE(executor.plan(kSet, to("gone"), 10));
   EXPECT_TRUE(executor.plan(kSet, to("high"), 10));
+}
+
+TEST(SwitchExecutorTest, CompatibilityIsIndependentOfThePendingPlan) {
+  SwitchExecutor executor("low", 100ms);
+  EXPECT_TRUE(executor.canSwitch(kSet, "high"));
+  EXPECT_FALSE(executor.canSwitch(kSet, "low"));
+  EXPECT_FALSE(executor.canSwitch(kSet, "hevc"));
+  EXPECT_FALSE(executor.canSwitch(kSet, "gone"));
+  const SwitchExecutor missing("gone", 100ms);
+  EXPECT_FALSE(missing.canSwitch(kSet, "high"));
+
+  const auto plan = to("high", 50ms);
+  ASSERT_TRUE(executor.plan(kSet, plan, 10));
+  EXPECT_TRUE(executor.canSwitch(kSet, "high"));
+  EXPECT_FALSE(executor.plan(kSet, plan, 10));
 }
 
 TEST(SwitchExecutorTest, RejectsANegativeDefaultWait) {
@@ -145,6 +160,22 @@ TEST(SwitchExecutorTest, DropsAGroupOlderThanOneAlreadySent) {
   // Group 11 went out from "low"; a late "high" 11 must not reopen it.
   EXPECT_EQ(executor.onGroup("high", 11, kNow + 70ms), Action::Drop);
   EXPECT_EQ(executor.onGroup("high", 12, kNow + 70ms), Action::Forward);
+}
+
+TEST(SwitchExecutorTest, StaleReversePlanCannotReopenTheCommittedGroup) {
+  SwitchExecutor executor("low", 100ms);
+  ASSERT_TRUE(executor.plan(kSet, to("high"), 10));
+  EXPECT_EQ(executor.onGroup("high", 13, kNow), Action::Forward);
+  ASSERT_TRUE(executor.plan(kSet, to("low"), 10));
+
+  EXPECT_EQ(executor.onGroup("low", 12, kNow), Action::Drop);
+  EXPECT_EQ(executor.onGroup("low", 13, kNow), Action::Drop);
+  EXPECT_EQ(executor.onGroup("high", 13, kNow), Action::Forward);
+  EXPECT_EQ(executor.onGroup("low", 14, kNow), Action::Forward);
+  EXPECT_EQ(executor.onGroup("high", 14, kNow), Action::Drop);
+  EXPECT_EQ(
+      outcomes(executor),
+      (Outcomes{{Kind::Committed, 13}, {Kind::Committed, 14}}));
 }
 
 TEST(SwitchExecutorTest, CancelSendsTheHeldGroup) {

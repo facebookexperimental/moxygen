@@ -290,10 +290,22 @@ class ConfiguredStartPolicy : public lane_manager::SwitchingPolicy {
   }
 
   std::optional<lane_manager::SwitchPlan> select(
-      const lane_manager::SwitchingSet&,
-      std::string_view,
+      const lane_manager::SwitchingSet& set,
+      std::string_view liveLane,
       uint64_t,
-      lane_manager::Clock::time_point) override {
+      lane_manager::Clock::time_point,
+      lane_manager::CurrentLaneState currentLaneState) override {
+    if (currentLaneState != lane_manager::CurrentLaneState::Unavailable) {
+      return std::nullopt;
+    }
+    if (lane_ != liveLane && set.find(lane_)) {
+      return lane_manager::SwitchPlan{.targetLane = lane_};
+    }
+    for (const auto& lane : set.lanes) {
+      if (lane.trackName != liveLane) {
+        return lane_manager::SwitchPlan{.targetLane = lane.trackName};
+      }
+    }
     return std::nullopt;
   }
 

@@ -26,7 +26,8 @@ class ScriptedPolicy : public lane_manager::SwitchingPolicy {
       const lane_manager::SwitchingSet& set,
       std::string_view liveLane,
       uint64_t group,
-      lane_manager::Clock::time_point now) override;
+      lane_manager::Clock::time_point now,
+      lane_manager::CurrentLaneState currentLaneState) override;
 
  private:
   uint64_t groupsPerLane_;

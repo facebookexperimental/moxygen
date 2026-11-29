@@ -39,6 +39,8 @@ struct LaneManagerAbrOptions {
   bool immutableCatalog{false};
   // The client takes init segments from the catalog; none are sent in-band.
   bool initializationFromCatalog{false};
+  // Maximum wait for an initial ready lane after acquiring the catalog.
+  std::chrono::milliseconds initialLaneWait{std::chrono::seconds(5)};
   std::function<void(const FullTrackName&, const SwitchingSet&)> onStarted;
   std::function<void(const FullTrackName&)> onClosed;
   std::function<void(const FullTrackName&, const SwitchOutcome&)> onOutcome;
@@ -79,19 +81,52 @@ class MoQLaneManager : public std::enable_shared_from_this<MoQLaneManager> {
 
  private:
   class LaneConsumer;
+  class PendingSubscription;
   class VirtualHandle;
+  struct LaneEntry;
   struct SubscriptionSet;
 
-  static folly::coro::Task<void> subscribeLane(
-      FullTrackName lane,
-      std::shared_ptr<ManagedSubscription> subscription,
-      std::weak_ptr<SubscriptionSet> set);
+  static Publisher::SubscribeResult makeSubscribeError(
+      RequestID requestID,
+      RequestErrorCode code,
+      std::string reason);
+  bool isCurrent(const SubscriptionSet& set) const;
+  static SwitchingSet readyLanes(
+      const SubscriptionSet& set,
+      const SwitchingSet& lanes);
+  static bool liveLaneReady(const SubscriptionSet& set);
+  static SwitchingSet readyReplacementLanes(
+      const SubscriptionSet& set,
+      const SwitchingSet& lanes);
+  static void finishSelection(SubscriptionSet& set);
+  static void onLaneReady(
+      std::weak_ptr<MoQLaneManager> manager,
+      std::weak_ptr<SubscriptionSet> set,
+      std::weak_ptr<LaneEntry> lane);
+  static void onLaneFailure(
+      std::weak_ptr<MoQLaneManager> manager,
+      std::weak_ptr<SubscriptionSet> set,
+      std::weak_ptr<LaneEntry> lane,
+      const MoQPublishError& error);
+
+  std::shared_ptr<ManagedSubscription> makeSubscription(
+      SubscriptionSet& set,
+      const std::shared_ptr<LaneEntry>& lane);
+  static void onCatalogUpdate(std::weak_ptr<MoQLaneManager> manager);
+  static void onCatalogDone(
+      std::weak_ptr<MoQLaneManager> manager,
+      PublishDoneStatusCode status);
+  static void finishCatalogEnd(
+      std::shared_ptr<MoQLaneManager> manager,
+      std::shared_ptr<SubscriptionSet> set,
+      PublishDoneStatusCode status);
+  void ensureSubscriptions(SubscriptionSet& set, const SwitchingSet& lanes);
 
   // Sends, drops or holds a lane's new subgroup.
   folly::Expected<std::shared_ptr<SubgroupConsumer>, MoQPublishError>
   beginSubgroup(
       SubscriptionSet& set,
-      std::string_view lane,
+      const std::shared_ptr<LaneEntry>& lane,
       uint64_t group,
       uint64_t subgroup,
       Priority priority,
@@ -99,13 +134,21 @@ class MoQLaneManager : public std::enable_shared_from_this<MoQLaneManager> {
   void expireHold(SubscriptionSet& set);
   // Ends `set` with PUBLISH_DONE, after the current callback returns.
   void fail(SubscriptionSet& set, const MoQPublishError& error);
+  void laneUnavailable(
+      SubscriptionSet& set,
+      const std::shared_ptr<LaneEntry>& lane);
   // Ends `set` if it is still its role's; the lanes are UNSUBSCRIBEd.
   void unsubscribe(const SubscriptionSet& set);
   void close(SubscriptionSet& set);
   void applyOutcomes(SubscriptionSet& set);
   void notify(SubscriptionSet& set, const SwitchOutcome& outcome);
-  // Asks the policy for a plan once per live group, while no switch is
-  // pending.
+  bool prepareSwitch(
+      SubscriptionSet& set,
+      const SwitchingSet& lanes,
+      const SwitchPlan& plan,
+      Clock::time_point now);
+  // Normally asks once per live group; explicit failover also runs when a
+  // replacement becomes ready.
   void select(SubscriptionSet& set);
 
   std::shared_ptr<Publisher> proxy_;

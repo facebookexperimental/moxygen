@@ -12,6 +12,7 @@
 #include "moxygen/MoQVersions.h"
 #include "moxygen/ObjectReceiver.h"
 #include "moxygen/events/MoQFollyExecutorImpl.h"
+#include "moxygen/lane_manager/ManagedSubscription.h"
 #include "moxygen/proxy/MoQProxy.h"
 #include "moxygen/samples/lane_manager/ScriptedPolicy.h"
 #include "moxygen/test/Mocks.h"
@@ -19,6 +20,8 @@
 #include <folly/coro/BlockingWait.h>
 #include <folly/coro/GtestHelpers.h>
 #include <folly/coro/Invoke.h>
+#include <folly/coro/SharedPromise.h>
+#include <folly/coro/Timeout.h>
 #include <folly/io/async/EventBase.h>
 #include <folly/portability/GTest.h>
 #include <proxygen/lib/http/webtransport/test/FakeSharedWebTransport.h>
@@ -98,6 +101,106 @@ class FixedUpstreamProvider : public MoQUpstreamProvider {
   std::shared_ptr<MoQSession> session_;
 };
 
+class PausedRetryPublisher
+    : public Publisher,
+      public std::enable_shared_from_this<PausedRetryPublisher> {
+ public:
+  PausedRetryPublisher(std::shared_ptr<Publisher> proxy, MoQExecutor& executor)
+      : proxy_(std::move(proxy)), executor_(executor) {}
+
+  folly::coro::Task<SubscribeResult> subscribe(
+      SubscribeRequest request,
+      std::shared_ptr<TrackConsumer> consumer) override {
+    if (request.fullTrackName.trackName == "video1" &&
+        ++video1Subscriptions_ == 1) {
+      initialVideo1Started.setValue();
+      co_await releaseInitialVideo1.getFuture();
+    }
+    const bool retry = request.fullTrackName.trackName == "video0" &&
+        ++video0Subscriptions_ == 2;
+    if (retry) {
+      retryConsumer = std::dynamic_pointer_cast<ManagedSubscription>(consumer);
+      retryStarted.setValue();
+      co_await releaseRetry.getFuture();
+    }
+    auto result =
+        co_await proxy_->subscribe(std::move(request), std::move(consumer));
+    if (retry && result.hasValue()) {
+      retrySucceeded = true;
+      executor_.add([self = shared_from_this()] {
+        {
+          auto consumer = self->retryConsumer.lock();
+          if (consumer) {
+            self->stateAtUnsubscribe = consumer->state();
+          }
+        }
+        if (auto handle = self->virtualSubscription.lock()) {
+          handle->unsubscribe();
+          self->virtualUnsubscribed = true;
+        }
+        self->retryConsumer.reset();
+      });
+    }
+    co_return result;
+  }
+
+  folly::coro::Task<FetchResult> fetch(
+      Fetch fetch,
+      std::shared_ptr<FetchConsumer> consumer) override {
+    if (fetch.fullTrackName.trackName != "catalog") {
+      ++laneFetches;
+    }
+    co_return co_await proxy_->fetch(std::move(fetch), std::move(consumer));
+  }
+
+  folly::coro::SharedPromise<void> initialVideo1Started;
+  folly::coro::SharedPromise<void> releaseInitialVideo1;
+  folly::coro::SharedPromise<void> retryStarted;
+  folly::coro::SharedPromise<void> releaseRetry;
+  std::weak_ptr<ManagedSubscription> retryConsumer;
+  std::weak_ptr<SubscriptionHandle> virtualSubscription;
+  std::optional<ManagedSubscription::State> stateAtUnsubscribe;
+  bool retrySucceeded{false};
+  bool virtualUnsubscribed{false};
+  size_t laneFetches{0};
+
+ private:
+  std::shared_ptr<Publisher> proxy_;
+  MoQExecutor& executor_;
+  size_t video0Subscriptions_{0};
+  size_t video1Subscriptions_{0};
+};
+
+class ObservedPublisher : public Publisher {
+ public:
+  explicit ObservedPublisher(std::shared_ptr<Publisher> publisher)
+      : publisher_(std::move(publisher)) {}
+
+  folly::coro::Task<SubscribeResult> subscribe(
+      SubscribeRequest request,
+      std::shared_ptr<TrackConsumer> consumer) override {
+    auto result =
+        co_await publisher_->subscribe(std::move(request), std::move(consumer));
+    if (result.hasValue()) {
+      subscription = result.value();
+    }
+    co_return result;
+  }
+
+  folly::coro::Task<FetchResult> fetch(
+      Fetch fetch,
+      std::shared_ptr<FetchConsumer> consumer) override {
+    fetchArrived.setValue();
+    co_return co_await publisher_->fetch(std::move(fetch), std::move(consumer));
+  }
+
+  std::weak_ptr<SubscriptionHandle> subscription;
+  folly::coro::SharedPromise<void> fetchArrived;
+
+ private:
+  std::shared_ptr<Publisher> publisher_;
+};
+
 struct Received {
   uint64_t group;
   uint64_t object;
@@ -110,18 +213,30 @@ class Recorder : public ObjectReceiverCallback {
   FlowControlState onObject(
       std::optional<TrackAlias> /*trackAlias*/,
       const ObjectHeader& header,
-      Payload /*payload*/) override {
+      Payload payload) override {
     received.push_back({header.group, header.id, initOf(header.extensions)});
+    lastPayload = payload ? payload->to<std::string>() : "";
     return FlowControlState::UNBLOCKED;
   }
   void onObjectStatus(
       std::optional<TrackAlias> /*trackAlias*/,
       const ObjectHeader& /*header*/) override {}
   void onEndOfStream() override {}
-  void onError(ResetStreamErrorCode /*error*/) override {}
-  void onPublishDone(PublishDone /*done*/) override {}
+  void onError(ResetStreamErrorCode /*error*/) override {
+    reset = true;
+  }
+  void onPublishDone(PublishDone done) override {
+    end = done.statusCode;
+  }
+  void onAllDataReceived() override {
+    allDataReceived = true;
+  }
 
   std::vector<Received> received;
+  std::string lastPayload;
+  std::optional<PublishDoneStatusCode> end;
+  bool reset{false};
+  bool allDataReceived{false};
 };
 
 SubscribeRequest liveSubscribe(const std::string& name) {
@@ -226,14 +341,17 @@ class LaneManagerIntegrationTest : public testing::Test,
   }
 
   // A viewer session whose publish handler is a router over the proxy.
-  folly::coro::Task<Link*> connectViewer(uint64_t groupsPerLane = 10) {
+  folly::coro::Task<Link*> connectViewer(
+      uint64_t groupsPerLane = 10,
+      LaneManagerAbrOptions abr = {}) {
     co_return co_await connect(
         std::make_shared<MoQLaneRouter>(
             proxy_,
             [groupsPerLane](Role) {
               return std::make_shared<samples::ScriptedPolicy>(groupsPerLane);
             },
-            kMaxWait));
+            kMaxWait,
+            std::move(abr)));
   }
 
   template <typename Predicate>
@@ -242,6 +360,83 @@ class LaneManagerIntegrationTest : public testing::Test,
       co_await folly::coro::co_reschedule_on_current_executor;
     }
     co_return predicate();
+  }
+
+  folly::coro::Task<void> checkTrackEndDrains(
+      bool virtualTrack,
+      bool closeProxy = false) {
+    co_await startProxy();
+    auto outcome = std::make_shared<std::optional<SwitchOutcome>>();
+    LaneManagerAbrOptions abr;
+    abr.onOutcome = [outcome](const FullTrackName&, const SwitchOutcome& next) {
+      *outcome = next;
+    };
+    auto* viewer = virtualTrack
+        ? co_await connectViewer(/*groupsPerLane=*/2, std::move(abr))
+        : co_await connect(proxy_);
+    auto recorder = std::make_shared<Recorder>();
+    auto result = co_await viewer->client->subscribe(
+        liveSubscribe(virtualTrack ? "r--abr-video" : "video0"),
+        std::make_shared<ObjectReceiver>(ObjectReceiver::SUBSCRIBE, recorder));
+    CO_ASSERT_TRUE(result.hasValue());
+    handles_.push_back(std::move(result.value()));
+
+    const uint64_t group = virtualTrack ? 43 : 41;
+    if (virtualTrack) {
+      CO_ASSERT_TRUE(co_await waitUntil([&] {
+        return origin_->tracks.contains("video1");
+      }));
+      publishGroup("video0", 41, 1);
+      CO_ASSERT_TRUE(
+          co_await waitUntil([&] { return recorder->received.size() == 1; }));
+      publishGroup("video0", 42, 1);
+      CO_ASSERT_TRUE(co_await waitUntil([&] {
+        return *outcome && (*outcome)->kind == SwitchOutcome::Kind::Prepared;
+      }));
+    }
+    auto& track = origin_->tracks.at("video0");
+    auto subgroup = track->beginSubgroup(group, 0, kDefaultPriority);
+    CO_ASSERT_TRUE(subgroup.hasValue());
+    CO_ASSERT_TRUE(
+        (*subgroup)->object(0, folly::IOBuf::copyBuffer("first")).hasValue());
+    if (!virtualTrack) {
+      CO_ASSERT_TRUE(
+          co_await waitUntil([&] { return recorder->received.size() == 1; }));
+    }
+    CO_ASSERT_TRUE(
+        track
+            ->publishDone(
+                {RequestID(0), PublishDoneStatusCode::TRACK_ENDED, 0, "ended"})
+            .hasValue());
+    CO_ASSERT_TRUE(
+        co_await waitUntil([&] { return recorder->end.has_value(); }));
+    EXPECT_EQ(recorder->end, PublishDoneStatusCode::TRACK_ENDED);
+    EXPECT_FALSE(recorder->allDataReceived);
+    if (closeProxy) {
+      proxy_->close();
+      CO_ASSERT_TRUE(co_await waitUntil([&] { return recorder->reset; }));
+      co_return;
+    }
+    if (virtualTrack) {
+      CO_ASSERT_TRUE(outcome->has_value());
+      EXPECT_EQ((*outcome)->kind, SwitchOutcome::Kind::Cancelled);
+      EXPECT_EQ((*outcome)->group, group);
+    }
+
+    CO_ASSERT_TRUE(
+        (*subgroup)
+            ->object(1, folly::IOBuf::copyBuffer("tail"), noExtensions(), true)
+            .hasValue());
+    CO_ASSERT_TRUE(
+        co_await waitUntil([&] { return recorder->allDataReceived; }));
+    EXPECT_EQ(
+        recorder->received,
+        virtualTrack
+            ? (std::vector<Received>{
+                  {41, 0, "v0"}, {42, 0, ""}, {43, 0, ""}, {43, 1, ""}})
+            : (std::vector<Received>{{41, 0, ""}, {41, 1, ""}}));
+    EXPECT_EQ(recorder->lastPayload, "tail");
+    EXPECT_FALSE(recorder->reset);
   }
 
   void publishGroup(const std::string& lane, uint64_t group, uint64_t count) {
@@ -286,6 +481,20 @@ TEST_F(LaneManagerIntegrationTest, VirtualSubscribeServesTheLaneWithItsInit) {
         recorder->received,
         (std::vector<Received>{{41, 0, "v0"}, {41, 1, ""}}));
   }));
+}
+
+TEST_F(LaneManagerIntegrationTest, ProxyDrainsSubgroupAfterTrackEnded) {
+  run(checkTrackEndDrains(/*virtualTrack=*/false));
+}
+
+TEST_F(LaneManagerIntegrationTest, ProxyCloseResetsDrainingSubgroup) {
+  run(checkTrackEndDrains(/*virtualTrack=*/false, /*closeProxy=*/true));
+}
+
+TEST_F(
+    LaneManagerIntegrationTest,
+    LaneManagerDrainsHeldSubgroupAfterTrackEnded) {
+  run(checkTrackEndDrains(/*virtualTrack=*/true));
 }
 
 // Viewer A warms video0 at the proxy under its own alias; viewer B then joins
@@ -357,6 +566,84 @@ TEST_F(LaneManagerIntegrationTest, SwitchesLanesAtAGroupBoundary) {
     EXPECT_EQ(
         recorder->received,
         (std::vector<Received>{{41, 0, "v0"}, {42, 0, ""}, {43, 0, "v1"}}));
+  }));
+}
+
+TEST_F(
+    LaneManagerIntegrationTest,
+    PendingJoiningFetchSurvivesVirtualUnsubscribe) {
+  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+    co_await startProxy();
+    auto retry = std::make_shared<PausedRetryPublisher>(proxy_, *executor_);
+    auto observed =
+        std::make_shared<ObservedPublisher>(std::make_shared<MoQLaneRouter>(
+            retry,
+            [](Role) { return std::make_shared<samples::ScriptedPolicy>(10); },
+            kMaxWait));
+    auto* viewer = co_await connect(observed);
+    auto live = std::make_shared<Recorder>();
+    auto subscription = co_await viewer->client->subscribe(
+        liveSubscribe("r--abr-video"),
+        std::make_shared<ObjectReceiver>(ObjectReceiver::SUBSCRIBE, live));
+    CO_ASSERT_TRUE(subscription.hasValue());
+    const auto virtualRequestID = subscription.value()->subscribeOk().requestID;
+    handles_.push_back(std::move(subscription.value()));
+    retry->virtualSubscription = observed->subscription;
+    CO_ASSERT_FALSE(retry->virtualSubscription.expired());
+    co_await folly::coro::timeout(
+        retry->initialVideo1Started.getFuture(), kMaxWait);
+    retry->releaseInitialVideo1.setValue();
+    publishGroup("video0", 41, 1);
+    CO_ASSERT_TRUE(
+        co_await waitUntil([&] { return live->received.size() == 1; }));
+    EXPECT_EQ(live->received, (std::vector<Received>{{41, 0, "v0"}}));
+
+    CO_ASSERT_TRUE(origin_->tracks.at("video0")
+                       ->publishDone(
+                           PublishDone{
+                               RequestID(0),
+                               PublishDoneStatusCode::INTERNAL_ERROR,
+                               0,
+                               "retry"})
+                       .hasValue());
+    co_await folly::coro::timeout(retry->retryStarted.getFuture(), kMaxWait);
+
+    // A ready proxy track makes alias registration and SUBSCRIBE_OK one turn.
+    auto* warmer = co_await connect(proxy_);
+    auto warm = std::make_shared<Recorder>();
+    auto warmResult = co_await warmer->client->subscribe(
+        liveSubscribe("video0"),
+        std::make_shared<ObjectReceiver>(ObjectReceiver::SUBSCRIBE, warm));
+    CO_ASSERT_TRUE(warmResult.hasValue());
+    handles_.push_back(std::move(warmResult.value()));
+
+    Fetch fetch(RequestID(0), virtualRequestID, 0, FetchType::RELATIVE_JOINING);
+    fetch.fullTrackName = FullTrackName{kBroadcast, "r--abr-video"};
+    auto history = std::make_shared<Recorder>();
+    auto pendingFetch = folly::coro::co_withExecutor(
+                            viewer->client->getExecutor(),
+                            viewer->client->fetch(
+                                std::move(fetch),
+                                std::make_shared<ObjectReceiver>(
+                                    ObjectReceiver::FETCH, history)))
+                            .start();
+    co_await folly::coro::timeout(observed->fetchArrived.getFuture(), kMaxWait);
+    EXPECT_EQ(retry->laneFetches, 0);
+    {
+      auto consumer = retry->retryConsumer.lock();
+      CO_ASSERT_TRUE(consumer);
+      EXPECT_EQ(consumer->state(), ManagedSubscription::State::Pending);
+    }
+    retry->releaseRetry.setValue();
+
+    auto result =
+        co_await folly::coro::timeout(std::move(pendingFetch), kMaxWait);
+    CO_ASSERT_TRUE(result.hasError());
+    EXPECT_EQ(result.error().errorCode, FetchErrorCode::CANCELLED);
+    EXPECT_TRUE(retry->retrySucceeded);
+    EXPECT_TRUE(retry->virtualUnsubscribed);
+    EXPECT_EQ(retry->stateAtUnsubscribe, ManagedSubscription::State::Active);
+    EXPECT_EQ(retry->laneFetches, 0);
   }));
 }
 
