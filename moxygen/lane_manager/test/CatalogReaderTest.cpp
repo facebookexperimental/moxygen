@@ -114,8 +114,12 @@ class CatalogReaderTest : public testing::Test {
   }
 
   void publish(const std::string& catalog) {
+    publishAt(++group_, 0, catalog);
+  }
+
+  void publishAt(uint64_t group, uint64_t object, const std::string& catalog) {
     live_->objectStream(
-        ObjectHeader(++group_, 0, 0), folly::IOBuf::copyBuffer(catalog));
+        ObjectHeader(group, 0, object), folly::IOBuf::copyBuffer(catalog));
   }
 
   folly::EventBase evb_;
@@ -574,6 +578,21 @@ TEST_F(CatalogReaderTest, TakesBitratesFromLaterCatalogs) {
   const auto* video = reader_.switchingSet(Role::Video);
   EXPECT_EQ(names(video), (std::vector<std::string>{"video0", "video1"}));
   EXPECT_EQ(video->lanes[0].bitrateBps, 300000);
+}
+
+TEST_F(CatalogReaderTest, IgnoresOldCatalogsAfterTheLatestValidCatalog) {
+  expectSubscribe();
+  expectFetch(kBbbCatalog);
+  EXPECT_TRUE(run(reader_.subscribe(kRequestID)));
+
+  publishAt(5, 0, "not json");
+  publishAt(4, 0, kFbmsCatalog);
+  publishAt(4, 0, kBbbCatalog);
+  publishAt(3, 1, kBbbCatalog);
+
+  EXPECT_EQ(
+      names(reader_.switchingSet(Role::Video)),
+      std::vector<std::string>{"live-md-v_0"});
 }
 
 TEST_F(CatalogReaderTest, WaitsForTheNextCatalogWhenTheFetchFails) {

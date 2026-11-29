@@ -68,7 +68,7 @@ class CatalogReader {
       std::shared_ptr<Callback> callback,
       RequestID requestID);
   void fail(FetchError error);
-  void onCatalog(Payload payload);
+  void onCatalog(AbsoluteLocation location, Payload payload);
   void onSubscriptionDone();
 
   std::shared_ptr<Publisher> proxy_;
@@ -80,6 +80,7 @@ class CatalogReader {
   std::chrono::milliseconds firstCatalogWait_;
   Mode mode_;
   std::function<void()> onUpdate_;
+  std::optional<AbsoluteLocation> latestCatalogLocation_;
 };
 
 } // namespace moxygen::lane_manager

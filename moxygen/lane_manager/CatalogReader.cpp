@@ -152,10 +152,11 @@ class CatalogReader::Callback : public ObjectReceiverCallback {
 
   FlowControlState onObject(
       std::optional<TrackAlias> /*trackAlias*/,
-      const ObjectHeader& /*header*/,
+      const ObjectHeader& header,
       Payload payload) override {
     if (reader) {
-      reader->onCatalog(std::move(payload));
+      reader->onCatalog(
+          AbsoluteLocation{header.group, header.id}, std::move(payload));
     }
     return FlowControlState::UNBLOCKED;
   }
@@ -429,15 +430,17 @@ const SwitchingSet* CatalogReader::switchingSet(Role role) const {
   return set ? &*set : nullptr;
 }
 
-void CatalogReader::onCatalog(Payload payload) {
+void CatalogReader::onCatalog(AbsoluteLocation location, Payload payload) {
   auto acquisition = acquisition_;
-  if (!payload) {
+  if (!payload ||
+      (latestCatalogLocation_ && location <= *latestCatalogLocation_)) {
     return;
   }
   auto catalog = parseCatalog(payload->coalesce());
   if (!catalog) {
     return;
   }
+  latestCatalogLocation_ = location;
   video_ = makeSet(*catalog, "video");
   audio_ = makeSet(*catalog, "audio");
   if (video_ && audio_) {
