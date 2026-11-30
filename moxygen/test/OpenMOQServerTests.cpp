@@ -24,6 +24,9 @@
 #include <moxygen/MoQServer.h>
 #include <moxygen/util/InsecureVerifierDangerousDoNotUseInProduction.h>
 
+#include <optional>
+#include <string>
+
 using namespace std::chrono_literals;
 
 namespace moxygen::test {
@@ -97,7 +100,36 @@ class OpenMOQServerTest : public ::testing::Test {
  public:
   void SetUp() override {
     folly::SingletonVault::singleton()->registrationComplete();
+    startServer();
+  }
+
+  void TearDown() override {
+    server_->stop();
+    server_.reset();
+  }
+
+ protected:
+  void restartWithEndpoint(std::string endpoint) {
+    server_->stop();
+    server_.reset();
+    startServer(std::move(endpoint));
+  }
+
+  // Sends a WebTransport CONNECT on a fresh connection and returns the status.
+  uint16_t connectStatus(
+      const std::vector<std::string>& wtProtocols,
+      const std::string& path = kEndpoint) {
+    return folly::coro::blockingWait(folly::coro::co_withExecutor(
+        clientEvbThread_.getEventBase(),
+        folly::coro::timeout(sendConnect(wtProtocols, path), 10s)));
+  }
+
+ private:
+  void startServer(std::optional<std::string> extraEndpoint = std::nullopt) {
     server_ = std::make_shared<NoMoqtProtocolServer>();
+    if (extraEndpoint) {
+      server_->addEndpoint(std::move(*extraEndpoint));
+    }
     server_->start(folly::SocketAddress("::", 0));
     server_->waitUntilInitialized();
     auto fds = server_->getAllListeningSocketFDs();
@@ -107,23 +139,9 @@ class OpenMOQServerTest : public ::testing::Test {
     serverPort_ = bound.getPort();
   }
 
-  void TearDown() override {
-    server_->stop();
-    server_.reset();
-  }
-
- protected:
-  // Sends a WebTransport CONNECT on a fresh connection and returns the status.
-  uint16_t connectStatus(const std::vector<std::string>& wtProtocols) {
-    return folly::coro::blockingWait(
-        folly::coro::co_withExecutor(
-            clientEvbThread_.getEventBase(),
-            folly::coro::timeout(sendConnect(wtProtocols), 10s)));
-  }
-
- private:
   folly::coro::Task<uint16_t> sendConnect(
-      std::vector<std::string> wtProtocols) {
+      std::vector<std::string> wtProtocols,
+      std::string path) {
     H3ConnectCallback callback;
     proxygen::HQConnector connector(&callback, 5s);
     connector.setSupportedQuicVersions({quic::QuicVersion::QUIC_V1});
@@ -156,7 +174,7 @@ class OpenMOQServerTest : public ::testing::Test {
     req.getHeaders().add(
         proxygen::headers::kSecWebTransportHttp3Draft02,
         proxygen::headers::kSecWebTransportHttp3Draft02Value);
-    req.setURL(kEndpoint);
+    req.setURL(path);
     req.setMethod(proxygen::HTTPMethod::CONNECT);
     req.setUpgradeProtocol(std::string{proxygen::headers::kWebTransport});
     if (!wtProtocols.empty()) {
@@ -185,6 +203,18 @@ TEST_F(OpenMOQServerTest, NoProtocolsRejectsConnectWithoutProtocolHeader) {
 
 TEST_F(OpenMOQServerTest, NoProtocolsRejectsConnectWithProtocols) {
   EXPECT_EQ(connectStatus({"moqt-16"}), 400);
+}
+
+// The server checks the path before it negotiates a protocol. A 400 means it
+// accepted the path.
+TEST_F(OpenMOQServerTest, UnregisteredPathIsNotFound) {
+  EXPECT_EQ(connectStatus({"moqt-16"}, "/unregistered"), 404);
+}
+
+TEST_F(OpenMOQServerTest, AnyEndpointAcceptsEveryPath) {
+  restartWithEndpoint(std::string(MoQServerBase::kAnyEndpoint));
+  EXPECT_EQ(connectStatus({"moqt-16"}, "/unregistered/sub"), 400);
+  EXPECT_EQ(connectStatus({"moqt-16"}, kEndpoint), 400);
 }
 
 } // namespace moxygen::test
