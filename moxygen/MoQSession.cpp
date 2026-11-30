@@ -1363,8 +1363,7 @@ void mergeRequestUpdate(RequestUpdate& latest, const RequestUpdate& incoming) {
   if (incoming.forward) {
     latest.forward = incoming.forward;
   }
-  // fill is deliberately absent: it is bound to the request ID of its own
-  // message, and two fill ranges do not merge.
+  // fill is absent: an update that carries one is not coalesced.
   // Upsert params by key: a later value replaces an earlier one of that key,
   // while params only the earlier update carried are preserved.
   for (const auto& param : incoming.params) {
@@ -1381,8 +1380,9 @@ void mergeRequestUpdate(RequestUpdate& latest, const RequestUpdate& incoming) {
 
 // Answers REQUEST_UPDATE batches in arrival order, because draft-18 responses
 // do not carry a request ID. Updates that arrive before the pending batch is
-// dispatched coalesce into it. Several batches may be in the application at
-// once.
+// dispatched coalesce into it, except that an update carrying a fill is a batch
+// of its own: a fill is bound to its update's request ID and parameters.
+// Several batches may be in the application at once.
 class RequestUpdateSequencer {
  public:
   using Result = folly::Expected<RequestOk, RequestError>;
@@ -1391,16 +1391,13 @@ class RequestUpdateSequencer {
     RequestUpdate update;
     std::vector<RequestID> requestIDs;
     RequestID newestRequestID;
-    // Each fill stays bound to the request ID of the update that carried it.
-    std::vector<std::pair<RequestID, FillParameters>> fills;
     std::optional<Result> result;
   };
 
   // Returns true if the caller must schedule takeQueued().
   bool add(RequestUpdate update, bool coalesce) {
-    auto fill = std::exchange(update.fill, std::nullopt);
-    auto requestID = update.requestID;
-    if (coalesce && !queued_.empty()) {
+    if (coalesce && !update.fill && !queued_.empty() &&
+        !queued_.back()->update.fill) {
       auto& batch = *queued_.back();
       batch.requestIDs.push_back(update.requestID);
       batch.newestRequestID = update.requestID;
@@ -1411,9 +1408,6 @@ class RequestUpdateSequencer {
       batch->newestRequestID = update.requestID;
       batch->update = std::move(update);
       queued_.push_back(std::move(batch));
-    }
-    if (fill) {
-      queued_.back()->fills.emplace_back(requestID, *fill);
     }
     return !std::exchange(dispatchScheduled_, true);
   }
@@ -1659,15 +1653,8 @@ class MoQSession::TrackPublisherImpl : public MoQSession::PublisherImpl,
     session_->setRequestSession();
 
     auto& requestUpdate = batch->update;
-    // The merged update carries the newest update's fill. A coalesced update's
-    // fill goes to the handler on its own.
-    for (const auto& [fillID, fill] : batch->fills) {
-      expectFill(fillID, fill);
-      if (fillID == batch->newestRequestID) {
-        requestUpdate.fill = fill;
-      } else {
-        serveCoalescedFill(fillID, fill);
-      }
+    if (requestUpdate.fill) {
+      expectFill(batch->newestRequestID, *requestUpdate.fill);
     }
     auto existingRequestID = requestID_;
 
@@ -1754,37 +1741,6 @@ class MoQSession::TrackPublisherImpl : public MoQSession::PublisherImpl,
       }
       session_->requestUpdateOk(reqOk, existingRequestID);
     }
-  }
-
-  // The handler gets a coalesced update's fill as an update that carries only
-  // the fill. Its result does not change the batch's response.
-  void serveCoalescedFill(RequestID fillID, const FillParameters& fill) {
-    RequestUpdate update;
-    update.requestID = fillID;
-    update.existingRequestID = requestID_;
-    update.fill = fill;
-    startRequestUpdate(
-        *session_,
-        subscriptionHandle_,
-        std::move(update),
-        "",
-        [weakSelf = std::weak_ptr<PublisherImpl>(shared_from_this()),
-         fillID](RequestUpdateSequencer::Result result) {
-          auto self = weakSelf.lock();
-          if (!self || result.hasValue()) {
-            return;
-          }
-          XLOG(ERR) << "requestUpdate failed for the fill of coalesced update "
-                    << fillID;
-          // The update is still acked, so the failed fill is signalled by
-          // resetting its stream, unless the handler already opened it.
-          auto stream =
-              std::static_pointer_cast<TrackPublisherImpl>(self)->beginFill(
-                  fillID);
-          if (stream.hasValue()) {
-            stream.value()->reset(ResetStreamErrorCode::INTERNAL_ERROR);
-          }
-        });
   }
 
   // Draft 18+ treats a DELIVERY_TIMEOUT of 0 as an explicit "no timeout" that
