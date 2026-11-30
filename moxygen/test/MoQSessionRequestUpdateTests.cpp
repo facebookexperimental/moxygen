@@ -3890,8 +3890,9 @@ CO_TEST_P_X(Draft22Test, UnservedRequestUpdateFillEndsWithSubscription) {
 }
 
 namespace {
-// Sends two REQUEST_UPDATEs back to back so that they coalesce. Returns the
-// request ID from each REQUEST_OK.
+// Sends two REQUEST_UPDATEs back to back, so that both are queued before either
+// is applied, with a priority that tells them apart. Returns the request ID from
+// each REQUEST_OK.
 folly::coro::Task<std::pair<RequestID, RequestID>> fireFillUpdatePair(
     folly::Executor* executor,
     const std::shared_ptr<Publisher::SubscriptionHandle>& handle,
@@ -3908,6 +3909,7 @@ folly::coro::Task<std::pair<RequestID, RequestID>> fireFillUpdatePair(
         executor, folly::coro::co_invoke([&, i]() -> folly::coro::Task<void> {
           RequestUpdate update;
           update.forward = true;
+          update.priority = static_cast<uint8_t>(kDefaultPriority + i);
           update.fill = fills[i];
           update.params.setMajorVersion(majorVersion);
           results[i] = co_await handle->requestUpdate(std::move(update));
@@ -3924,7 +3926,8 @@ folly::coro::Task<std::pair<RequestID, RequestID>> fireFillUpdatePair(
 }
 } // namespace
 
-// Coalescing must neither drop a fill nor move it to another update's ID.
+// An update is not coalesced with one that carries a fill, so each fill reaches
+// the publisher with the request ID and parameters of its own update.
 class Draft22FillCoalesceTest : public Draft22Test {
  protected:
   // Outlive the coroutine frame below, because the expectations that write to
@@ -3932,6 +3935,8 @@ class Draft22FillCoalesceTest : public Draft22Test {
   std::vector<RequestID> servedIDs_;
   std::vector<RequestID> beganIDs_;
   std::pair<RequestID, RequestID> updateIDs_;
+  // Priority and presence of a fill for each update the publisher was given.
+  std::vector<std::pair<std::optional<uint8_t>, bool>> appliedUpdates_;
   size_t expectedFills_{0};
   folly::coro::Baton allServed_;
   // Holding a fill open is the only way to have two on the publisher at once.
@@ -4013,6 +4018,8 @@ class Draft22FillCoalesceTest : public Draft22Test {
     EXPECT_CALL(*serverPublisherStatsCallback_, onRequestUpdate()).Times(2);
     EXPECT_CALL(*mockSubscriptionHandle, requestUpdateCalled)
         .WillRepeatedly([this, &trackConsumer](const RequestUpdate& update) {
+          appliedUpdates_.emplace_back(
+              update.priority, update.fill.has_value());
           serveFill(
               update.requestID,
               update.fill,
@@ -4046,6 +4053,16 @@ class Draft22FillCoalesceTest : public Draft22Test {
     clientSession_->close(SessionCloseErrorCode::NO_ERROR);
   }
 
+  // Expects both updates of the burst to have been applied as they were sent.
+  void expectAppliedSeparately(bool firstHasFill, bool secondHasFill) {
+    EXPECT_THAT(
+        appliedUpdates_,
+        testing::ElementsAre(
+            testing::Pair(testing::Optional(kDefaultPriority), firstHasFill),
+            testing::Pair(
+                testing::Optional(kDefaultPriority + 1), secondHasFill)));
+  }
+
   static FillParameters fillFrom(uint64_t group) {
     FillParameters fill;
     fill.locationFilter = LocationFilter::absoluteStart({group, 0});
@@ -4066,17 +4083,18 @@ CO_TEST_P_X(Draft22FillCoalesceTest, NoFillThenFillServesTheSecondID) {
   CO_ASSERT_EQ(servedIDs_.size(), 1);
   EXPECT_EQ(servedIDs_[0], updateIDs_.second);
   EXPECT_EQ(beganIDs_, servedIDs_);
+  expectAppliedSeparately(false, true);
   co_await finishBurst();
 }
 
-// The second update supersedes the first, but the fill keeps the first
-// update's ID, which is the one the subscriber registered.
+// The second update does not supersede the first, whose fill keeps its ID.
 CO_TEST_P_X(Draft22FillCoalesceTest, FillThenNoFillServesTheFirstID) {
   co_await setupMoQSession();
   co_await runFillBurst(fillFrom(10), std::nullopt, 1);
   CO_ASSERT_EQ(servedIDs_.size(), 1);
   EXPECT_EQ(servedIDs_[0], updateIDs_.first);
   EXPECT_EQ(beganIDs_, servedIDs_);
+  expectAppliedSeparately(true, false);
   co_await finishBurst();
 }
 
@@ -4100,6 +4118,7 @@ CO_TEST_P_X(Draft22FillCoalesceTest, FillThenFillOpensBothStreams) {
   CO_ASSERT_NE(first, serverWt_->writeHandles.end());
   CO_ASSERT_NE(second, serverWt_->writeHandles.end());
   EXPECT_FALSE(first->second->getWriteErr().has_value());
+  expectAppliedSeparately(true, true);
 
   co_await finishBurst();
 }
