@@ -233,6 +233,15 @@ int PicoH3WebTransport::handleWtEvent(
         if (controlStreamCtx_ &&
             streamCtx->stream_id == controlStreamCtx_->stream_id) {
           controlStreamCtx_ = nullptr;
+          // h3zero sends deregister only while the control stream exists, so
+          // freeing it ends the session.
+          onSessionCloseCommon(0);
+          deregistered_ = true;
+          // New streams on this session get the prefix's context, which is
+          // deleted once the session's last stream is freed.
+          if (h3zero_find_stream_prefix(h3Ctx_, streamCtx->stream_id)) {
+            h3zero_delete_stream_prefix(cnx_, h3Ctx_, streamCtx->stream_id);
+          }
         }
       }
       if (deregistered_ && streamContexts_.empty()) {

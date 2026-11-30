@@ -463,6 +463,89 @@ TEST(MoQPicoQuicShardedServerTest, WebTransportSessionCarriesAuthorityAndPath) {
       });
 }
 
+class ConnectionCountingStats : public PicoQuicStatsCallback {
+ public:
+  void onConnectionCreated() override {
+    ++created;
+  }
+  void onConnectionClosed() override {
+    ++closed;
+  }
+  void onStreamCreated() override {}
+  void onStreamClosed() override {}
+  void onStreamReset() override {}
+  void onPathQualityDelta(const PathQualityDelta&) override {}
+
+  std::atomic<int> created{0};
+  std::atomic<int> closed{0};
+};
+
+class RejectingShardedServer : public TestShardedServer {
+ public:
+  using TestShardedServer::TestShardedServer;
+
+  folly::Expected<folly::Unit, SessionCloseErrorCode> validateAuthority(
+      const Setup&,
+      uint64_t,
+      std::shared_ptr<MoQSession>) override {
+    return folly::makeUnexpected(SessionCloseErrorCode::UNAUTHORIZED);
+  }
+};
+
+TEST(MoQPicoQuicShardedServerTest, RejectedWebTransportSetupFreesSession) {
+  auto certs = makeSelfSignedCert();
+  auto port = pickFreeUdpPort();
+  folly::EventBase evb;
+  auto keepAlive = folly::getKeepAliveToken(evb);
+  std::thread clientThread([&] { evb.loop(); });
+
+  auto server = std::make_unique<RejectingShardedServer>(
+      certs->cert,
+      certs->key,
+      kEndpoint,
+      "",
+      PicoTransportConfig{},
+      PicoWebTransportConfig{
+          .enableWebTransport = true, .wtEndpoints = {kEndpoint}});
+  auto stats = std::make_shared<ConnectionCountingStats>();
+  server->setPicoQuicStatsCallbackFactory(
+      [stats](folly::EventBase*) -> std::shared_ptr<PicoQuicStatsCallback> {
+        return stats;
+      });
+  server->start(folly::SocketAddress("::", port));
+
+  const quic::TransportSettings transportSettings;
+  const auto alpns = getMoqtProtocols("16", /*useStandard=*/true);
+  std::unique_ptr<MoQWebTransportClient> client;
+  folly::SemiFuture<folly::Unit> setup = folly::makeSemiFuture();
+  evb.runInEventBaseThreadAndWait([&] {
+    client = std::make_unique<MoQWebTransportClient>(
+        std::make_shared<MoQFollyExecutorImpl>(&evb),
+        proxygen::URL(fmt::format("https://localhost:{}{}", port, kEndpoint)),
+        std::make_shared<InsecureVerifierDangerousDoNotUseInProduction>());
+    setup = folly::coro::co_withExecutor(
+                &evb,
+                folly::coro::timeout(
+                    client->setupMoQSession(
+                        std::chrono::seconds(10),
+                        std::chrono::seconds(3),
+                        nullptr,
+                        nullptr,
+                        transportSettings,
+                        alpns),
+                    std::chrono::seconds(15)))
+                .start();
+  });
+  EXPECT_TRUE(std::move(setup).getTry().hasException());
+
+  evb.runInEventBaseThreadAndWait([&] { client.reset(); });
+  keepAlive.reset();
+  clientThread.join();
+  server->stop();
+  EXPECT_EQ(stats->created.load(), 1);
+  EXPECT_EQ(stats->closed.load(), 1);
+}
+
 TEST(MoQPicoQuicShardedServerTest, WildcardEndpointAcceptsAnyPath) {
   expectWebTransportSession(
       {"*"}, "/any/sub", [](TestShardedServer& server, uint16_t) {

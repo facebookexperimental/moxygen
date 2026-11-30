@@ -121,6 +121,8 @@ inline int dispatchH3Event(
   if (ret == PicoH3WebTransport::kDeleteCtx) {
     sessionCtx->magic = 0xDEADBEEF;
     delete sessionCtx;
+    // Later events on this stream must not reach the deleted context.
+    streamCtx->path_callback = nullptr;
     streamCtx->path_callback_ctx = nullptr;
     return 0;
   }
