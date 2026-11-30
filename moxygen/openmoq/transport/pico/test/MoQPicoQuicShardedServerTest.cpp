@@ -7,6 +7,7 @@
 #include "moxygen/openmoq/transport/pico/MoQPicoQuicShardedServer.h"
 
 #include <folly/ExceptionString.h>
+#include <folly/Synchronized.h>
 #include <folly/coro/BlockingWait.h>
 #include <folly/coro/Timeout.h>
 #include <folly/io/async/AsyncUDPSocket.h>
@@ -36,6 +37,7 @@
 #include <atomic>
 #include <cstdio>
 #include <exception>
+#include <functional>
 #include <optional>
 #include <set>
 #include <string>
@@ -106,10 +108,14 @@ class TestShardedServer : public MoQPicoQuicShardedServer {
 
   void onNewSession(std::shared_ptr<MoQSession> session) override {
     session->setPublishHandler(std::make_shared<Publisher>());
+    *authority.wlock() = session->getAuthority();
+    *path.wlock() = session->getPath();
     sessionExecutor = session->getExecutor();
   }
 
   std::atomic<folly::Executor*> sessionExecutor{nullptr};
+  folly::Synchronized<std::string> authority;
+  folly::Synchronized<std::string> path;
 };
 
 class NoopReceiverCallback : public ObjectReceiverCallback {
@@ -381,8 +387,11 @@ TEST(MoQPicoQuicShardedServerTest, SessionExecutorOutlivesStop) {
   server.reset();
 }
 
-// An HTTP/3 WebTransport CONNECT to a WT endpoint gets a MoQ session.
-TEST(MoQPicoQuicShardedServerTest, WebTransportConnectCreatesSession) {
+// Sets up a MoQ session over a WebTransport CONNECT to `path`, then runs `check`.
+static void expectWebTransportSession(
+    const std::vector<std::string>& wtEndpoints,
+    const std::string& path,
+    const std::function<void(TestShardedServer&, uint16_t port)>& check) {
   auto certs = makeSelfSignedCert();
   auto port = pickFreeUdpPort();
   // loop() returns once the client's H3 connection finishes closing, which
@@ -399,7 +408,7 @@ TEST(MoQPicoQuicShardedServerTest, WebTransportConnectCreatesSession) {
       "",
       PicoTransportConfig{},
       PicoWebTransportConfig{
-          .enableWebTransport = true, .wtEndpoints = {kEndpoint}});
+          .enableWebTransport = true, .wtEndpoints = wtEndpoints});
   server->start(folly::SocketAddress("::", port));
 
   const quic::TransportSettings transportSettings;
@@ -409,7 +418,7 @@ TEST(MoQPicoQuicShardedServerTest, WebTransportConnectCreatesSession) {
   clientEvb->runInEventBaseThreadAndWait([&] {
     client = std::make_unique<MoQWebTransportClient>(
         std::make_shared<MoQFollyExecutorImpl>(clientEvb),
-        proxygen::URL(fmt::format("https://localhost:{}{}", port, kEndpoint)),
+        proxygen::URL(fmt::format("https://localhost:{}{}", port, path)),
         std::make_shared<InsecureVerifierDangerousDoNotUseInProduction>());
     // The timeout cancels and awaits setup, so it cannot outlive the client.
     setup = folly::coro::co_withExecutor(
@@ -432,12 +441,33 @@ TEST(MoQPicoQuicShardedServerTest, WebTransportConnectCreatesSession) {
         folly::coro::blockingWait(
             folly::coro::co_withExecutor(
                 clientEvb, serverAnswersSubscribe(client->moqSession_))));
+    check(*server, port);
   }
 
   clientEvb->runInEventBaseThreadAndWait([&] { client.reset(); });
   keepAlive.reset();
   clientThread.join();
   server->stop();
+}
+
+// An HTTP/3 WebTransport CONNECT to a WT endpoint gets a MoQ session.
+TEST(MoQPicoQuicShardedServerTest, WebTransportConnectCreatesSession) {
+  expectWebTransportSession({kEndpoint}, kEndpoint, [](auto&, uint16_t) {});
+}
+
+TEST(MoQPicoQuicShardedServerTest, WebTransportSessionCarriesAuthorityAndPath) {
+  expectWebTransportSession(
+      {kEndpoint}, kEndpoint, [](TestShardedServer& server, uint16_t port) {
+        EXPECT_EQ(server.authority.copy(), fmt::format("localhost:{}", port));
+        EXPECT_EQ(server.path.copy(), kEndpoint);
+      });
+}
+
+TEST(MoQPicoQuicShardedServerTest, WildcardEndpointAcceptsAnyPath) {
+  expectWebTransportSession(
+      {"*"}, "/any/sub", [](TestShardedServer& server, uint16_t) {
+        EXPECT_EQ(server.path.copy(), "/any/sub");
+      });
 }
 
 // The same flow reaches the same shard index after a restart, so a restarted

@@ -625,9 +625,11 @@ int MoQPicoServerBase::onWebTransportConnectImpl(
   }
   webTransport->setHandler(moqSession.get());
 
-  // Set path from the HTTP/3 CONNECT request. Authority is not set because
-  // h3zero_header_parts_t does not expose the :authority pseudo-header.
   const auto& hdr = streamCtx->ps.stream_state.header;
+  if (hdr.authority && hdr.authority_length > 0) {
+    moqSession->setAuthority(std::string(
+        reinterpret_cast<const char*>(hdr.authority), hdr.authority_length));
+  }
   if (hdr.path && hdr.path_length > 0) {
     moqSession->setPath(
         std::string(reinterpret_cast<const char*>(hdr.path), hdr.path_length));

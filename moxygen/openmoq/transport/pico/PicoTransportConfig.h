@@ -23,7 +23,7 @@ struct PicoWebTransportConfig {
       true}; // Enable QUIC for non-browser clients (default)
   // WebTransport CONNECT endpoint paths. h3zero matches each path with
   // prefix-up-to-'?' semantics: "/moq" matches "/moq" or "/moq?..." but NOT
-  // "/moq/relay". Register each path that clients will CONNECT to explicitly.
+  // "/moq/relay". A "*" entry accepts every path that no other entry matches.
   std::vector<std::string> wtEndpoints{{"/moq"}};
   uint32_t wtMaxSessions{100}; // Max concurrent WebTransport sessions
 };
