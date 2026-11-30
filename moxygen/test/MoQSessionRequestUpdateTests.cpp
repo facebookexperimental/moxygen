@@ -3891,8 +3891,8 @@ CO_TEST_P_X(Draft22Test, UnservedRequestUpdateFillEndsWithSubscription) {
 
 namespace {
 // Sends two REQUEST_UPDATEs back to back, so that both are queued before either
-// is applied, with a priority that tells them apart. Returns the request ID from
-// each REQUEST_OK.
+// is applied, with a priority that tells them apart. Returns the request ID
+// from each REQUEST_OK.
 folly::coro::Task<std::pair<RequestID, RequestID>> fireFillUpdatePair(
     folly::Executor* executor,
     const std::shared_ptr<Publisher::SubscriptionHandle>& handle,
