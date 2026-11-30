@@ -88,6 +88,15 @@ class CatalogReaderTest : public testing::Test {
         std::bind_front(&CatalogReaderTest::recordTerminal, this));
   }
 
+  void recordUpdate() {
+    ++updateCount_;
+  }
+
+  void watchUpdates() {
+    reader_.setUpdateCallback(
+        std::bind_front(&CatalogReaderTest::recordUpdate, this));
+  }
+
   void expectSubscribe() {
     EXPECT_CALL(*publisher_, subscribe(_, _))
         .WillOnce([this](
@@ -148,6 +157,7 @@ class CatalogReaderTest : public testing::Test {
   std::vector<PublishDoneStatusCode> terminalStatuses_;
   folly::coro::SharedPromise<void> attemptStarted_;
   uint64_t group_{0};
+  size_t updateCount_{0};
 };
 
 TEST_F(CatalogReaderTest, ImmutableSnapshotDoesNotSubscribeToTheClientCatalog) {
@@ -594,19 +604,137 @@ TEST_F(CatalogReaderTest, TakesBitratesFromLaterCatalogs) {
   EXPECT_EQ(video->lanes[0].bitrateBps, 300000);
 }
 
+TEST_F(CatalogReaderTest, NotifiesOnlyWhenTheNormalizedCatalogChanges) {
+  watchUpdates();
+  expectSubscribe();
+  expectFetch(kFbmsCatalog);
+  EXPECT_TRUE(run(reader_.subscribe(kRequestID)));
+  EXPECT_EQ(updateCount_, 1);
+
+  publishAt(5, 0, kFbmsCatalog);
+  EXPECT_EQ(updateCount_, 1);
+
+  publishAt(4, 0, R"({"tracks":[
+{"name":"live-md-a_0","role":"audio","altGroup":1,"bitrate":64000},
+{"name":"live-md-v_0","role":"video","altGroup":2,"bitrate":3000000}]})");
+  EXPECT_EQ(updateCount_, 1);
+
+  publishAt(6, 0, R"({"tracks":[
+{"name":"live-md-a_0","role":"audio","altGroup":1,"bitrate":64000,"initRef":"a"},
+{"name":"live-md-v_0","role":"video","altGroup":2,"bitrate":2000000,"initRef":"v"}],
+"initDataList":[{"id":"a","data":"YXVkaW8="},{"id":"v","data":"dmlkZW8y"}]})");
+  EXPECT_EQ(updateCount_, 2);
+}
+
+TEST_F(CatalogReaderTest, KeepsTheInitialAltGroupAcrossCatalogs) {
+  expectSubscribe();
+  expectFetch(R"({"tracks":[
+{"name":"video-a","role":"video","altGroup":1,"bitrate":100000},
+{"name":"video-b","role":"video","altGroup":2,"bitrate":200000}]})");
+  EXPECT_TRUE(run(reader_.subscribe(kRequestID)));
+  EXPECT_EQ(
+      names(reader_.switchingSet(Role::Video)),
+      std::vector<std::string>{"video-a"});
+
+  publish(R"({"tracks":[
+{"name":"video-b","role":"video","altGroup":2,"bitrate":200000}]})");
+  EXPECT_EQ(reader_.switchingSet(Role::Video), nullptr);
+
+  publish(R"({"tracks":[
+{"name":"video-b","role":"video","altGroup":2,"bitrate":200000},
+{"name":"video-a","role":"video","altGroup":1,"bitrate":100000}]})");
+  EXPECT_EQ(
+      names(reader_.switchingSet(Role::Video)),
+      std::vector<std::string>{"video-a"});
+}
+
+TEST_F(CatalogReaderTest, ReselectsAMissingCohortForANewRoleSubscription) {
+  expectSubscribe();
+  expectFetch(R"({"tracks":[
+{"name":"video-a","role":"video","altGroup":1,"bitrate":100000},
+{"name":"audio-a","role":"audio","bitrate":64000}]})");
+  EXPECT_TRUE(run(reader_.subscribe(kRequestID)));
+
+  publish(R"({"tracks":[
+{"name":"video-b","role":"video","altGroup":2,"bitrate":200000},
+{"name":"audio-b","role":"audio","bitrate":128000},
+{"name":"audio-a","role":"audio","bitrate":64000}]})");
+  EXPECT_EQ(reader_.switchingSet(Role::Video), nullptr);
+  reader_.reselectMissingCohort(Role::Video);
+  reader_.reselectMissingCohort(Role::Audio);
+
+  const auto* video = reader_.switchingSet(Role::Video);
+  ASSERT_NE(video, nullptr);
+  EXPECT_EQ(video->id, 2);
+  EXPECT_EQ(names(video), std::vector<std::string>{"video-b"});
+  EXPECT_EQ(video->audioAllowanceBps, 64000);
+  const auto* audio = reader_.switchingSet(Role::Audio);
+  ASSERT_NE(audio, nullptr);
+  EXPECT_EQ(names(audio), std::vector<std::string>{"audio-a"});
+}
+
+TEST_F(CatalogReaderTest, ReselectsAMissingUngroupedTrackForANewSubscription) {
+  expectSubscribe();
+  expectFetch(R"({"tracks":[
+{"name":"audio-a","role":"audio","bitrate":64000}]})");
+  EXPECT_TRUE(run(reader_.subscribe(kRequestID)));
+
+  publish(R"({"tracks":[
+{"name":"audio-b","role":"audio","altGroup":7,"bitrate":128000}]})");
+  EXPECT_EQ(reader_.switchingSet(Role::Audio), nullptr);
+  reader_.reselectMissingCohort(Role::Audio);
+
+  const auto* audio = reader_.switchingSet(Role::Audio);
+  ASSERT_NE(audio, nullptr);
+  EXPECT_EQ(audio->id, 7);
+  EXPECT_EQ(names(audio), std::vector<std::string>{"audio-b"});
+}
+
+TEST_F(CatalogReaderTest, KeepsTheInitialUngroupedTrackAcrossCatalogs) {
+  expectSubscribe();
+  expectFetch(R"({"tracks":[
+{"name":"video-ungrouped","role":"video","bitrate":100000},
+{"name":"video-zero","role":"video","altGroup":0,"bitrate":200000}]})");
+  EXPECT_TRUE(run(reader_.subscribe(kRequestID)));
+
+  publish(R"({"tracks":[
+{"name":"video-zero","role":"video","altGroup":0,"bitrate":200000},
+{"name":"video-other","role":"video","bitrate":300000},
+{"name":"video-ungrouped","role":"video","bitrate":100000}]})");
+  EXPECT_EQ(
+      names(reader_.switchingSet(Role::Video)),
+      std::vector<std::string>{"video-ungrouped"});
+
+  publish(R"({"tracks":[
+{"name":"video-zero","role":"video","altGroup":0,"bitrate":200000},
+{"name":"video-other","role":"video","bitrate":300000}]})");
+  EXPECT_EQ(reader_.switchingSet(Role::Video), nullptr);
+
+  publish(R"({"tracks":[
+{"name":"video-other","role":"video","bitrate":300000},
+{"name":"video-zero","role":"video","altGroup":0,"bitrate":200000},
+{"name":"video-ungrouped","role":"video","bitrate":100000}]})");
+  EXPECT_EQ(
+      names(reader_.switchingSet(Role::Video)),
+      std::vector<std::string>{"video-ungrouped"});
+}
+
 TEST_F(CatalogReaderTest, IgnoresOldCatalogsAfterTheLatestValidCatalog) {
   expectSubscribe();
   expectFetch(kBbbCatalog);
   EXPECT_TRUE(run(reader_.subscribe(kRequestID)));
 
   publishAt(5, 0, "not json");
-  publishAt(4, 0, kFbmsCatalog);
+  publishAt(
+      4,
+      0,
+      R"({"tracks":[{"name":"video-latest","role":"video","altGroup":0,"width":640,"height":360}]})");
   publishAt(4, 0, kBbbCatalog);
   publishAt(3, 1, kBbbCatalog);
 
   EXPECT_EQ(
       names(reader_.switchingSet(Role::Video)),
-      std::vector<std::string>{"live-md-v_0"});
+      std::vector<std::string>{"video-latest"});
 }
 
 TEST_F(CatalogReaderTest, WaitsForTheNextCatalogWhenTheFetchFails) {

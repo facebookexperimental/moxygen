@@ -16,6 +16,7 @@
 
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <string>
@@ -147,8 +148,8 @@ class MoQLaneManager : public std::enable_shared_from_this<MoQLaneManager> {
       const SwitchingSet& lanes,
       const SwitchPlan& plan,
       Clock::time_point now);
-  // Normally asks once per live group; explicit failover also runs when a
-  // replacement becomes ready.
+  // Normally asks once per live group; catalog and lane-readiness changes can
+  // reconsider the current group.
   void select(SubscriptionSet& set);
 
   std::shared_ptr<Publisher> proxy_;
@@ -156,6 +157,7 @@ class MoQLaneManager : public std::enable_shared_from_this<MoQLaneManager> {
   std::chrono::milliseconds defaultMaxWait_;
   LaneManagerAbrOptions abr_;
   CatalogReader catalog_;
+  uint64_t catalogEpoch_{0};
   folly::F14FastMap<Role, std::shared_ptr<SubscriptionSet>> sets_;
 };
 
