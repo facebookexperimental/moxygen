@@ -398,6 +398,12 @@ class StreamPublisherImpl
     forward_ = forwardIn;
   }
 
+  MoQPublishError stopForwarding() {
+    reset(ResetStreamErrorCode::INTERNAL_ERROR);
+    return MoQPublishError(
+        MoQPublishError::API_ERROR, "shouldForward is false");
+  }
+
   void setDeliveryTimeout(std::optional<std::chrono::milliseconds> timeout) {
     if (!deliveryTimer_) {
       XLOG(DBG6)
@@ -937,9 +943,7 @@ folly::Expected<folly::Unit, MoQPublishError> StreamPublisherImpl::objectImpl(
     bool finStream,
     bool forwardingPreferenceIsDatagram) {
   if (!forward_) {
-    reset(ResetStreamErrorCode::INTERNAL_ERROR);
-    return folly::makeUnexpected(
-        MoQPublishError(MoQPublishError::API_ERROR, "shouldForward is false"));
+    return folly::makeUnexpected(stopForwarding());
   }
   auto validateRes = validatePublish(objectID, extensions);
   if (!validateRes) {
@@ -970,9 +974,7 @@ folly::Expected<folly::Unit, MoQPublishError> StreamPublisherImpl::beginObject(
     Payload initialPayload,
     Extensions extensions) {
   if (!forward_) {
-    reset(ResetStreamErrorCode::INTERNAL_ERROR);
-    return folly::makeUnexpected(
-        MoQPublishError(MoQPublishError::API_ERROR, "shouldForward is false"));
+    return folly::makeUnexpected(stopForwarding());
   }
   auto validateRes = validatePublish(objectID, extensions);
   if (!validateRes) {
@@ -1005,9 +1007,7 @@ folly::Expected<folly::Unit, MoQPublishError> StreamPublisherImpl::beginObject(
 folly::Expected<ObjectPublishStatus, MoQPublishError>
 StreamPublisherImpl::objectPayload(Payload payload, bool finStream) {
   if (!forward_) {
-    reset(ResetStreamErrorCode::INTERNAL_ERROR);
-    return folly::makeUnexpected(
-        MoQPublishError(MoQPublishError::API_ERROR, "shouldForward is false"));
+    return folly::makeUnexpected(stopForwarding());
   }
   if (!writeHandle_) {
     if (!waitingForStream() || pendingFin_) {
@@ -1039,11 +1039,6 @@ StreamPublisherImpl::objectPayload(Payload payload, bool finStream) {
 
 folly::Expected<folly::Unit, MoQPublishError> StreamPublisherImpl::endOfGroup(
     uint64_t endOfGroupObjectId) {
-  if (!forward_) {
-    reset(ResetStreamErrorCode::INTERNAL_ERROR);
-    return folly::makeUnexpected(
-        MoQPublishError(MoQPublishError::API_ERROR, "shouldForward is false"));
-  }
   return publishStatus(
       endOfGroupObjectId,
       ObjectStatus::END_OF_GROUP,
@@ -1053,11 +1048,6 @@ folly::Expected<folly::Unit, MoQPublishError> StreamPublisherImpl::endOfGroup(
 
 folly::Expected<folly::Unit, MoQPublishError>
 StreamPublisherImpl::endOfTrackAndGroup(uint64_t endOfTrackObjectId) {
-  if (!forward_) {
-    reset(ResetStreamErrorCode::INTERNAL_ERROR);
-    return folly::makeUnexpected(
-        MoQPublishError(MoQPublishError::API_ERROR, "shouldForward is false"));
-  }
   return publishStatus(
       endOfTrackObjectId,
       ObjectStatus::END_OF_TRACK,
@@ -1072,9 +1062,7 @@ StreamPublisherImpl::publishStatus(
     const Extensions& extensions,
     bool finStream) {
   if (!forward_) {
-    reset(ResetStreamErrorCode::INTERNAL_ERROR);
-    return folly::makeUnexpected(
-        MoQPublishError(MoQPublishError::API_ERROR, "shouldForward is false"));
+    return folly::makeUnexpected(stopForwarding());
   }
   auto validateRes = validatePublish(objectID, extensions);
   if (!validateRes) {
@@ -1103,9 +1091,7 @@ StreamPublisherImpl::publishStatus(
 folly::Expected<folly::Unit, MoQPublishError>
 StreamPublisherImpl::endOfSubgroup() {
   if (!forward_) {
-    reset(ResetStreamErrorCode::INTERNAL_ERROR);
-    return folly::makeUnexpected(
-        MoQPublishError(MoQPublishError::API_ERROR, "shouldForward is false"));
+    return folly::makeUnexpected(stopForwarding());
   }
   if (currentLengthRemaining_) {
     XLOG(ERR) << "Still publishing previous object sgp=" << this;
@@ -1377,8 +1363,7 @@ void mergeRequestUpdate(RequestUpdate& latest, const RequestUpdate& incoming) {
   if (incoming.forward) {
     latest.forward = incoming.forward;
   }
-  // fill is deliberately absent: it is bound to the request ID of its own
-  // message, and two fill ranges do not merge.
+  // fill is absent: an update that carries one is not coalesced.
   // Upsert params by key: a later value replaces an earlier one of that key,
   // while params only the earlier update carried are preserved.
   for (const auto& param : incoming.params) {
@@ -1395,8 +1380,9 @@ void mergeRequestUpdate(RequestUpdate& latest, const RequestUpdate& incoming) {
 
 // Answers REQUEST_UPDATE batches in arrival order, because draft-18 responses
 // do not carry a request ID. Updates that arrive before the pending batch is
-// dispatched coalesce into it. Several batches may be in the application at
-// once.
+// dispatched coalesce into it, except that an update carrying a fill is a batch
+// of its own: a fill is bound to its update's request ID and parameters.
+// Several batches may be in the application at once.
 class RequestUpdateSequencer {
  public:
   using Result = folly::Expected<RequestOk, RequestError>;
@@ -1405,16 +1391,13 @@ class RequestUpdateSequencer {
     RequestUpdate update;
     std::vector<RequestID> requestIDs;
     RequestID newestRequestID;
-    // Each fill stays bound to the request ID of the update that carried it.
-    std::vector<std::pair<RequestID, FillParameters>> fills;
     std::optional<Result> result;
   };
 
   // Returns true if the caller must schedule takeQueued().
   bool add(RequestUpdate update, bool coalesce) {
-    auto fill = std::exchange(update.fill, std::nullopt);
-    auto requestID = update.requestID;
-    if (coalesce && !queued_.empty()) {
+    if (coalesce && !update.fill && !queued_.empty() &&
+        !queued_.back()->update.fill) {
       auto& batch = *queued_.back();
       batch.requestIDs.push_back(update.requestID);
       batch.newestRequestID = update.requestID;
@@ -1425,9 +1408,6 @@ class RequestUpdateSequencer {
       batch->newestRequestID = update.requestID;
       batch->update = std::move(update);
       queued_.push_back(std::move(batch));
-    }
-    if (fill) {
-      queued_.back()->fills.emplace_back(requestID, *fill);
     }
     return !std::exchange(dispatchScheduled_, true);
   }
@@ -1673,15 +1653,8 @@ class MoQSession::TrackPublisherImpl : public MoQSession::PublisherImpl,
     session_->setRequestSession();
 
     auto& requestUpdate = batch->update;
-    // The merged update carries the newest update's fill. A coalesced update's
-    // fill goes to the handler on its own.
-    for (const auto& [fillID, fill] : batch->fills) {
-      expectFill(fillID, fill);
-      if (fillID == batch->newestRequestID) {
-        requestUpdate.fill = fill;
-      } else {
-        serveCoalescedFill(fillID, fill);
-      }
+    if (requestUpdate.fill) {
+      expectFill(batch->newestRequestID, *requestUpdate.fill);
     }
     auto existingRequestID = requestID_;
 
@@ -1701,11 +1674,8 @@ class MoQSession::TrackPublisherImpl : public MoQSession::PublisherImpl,
           << " requestID=" << existingRequestID;
     }
 
-    // Only update forward state if the parameter was explicitly provided
-    // Otherwise, preserve existing forward state
-    if (requestUpdate.forward.has_value()) {
-      setForward(*requestUpdate.forward);
-    }
+    bool pausing = requestUpdate.forward.has_value() &&
+        startPauseChange(!*requestUpdate.forward, batch->newestRequestID);
 
     startRequestUpdate(
         *session_,
@@ -1713,20 +1683,25 @@ class MoQSession::TrackPublisherImpl : public MoQSession::PublisherImpl,
         std::move(requestUpdate),
         "",
         [weakSelf = std::weak_ptr<PublisherImpl>(shared_from_this()),
-         batch](RequestUpdateSequencer::Result result) mutable {
+         batch,
+         pausing](RequestUpdateSequencer::Result result) mutable {
           if (auto self = weakSelf.lock()) {
             std::static_pointer_cast<TrackPublisherImpl>(self)
-                ->onRequestUpdateDone(batch, std::move(result));
+                ->onRequestUpdateDone(batch, std::move(result), pausing);
           }
         });
   }
 
   void onRequestUpdateDone(
       const std::shared_ptr<RequestUpdateSequencer::Batch>& batch,
-      RequestUpdateSequencer::Result result) {
+      RequestUpdateSequencer::Result result,
+      bool pausing) {
     // terminatePublish() may have reset the handle or session meanwhile.
     if (!subscriptionHandle_ || !session_) {
       return;
+    }
+    if (pausing) {
+      finishPause(batch->newestRequestID);
     }
     for (auto& ready : updates_.complete(batch, std::move(result))) {
       // A REQUEST_ERROR can end the subscription.
@@ -1766,37 +1741,6 @@ class MoQSession::TrackPublisherImpl : public MoQSession::PublisherImpl,
       }
       session_->requestUpdateOk(reqOk, existingRequestID);
     }
-  }
-
-  // The handler gets a coalesced update's fill as an update that carries only
-  // the fill. Its result does not change the batch's response.
-  void serveCoalescedFill(RequestID fillID, const FillParameters& fill) {
-    RequestUpdate update;
-    update.requestID = fillID;
-    update.existingRequestID = requestID_;
-    update.fill = fill;
-    startRequestUpdate(
-        *session_,
-        subscriptionHandle_,
-        std::move(update),
-        "",
-        [weakSelf = std::weak_ptr<PublisherImpl>(shared_from_this()),
-         fillID](RequestUpdateSequencer::Result result) {
-          auto self = weakSelf.lock();
-          if (!self || result.hasValue()) {
-            return;
-          }
-          XLOG(ERR) << "requestUpdate failed for the fill of coalesced update "
-                    << fillID;
-          // The update is still acked, so the failed fill is signalled by
-          // resetting its stream, unless the handler already opened it.
-          auto stream =
-              std::static_pointer_cast<TrackPublisherImpl>(self)->beginFill(
-                  fillID);
-          if (stream.hasValue()) {
-            stream.value()->reset(ResetStreamErrorCode::INTERNAL_ERROR);
-          }
-        });
   }
 
   // Draft 18+ treats a DELIVERY_TIMEOUT of 0 as an explicit "no timeout" that
@@ -1850,6 +1794,26 @@ class MoQSession::TrackPublisherImpl : public MoQSession::PublisherImpl,
     forward_ = forward;
     for (const auto& [_, subgroupPublisher] : subgroups_) {
       subgroupPublisher->setForward(forward_);
+    }
+  }
+
+  // Streams start before the application receives a resume and stop after it
+  // applies a pause. A true return means the caller must call finishPause().
+  bool startPauseChange(bool paused, RequestID requestID) {
+    if (paused) {
+      pendingPauseID_ = requestID;
+    } else {
+      pendingPauseID_.reset();
+      setForward(true);
+    }
+    return paused;
+  }
+
+  // A later request that changed the pause state supersedes this one.
+  void finishPause(RequestID requestID) {
+    if (pendingPauseID_ == requestID) {
+      pendingPauseID_.reset();
+      setForward(false);
     }
   }
 
@@ -2026,6 +1990,8 @@ class MoQSession::TrackPublisherImpl : public MoQSession::PublisherImpl,
   std::vector<std::shared_ptr<FetchPublisherImpl>> fills_;
   uint64_t streamCount_{0};
   bool forward_;
+  // Set while a pause has been requested and forward_ is still true.
+  std::optional<RequestID> pendingPauseID_;
   std::shared_ptr<DeliveryCallback> deliveryCallback_;
   MoQDeliveryTimeoutManager deliveryTimeoutManager_;
   RequestUpdateSequencer updates_;
@@ -2370,8 +2336,9 @@ MoQSession::TrackPublisherImpl::beginFill(RequestID requestID) {
   }
   auto fill = it->second;
   requestedFills_.erase(it);
-  // A paused subscription does not open a fill stream.
-  if (!session_ || !forward_ || publishEnded()) {
+  // A paused subscription does not open a fill stream, including a fill that
+  // arrives with the pause.
+  if (!session_ || !forward_ || pendingPauseID_ || publishEnded()) {
     return folly::makeUnexpected(
         MoQPublishError(MoQPublishError::CANCELLED, "Not delivering"));
   }
@@ -3725,6 +3692,8 @@ void MoQSession::start() {
     startControlWriteLoop(controlStream.writeHandle);
 
     proxygen::WebTransport::StreamData streamData{nullptr, false};
+    // The loop outlives the call, so it starts without the caller's context.
+    folly::RequestContextScopeGuard guard;
     co_withExecutor(
         exec_.get(),
         co_withCancellation(
@@ -4782,6 +4751,8 @@ MoQSession::SendRequestResult MoQSession::sendRequest(
     setOnPeerTermination(control, std::move(onPeerTermination));
     auto mergedToken = folly::cancellation_token_merge(
         cancellationSource_.getToken(), control->getReadCancelToken());
+    // The loop outlives the call, so it starts without the caller's context.
+    folly::RequestContextScopeGuard guard;
     co_withExecutor(
         exec_.get(),
         co_withCancellation(
@@ -6052,13 +6023,18 @@ void MoQSession::onPublishOk(PublishOk publishOk) {
   }
 
   std::optional<FullTrackName> establishedTrack;
+  const bool preDraft22 = getDraftMajorVersion(getNegotiatedVersion()) < 22;
+  std::shared_ptr<TrackPublisherImpl> pausedPublisher;
   auto trackIt = pubTracks_.find(publishOk.requestID);
   if (trackIt != pubTracks_.end()) {
     auto trackPublisher =
         std::static_pointer_cast<TrackPublisherImpl>(trackIt->second);
     trackPublisher->onPublishOk(publishOk);
-    if (getDraftMajorVersion(getNegotiatedVersion()) < 22) {
-      trackPublisher->setForward(publishOk.forward);
+    if (preDraft22) {
+      if (trackPublisher->startPauseChange(
+              !publishOk.forward, publishOk.requestID)) {
+        pausedPublisher = trackPublisher;
+      }
       if (publishOk.groupOrder) {
         trackPublisher->setGroupOrder(*publishOk.groupOrder);
       }
@@ -6076,6 +6052,16 @@ void MoQSession::onPublishOk(PublishOk publishOk) {
   // a relay has recorded the subscription before it is asked to serve them.
   if (establishedTrack) {
     resolveJoiningDependencies(requestID, *establishedTrack);
+  }
+  // finishPause() also runs after that continuation.
+  if (preDraft22 && pausedPublisher) {
+    exec_->add(
+        [weakPublisher = std::weak_ptr<TrackPublisherImpl>(pausedPublisher),
+         requestID] {
+          if (auto publisher = weakPublisher.lock()) {
+            publisher->finishPause(requestID);
+          }
+        });
   }
 }
 
@@ -9279,7 +9265,7 @@ std::optional<std::string> MoQSession::getMoQTImplementationIfPresent(
 
 /*static*/
 std::string MoQSession::getMoQTImplementationString(uint64_t version) {
-  return fmt::format("Meta moxygen draft-{}", getDraftMajorVersion(version));
+  return fmt::format("openmoq moxygen draft-{}", getDraftMajorVersion(version));
 }
 
 uint64_t MoQSession::getMaxAuthTokenCacheSizeIfPresent(

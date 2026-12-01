@@ -11,6 +11,7 @@
 #include <moxygen/stats/MoQStats.h>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <unordered_set>
 #include <vector>
 
@@ -22,6 +23,9 @@ namespace moxygen {
 class MoQServerBase : public MoQSession::ServerSetupCallback,
                       public std::enable_shared_from_this<MoQServerBase> {
  public:
+  // An endpoint that accepts a WebTransport CONNECT on any path.
+  static constexpr std::string_view kAnyEndpoint = "*";
+
   explicit MoQServerBase(std::string endpoint);
 
   ~MoQServerBase() override = default;
@@ -119,7 +123,8 @@ class MoQServerBase : public MoQSession::ServerSetupCallback,
     endpoints_.insert(std::move(endpoint));
   }
   bool isAcceptedEndpoint(folly::StringPiece path) const {
-    return endpoints_.count(std::string(path)) > 0;
+    return endpoints_.count(std::string(kAnyEndpoint)) > 0 ||
+        endpoints_.count(std::string(path)) > 0;
   }
 
   virtual Setup makeServerSetup();
