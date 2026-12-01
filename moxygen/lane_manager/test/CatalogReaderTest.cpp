@@ -561,6 +561,219 @@ TEST_F(
   exerciseLiveFallback(FetchErrorCode::EXCESSIVE_LOAD, 0ms);
 }
 
+class CatalogReaderAcquisitionTest : public CatalogReaderTest {
+ protected:
+  void TearDown() override {
+    reader_.close();
+    if (!fetchReleased_.isFulfilled()) {
+      fetchReleased_.setValue();
+    }
+    if (fetchStarted_.isFulfilled()) {
+      (void)run(folly::coro::timeout(waitForFetchFinished(), 5s));
+    } else {
+      (void)run(folly::coro::makeTask(true));
+    }
+  }
+
+  void recordFetch(const Fetch& fetch) {
+    const auto& joining = std::get<JoiningFetch>(fetch.args);
+    EXPECT_EQ(joining.joiningRequestID, kRequestID);
+    EXPECT_EQ(joining.fetchType, FetchType::RELATIVE_JOINING);
+    EXPECT_EQ(joining.joiningStart, 0);
+    fetchSessions_.push_back(MoQSession::getRequestContext().sessionId);
+  }
+
+  void expectPendingFetch(bool ignoreCancellation = false) {
+    ignoreFetchCancellation_ = ignoreCancellation;
+    heldFetchHandle_ = std::make_shared<MockFetchHandle>(FetchOk{});
+    expectSubscribe();
+    EXPECT_CALL(*publisher_, fetch(_, _))
+        .WillOnce(Invoke(this, &CatalogReaderAcquisitionTest::pendingFetch));
+  }
+
+  void expectLateFetchCancel() {
+    expectPendingFetch(true);
+    EXPECT_CALL(*heldFetchHandle_, fetchCancel())
+        .WillOnce(
+            Invoke(this, &CatalogReaderAcquisitionTest::recordFetchCancel));
+  }
+
+  folly::coro::Task<Publisher::FetchResult> pendingFetch(
+      Fetch fetch,
+      std::shared_ptr<FetchConsumer> consumer) {
+    recordFetch(fetch);
+    heldFetchConsumer_ = std::move(consumer);
+    auto token = co_await folly::coro::co_current_cancellation_token;
+    if (ignoreFetchCancellation_) {
+      token = folly::CancellationToken{};
+    }
+    fetchStarted_.setValue();
+    auto released = co_await folly::coro::co_awaitTry(
+        folly::coro::co_withCancellation(token, fetchReleased_.getFuture()));
+    fetchWasCancelled_ = released.hasException<folly::OperationCancelled>();
+    auto handle = heldFetchHandle_;
+    fetchFinished_.setValue();
+    if (released.hasException()) {
+      co_yield folly::coro::co_error(std::move(released).exception());
+    }
+    co_return handle;
+  }
+
+  folly::coro::Task<void> publishAfterFetchStarts() {
+    co_await fetchStarted_.getFuture();
+    publish(kFbmsCatalog);
+  }
+
+  folly::coro::Task<bool> waitUntilCancelled(folly::CancellationToken token) {
+    auto result = co_await folly::coro::co_awaitTry(
+        folly::coro::co_withCancellation(token, reader_.subscribe(kRequestID)));
+    co_return result.hasException<folly::OperationCancelled>();
+  }
+
+  folly::coro::Task<void> cancelAfterFetchStarts(
+      folly::CancellationSource& source) {
+    co_await fetchStarted_.getFuture();
+    source.requestCancellation();
+  }
+
+  folly::coro::Task<void> closeAndReleaseFetch() {
+    co_await fetchStarted_.getFuture();
+    reader_.close();
+    EXPECT_TRUE(heldFetchConsumer_
+                    ->object(0, 0, 0, folly::IOBuf::copyBuffer(kFbmsCatalog))
+                    .hasValue());
+    fetchReleased_.setValue();
+  }
+
+  folly::coro::Task<void> endCatalogAfterFetchStarts() {
+    co_await fetchStarted_.getFuture();
+    EXPECT_TRUE(live_
+                    ->publishDone(
+                        PublishDone{
+                            kRequestID,
+                            PublishDoneStatusCode::TRACK_ENDED,
+                            0,
+                            "complete"})
+                    .hasValue());
+  }
+
+  folly::coro::Task<bool> waitForFetchFinished() {
+    co_await fetchFinished_.getFuture();
+    co_return true;
+  }
+
+  void recordFetchCancel() {
+    fetchHandleCancelled_.setValue();
+  }
+
+  folly::coro::Task<bool> waitForFetchHandleCancel() {
+    co_await fetchHandleCancelled_.getFuture();
+    co_return true;
+  }
+
+  folly::coro::SharedPromise<void> fetchStarted_;
+  folly::coro::SharedPromise<void> fetchReleased_;
+  folly::coro::SharedPromise<void> fetchFinished_;
+  folly::coro::SharedPromise<void> fetchHandleCancelled_;
+  std::shared_ptr<FetchConsumer> heldFetchConsumer_;
+  std::shared_ptr<MockFetchHandle> heldFetchHandle_;
+  std::vector<SessionId> fetchSessions_;
+  bool ignoreFetchCancellation_{false};
+  bool fetchWasCancelled_{false};
+};
+
+TEST_F(
+    CatalogReaderAcquisitionTest,
+    LiveCatalogReleasesInitiatorBeforeJoiningFetchAcceptance) {
+  expectPendingFetch();
+
+  auto results =
+      run(folly::coro::timeout(
+          folly::coro::collectAll(
+              reader_.subscribe(kRequestID), publishAfterFetchStarts()),
+          5s));
+
+  EXPECT_TRUE(std::get<0>(results));
+  EXPECT_FALSE(fetchFinished_.isFulfilled());
+  EXPECT_TRUE(run(reader_.subscribe(RequestID(8))));
+  EXPECT_NE(reader_.switchingSet(Role::Audio), nullptr);
+  EXPECT_NE(reader_.switchingSet(Role::Video), nullptr);
+  EXPECT_EQ(subscribeSessions_.size(), 1);
+}
+
+TEST_F(CatalogReaderAcquisitionTest, CancelledWaiterDoesNotCancelAcquisition) {
+  expectPendingFetch();
+  folly::CancellationSource cancelled;
+
+  auto results =
+      run(folly::coro::timeout(
+          folly::coro::collectAll(
+              waitUntilCancelled(cancelled.getToken()),
+              cancelAfterFetchStarts(cancelled)),
+          5s));
+
+  EXPECT_TRUE(std::get<0>(results));
+  EXPECT_FALSE(fetchWasCancelled_);
+  EXPECT_FALSE(fetchFinished_.isFulfilled());
+  publish(kFbmsCatalog);
+  EXPECT_TRUE(run(reader_.subscribe(RequestID(8))));
+  EXPECT_EQ(subscribeSessions_.size(), 1);
+}
+
+TEST_F(CatalogReaderAcquisitionTest, FirstWaiterTimeoutDoesNotPoisonCatalog) {
+  CatalogReader reader{publisher_, kBroadcast, 1s};
+  expectPendingFetch();
+
+  EXPECT_THROW(run(reader.subscribe(kRequestID)), folly::FutureTimeout);
+
+  EXPECT_FALSE(fetchWasCancelled_);
+  EXPECT_FALSE(fetchFinished_.isFulfilled());
+  publish(kFbmsCatalog);
+  EXPECT_TRUE(run(reader.subscribe(RequestID(8))));
+  EXPECT_NE(reader.switchingSet(Role::Audio), nullptr);
+  EXPECT_NE(reader.switchingSet(Role::Video), nullptr);
+  EXPECT_EQ(subscribeSessions_.size(), 1);
+  reader.close();
+  (void)run(folly::coro::timeout(waitForFetchFinished(), 5s));
+}
+
+TEST_F(CatalogReaderAcquisitionTest, CloseCancelsALateSuccessfulFetch) {
+  watchUpdates();
+  expectLateFetchCancel();
+
+  auto results =
+      run(folly::coro::timeout(
+          folly::coro::collectAll(
+              reader_.subscribe(kRequestID), closeAndReleaseFetch()),
+          5s));
+
+  EXPECT_FALSE(std::get<0>(results));
+  (void)run(folly::coro::timeout(waitForFetchHandleCancel(), 5s));
+  EXPECT_FALSE(run(reader_.subscribe(RequestID(8))));
+  EXPECT_EQ(reader_.switchingSet(Role::Video), nullptr);
+  EXPECT_EQ(updateCount_, 0);
+}
+
+TEST_F(CatalogReaderAcquisitionTest, TrackEndCancelsPendingFetch) {
+  watchTerminal();
+  expectPendingFetch();
+
+  auto results =
+      run(folly::coro::timeout(
+          folly::coro::collectAll(
+              reader_.subscribe(kRequestID), endCatalogAfterFetchStarts()),
+          5s));
+
+  EXPECT_FALSE(std::get<0>(results));
+  (void)run(folly::coro::timeout(waitForFetchFinished(), 5s));
+  EXPECT_TRUE(fetchWasCancelled_);
+  EXPECT_FALSE(run(reader_.subscribe(RequestID(8))));
+  EXPECT_EQ(
+      terminalStatuses_,
+      std::vector<PublishDoneStatusCode>{PublishDoneStatusCode::TRACK_ENDED});
+  EXPECT_EQ(subscribeSessions_.size(), 1);
+}
+
 TEST_F(CatalogReaderTest, OrdersLanesByResolutionWithoutBitrates) {
   expectSubscribe();
   expectFetch(kBbbCatalog);
