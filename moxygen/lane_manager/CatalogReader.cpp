@@ -300,52 +300,27 @@ folly::coro::Task<void> CatalogReader::fetchInitialCatalog(
   while (acquisition->needsCatalog()) {
     auto fetched = co_await folly::coro::co_awaitTry(
         folly::coro::timeoutNoDiscard(
-            acquisition->subscription->subscribeWithJoiningFetch(
-                requestID,
-                std::make_shared<ObjectReceiver>(
-                    ObjectReceiver::FETCH, callback),
-                FetchType::RELATIVE_JOINING),
+            fetchInitialCatalogAttempt(acquisition, callback, requestID),
             kCatalogFetchTimeout));
-    std::optional<std::chrono::milliseconds> retryInterval;
-    if (fetched.hasValue() && fetched->hasValue()) {
-      auto handle = std::move(fetched->value());
-      if (acquisition->closed) {
-        handle->fetchCancel();
-        co_return;
-      }
-      acquisition->fetch = std::move(handle);
-      auto ready = co_await folly::coro::co_awaitTry(
-          folly::coro::timeout(
-              acquisition->ready.getFuture(), kCatalogFetchTimeout));
-      if (!acquisition->needsCatalog()) {
-        co_return;
-      }
-      acquisition->cancelFetch();
-      if (!ready.hasException<folly::FutureTimeout>()) {
-        co_return;
-      }
-    } else {
-      if (!acquisition->needsCatalog() || token.isCancellationRequested()) {
-        co_return;
-      }
-      if (fetched.hasValue()) {
-        const auto& error = fetched->error();
-        if (!retryableCatalogFetch(error)) {
-          XLOG(WARN) << "[lane_manager] catalog joining FETCH rejected; "
-                        "waiting for live catalog: "
-                     << error.reasonPhrase;
-          co_return;
-        }
-        XLOG(WARN) << "[lane_manager] catalog joining FETCH failed: "
-                   << error.reasonPhrase;
-        retryInterval = error.retryInterval;
-      } else {
-        XLOG(WARN) << "[lane_manager] catalog joining FETCH exception: "
-                   << fetched.exception().what();
-      }
-    }
     if (!acquisition->needsCatalog() || token.isCancellationRequested()) {
       co_return;
+    }
+    acquisition->cancelFetch();
+    std::optional<std::chrono::milliseconds> retryInterval;
+    if (fetched.hasValue() && fetched->hasError()) {
+      const auto& error = fetched->error();
+      if (!retryableCatalogFetch(error)) {
+        XLOG(WARN) << "[lane_manager] catalog joining FETCH rejected; "
+                      "waiting for live catalog: "
+                   << error.reasonPhrase;
+        co_return;
+      }
+      XLOG(WARN) << "[lane_manager] catalog joining FETCH failed: "
+                 << error.reasonPhrase;
+      retryInterval = error.retryInterval;
+    } else if (fetched.hasException()) {
+      XLOG(WARN) << "[lane_manager] catalog joining FETCH exception: "
+                 << fetched.exception().what();
     }
     const auto delay =
         detail::nextSubscriptionRetryDelay(retryWindow, retryInterval);
@@ -357,6 +332,30 @@ folly::coro::Task<void> CatalogReader::fetchInitialCatalog(
       co_return;
     }
   }
+}
+
+folly::coro::Task<folly::Expected<folly::Unit, FetchError>>
+CatalogReader::fetchInitialCatalogAttempt(
+    std::shared_ptr<Acquisition> acquisition,
+    std::shared_ptr<Callback> callback,
+    RequestID requestID) {
+  auto fetched = co_await acquisition->subscription->subscribeWithJoiningFetch(
+      requestID,
+      std::make_shared<ObjectReceiver>(ObjectReceiver::FETCH, callback),
+      FetchType::RELATIVE_JOINING);
+  if (fetched.hasError()) {
+    co_return folly::makeUnexpected(std::move(fetched.error()));
+  }
+  const auto& token = co_await folly::coro::co_current_cancellation_token;
+  if (acquisition->closed || token.isCancellationRequested()) {
+    fetched.value()->fetchCancel();
+    co_return folly::makeUnexpected(
+        FetchError{
+            requestID, FetchErrorCode::CANCELLED, "catalog fetch stopped"});
+  }
+  acquisition->fetch = std::move(fetched.value());
+  co_await acquisition->ready.getFuture();
+  co_return folly::unit;
 }
 
 folly::coro::Task<void> CatalogReader::fetchSnapshot(

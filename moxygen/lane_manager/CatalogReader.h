@@ -81,6 +81,11 @@ class CatalogReader {
       std::shared_ptr<Acquisition> acquisition,
       std::shared_ptr<Callback> callback,
       RequestID requestID);
+  static folly::coro::Task<folly::Expected<folly::Unit, FetchError>>
+  fetchInitialCatalogAttempt(
+      std::shared_ptr<Acquisition> acquisition,
+      std::shared_ptr<Callback> callback,
+      RequestID requestID);
   static folly::coro::Task<void> fetchSnapshot(
       std::shared_ptr<Publisher> proxy,
       std::shared_ptr<Acquisition> acquisition,
