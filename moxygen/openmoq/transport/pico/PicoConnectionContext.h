@@ -98,6 +98,22 @@ struct PicoH3SessionContext {
   }
 };
 
+// h3zero binds a peer stream to its session once it parses the stream header,
+// before any callback, so PicoH3WebTransport does not track every bound stream.
+inline void unbindSessionStreams(
+    h3zero_callback_ctx_t* h3Ctx,
+    PicoH3SessionContext* sessionCtx) {
+  for (auto* node = picosplay_first(&h3Ctx->h3_stream_tree); node;
+       node = picosplay_next(node)) {
+    auto* stream =
+        static_cast<h3zero_stream_ctx_t*>(picohttp_stream_node_value(node));
+    if (stream->path_callback_ctx == sessionCtx) {
+      stream->path_callback = nullptr;
+      stream->path_callback_ctx = nullptr;
+    }
+  }
+}
+
 // Dispatches an H3 WebTransport event to the appropriate PicoH3WebTransport.
 // streamCtx->path_callback_ctx must hold a valid PicoH3SessionContext.
 // When handleWtEvent returns kDeleteCtx (last stream freed after deregister),
@@ -119,9 +135,10 @@ inline int dispatchH3Event(
   int ret = sessionCtx->webTransport->handleWtEvent(
       cnx, bytes, length, event, streamCtx);
   if (ret == PicoH3WebTransport::kDeleteCtx) {
+    unbindSessionStreams(sessionCtx->webTransport->h3Ctx(), sessionCtx);
     sessionCtx->magic = 0xDEADBEEF;
     delete sessionCtx;
-    // Later events on this stream must not reach the deleted context.
+    // h3zero has already taken the stream being freed out of its table.
     streamCtx->path_callback = nullptr;
     streamCtx->path_callback_ctx = nullptr;
     return 0;

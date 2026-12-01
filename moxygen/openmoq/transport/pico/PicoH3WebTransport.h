@@ -65,6 +65,10 @@ class PicoH3WebTransport : public PicoWebTransportBase {
    */
   uint64_t getControlStreamId() const;
 
+  h3zero_callback_ctx_t* h3Ctx() const {
+    return h3Ctx_;
+  }
+
  protected:
   // PicoWebTransportBase pure virtual implementations
   folly::Expected<uint64_t, ErrorCode> createStreamImpl(bool bidi) override;

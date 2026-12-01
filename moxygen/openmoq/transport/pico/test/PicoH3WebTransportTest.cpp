@@ -8,6 +8,7 @@
 
 #include <folly/portability/GTest.h>
 #include <h3zero_common.h>
+#include <moxygen/openmoq/transport/pico/PicoConnectionContext.h>
 #include <picoquic.h>
 #include <picoquic_utils.h>
 
@@ -17,16 +18,30 @@ namespace moxygen::test {
 
 namespace {
 
-int forwardToTransport(
+int forwardToSession(
     picoquic_cnx_t* cnx,
     uint8_t* bytes,
     size_t length,
     picohttp_call_back_event_t event,
     h3zero_stream_ctx_t* streamCtx,
-    void* ctx) {
-  return static_cast<PicoH3WebTransport*>(ctx)->handleWtEvent(
+    void* /*ctx*/) {
+  return dispatchH3Event(
       cnx, bytes, length, static_cast<int>(event), streamCtx);
 }
+
+class SessionCountingStats : public PicoQuicStatsCallback {
+ public:
+  void onConnectionCreated() override {}
+  void onConnectionClosed() override {
+    ++closed;
+  }
+  void onStreamCreated() override {}
+  void onStreamClosed() override {}
+  void onStreamReset() override {}
+  void onPathQualityDelta(const PathQualityDelta&) override {}
+
+  int closed{0};
+};
 
 } // namespace
 
@@ -72,17 +87,19 @@ class PicoH3WebTransportTest : public Test {
         cnx_, kControlStreamId, h3Ctx_, /*should_create=*/1, /*is_h3=*/1);
     ASSERT_NE(controlStream_, nullptr);
 
-    wt_ = std::make_shared<PicoH3WebTransport>(
+    sessionCtx_ = new PicoH3SessionContext();
+    sessionCtx_->webTransport = std::make_shared<PicoH3WebTransport>(
         cnx_,
         h3Ctx_,
         controlStream_,
         folly::SocketAddress("127.0.0.1", 4433),
         peer);
-    controlStream_->path_callback = forwardToTransport;
-    controlStream_->path_callback_ctx = wt_.get();
+    sessionCtx_->statsCallback = &stats_;
+    controlStream_->path_callback = forwardToSession;
+    controlStream_->path_callback_ctx = sessionCtx_;
     ASSERT_EQ(
         h3zero_declare_stream_prefix(
-            h3Ctx_, kControlStreamId, forwardToTransport, wt_.get()),
+            h3Ctx_, kControlStreamId, forwardToSession, sessionCtx_),
         0);
   }
 
@@ -90,10 +107,23 @@ class PicoH3WebTransportTest : public Test {
     if (h3Ctx_) {
       h3zero_callback_delete_context(cnx_, h3Ctx_);
     }
-    wt_.reset();
+    if (stats_.closed == 0) {
+      delete sessionCtx_;
+    }
     if (quic_) {
       picoquic_free(quic_);
     }
+  }
+
+  // Binds a stream to the session the way h3zero does once it parses the
+  // stream header, before any callback.
+  h3zero_stream_ctx_t* bindPeerStream(uint64_t streamId) {
+    auto* stream = h3zero_find_or_create_stream(
+        cnx_, streamId, h3Ctx_, /*should_create=*/1, /*is_h3=*/1);
+    stream->ps.stream_state.control_stream_id = kControlStreamId;
+    stream->path_callback = forwardToSession;
+    stream->path_callback_ctx = sessionCtx_;
+    return stream;
   }
 
   static constexpr uint64_t kControlStreamId = 0;
@@ -102,14 +132,24 @@ class PicoH3WebTransportTest : public Test {
   picoquic_cnx_t* cnx_{nullptr};
   h3zero_callback_ctx_t* h3Ctx_{nullptr};
   h3zero_stream_ctx_t* controlStream_{nullptr};
-  std::shared_ptr<PicoH3WebTransport> wt_;
+  PicoH3SessionContext* sessionCtx_{nullptr};
+  SessionCountingStats stats_;
 };
 
 // A new stream on the session gets the prefix's context, which the server
 // deletes once the session's last stream is freed.
 TEST_F(PicoH3WebTransportTest, FreeingControlStreamRemovesStreamPrefix) {
   h3zero_delete_stream(cnx_, h3Ctx_, controlStream_);
+  EXPECT_EQ(stats_.closed, 1);
   EXPECT_EQ(h3zero_find_stream_prefix(h3Ctx_, kControlStreamId), nullptr);
+}
+
+TEST_F(PicoH3WebTransportTest, FreeingSessionUnbindsStreamsThatSentNoData) {
+  auto* peerStream = bindPeerStream(4);
+  h3zero_delete_stream(cnx_, h3Ctx_, controlStream_);
+  EXPECT_EQ(stats_.closed, 1);
+  EXPECT_EQ(peerStream->path_callback, nullptr);
+  EXPECT_EQ(peerStream->path_callback_ctx, nullptr);
 }
 
 } // namespace moxygen::test
