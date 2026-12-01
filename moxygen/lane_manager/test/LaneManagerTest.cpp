@@ -2301,6 +2301,120 @@ TEST_F(LaneManagerEarlyDataTest, ReadyEarlyLaneRemainsTheInitialLane) {
   EXPECT_TRUE(outcomes_.empty());
 }
 
+TEST_F(LaneManagerEarlyDataTest, EarlyFailureSurvivesReplacementRetry) {
+  std::vector<std::string> initialChoices;
+  ON_CALL(*policy_, initialLane(_))
+      .WillByDefault([&](const SwitchingSet& lanes) {
+        const std::string chosen = lanes.find("video1") ? "video1" : "video0";
+        initialChoices.push_back(chosen);
+        return chosen;
+      });
+  EXPECT_CALL(*policy_, select(_, "video1", 6, _, _))
+      .Times(testing::AtLeast(1))
+      .WillRepeatedly(
+          [](const SwitchingSet& lanes,
+             std::string_view live,
+             uint64_t,
+             Clock::time_point,
+             CurrentLaneState state) -> std::optional<SwitchPlan> {
+            EXPECT_EQ(state, CurrentLaneState::Unavailable);
+            if (state == CurrentLaneState::Available && !lanes.find(live)) {
+              return std::nullopt;
+            }
+            return lanes.find("video0") ? std::optional(planTo("video0", 10s))
+                                        : std::nullopt;
+          });
+  auto endEarly = [this]() -> folly::coro::Task<void> {
+    co_await earlyData_;
+    EXPECT_TRUE(
+        lanes_.at("video1")
+            ->publishDone(
+                PublishDone{
+                    RequestID(1), PublishDoneStatusCode::UNAUTHORIZED, 0, ""})
+            .hasValue());
+    acceptEarly_.post();
+    acceptPreferred_.post();
+  };
+  auto request = SubscribeRequest::make(FullTrackName{kBroadcast, "r--abr"});
+  request.requestID = 1;
+  auto results =
+      run(folly::coro::timeout(
+          folly::coro::collectAll(
+              manager_->subscribe(request, client_, Role::Video, policy_),
+              endEarly()),
+          5s));
+  auto video = std::move(std::get<0>(results));
+  ASSERT_TRUE(video.hasValue());
+  ASSERT_FALSE(initialChoices.empty());
+  EXPECT_EQ(initialChoices.front(), "video1");
+  EXPECT_EQ(initialChoices.back(), "video0");
+  ASSERT_EQ(sent_, (std::vector<Sent>{{6, "video1", "v1"}}));
+  ASSERT_EQ(outcomes_, (std::vector<Kind>{Kind::Prepared}));
+  auto target =
+      std::dynamic_pointer_cast<ManagedSubscription>(lanes_.at("video0"));
+  ASSERT_TRUE(target);
+  ASSERT_TRUE(
+      target
+          ->publishDone(
+              PublishDone{
+                  RequestID(1), PublishDoneStatusCode::GOING_AWAY, 0, ""})
+          .hasValue());
+  ASSERT_TRUE(run(folly::coro::timeout(target->subscribe(), 5s)).hasValue());
+
+  EXPECT_CALL(*policy_, select(_, "video0", _, _, CurrentLaneState::Available))
+      .Times(2)
+      .WillRepeatedly(Return(std::nullopt));
+  publish("video0", 7);
+  publish("video0", 8);
+
+  EXPECT_EQ(
+      sent_,
+      (std::vector<Sent>{
+          {6, "video1", "v1"}, {7, "video0", "v0"}, {8, "video0", "v0"}}));
+  EXPECT_EQ(
+      outcomes_,
+      (std::vector<Kind>{
+          Kind::Prepared, Kind::Cancelled, Kind::Prepared, Kind::Committed}));
+}
+
+TEST_F(LaneManagerEarlyDataTest, EarlyRecoveryRestoresTheLiveLaneState) {
+  ON_CALL(*policy_, initialLane(_)).WillByDefault(Return("video1"));
+  EXPECT_CALL(*policy_, select(_, _, _, _, _)).Times(0);
+  auto recoverEarly = [this]() -> folly::coro::Task<void> {
+    co_await earlyData_;
+    auto source =
+        std::dynamic_pointer_cast<ManagedSubscription>(lanes_.at("video1"));
+    EXPECT_TRUE(source);
+    EXPECT_TRUE(
+        source
+            ->publishDone(
+                PublishDone{
+                    RequestID(1), PublishDoneStatusCode::GOING_AWAY, 0, ""})
+            .hasValue());
+    acceptEarly_.post();
+    EXPECT_TRUE((co_await source->subscribe()).hasValue());
+    acceptPreferred_.post();
+  };
+  auto request = SubscribeRequest::make(FullTrackName{kBroadcast, "r--abr"});
+  request.requestID = 1;
+  auto results =
+      run(folly::coro::timeout(
+          folly::coro::collectAll(
+              manager_->subscribe(request, client_, Role::Video, policy_),
+              recoverEarly()),
+          5s));
+  auto video = std::move(std::get<0>(results));
+  ASSERT_TRUE(video.hasValue());
+  ASSERT_TRUE(testing::Mock::VerifyAndClearExpectations(policy_.get()));
+  EXPECT_CALL(*policy_, select(_, "video1", 7, _, CurrentLaneState::Available))
+      .WillOnce(Return(std::nullopt));
+
+  publish("video1", 7);
+
+  EXPECT_EQ(sent_.back(), (Sent{7, "video1", "v1"}));
+  EXPECT_TRUE(outcomes_.empty());
+}
+
 TEST_F(LaneManagerEarlyDataTest, PendingEarlyLaneSwitchesAtTheNextGroup) {
   auto video = subscribeAfterEarlyData(false);
   ASSERT_TRUE(video.hasValue());

@@ -872,6 +872,11 @@ class MoQLaneManager::LaneConsumer : public TrackConsumerFilter {
     if (set.lane.empty()) {
       if (trackEnded) {
         manager.laneEnded(set, lane);
+      } else if (set.switcher && lane->name == set.switcher->liveLane()) {
+        set.currentLaneState =
+            lane->retiring || !manager.isAdvertised(set.role, lane->name)
+            ? CurrentLaneState::Retired
+            : CurrentLaneState::Unavailable;
       }
       return folly::unit;
     }
@@ -1742,8 +1747,8 @@ void MoQLaneManager::onLaneReady(
   auto entry = lane.lock();
   if (!owner || !current || !owner->isCurrent(*current) || current->closed ||
       current->failed || current->draining || !current->switcher ||
-      current->lane.empty() || !current->isCurrentLane(entry) ||
-      entry->retiring || !entry->subscription->ready()) {
+      !current->isCurrentLane(entry) || entry->retiring ||
+      !entry->subscription->ready()) {
     return;
   }
   const auto* lanes = owner->catalog_.switchingSet(current->role);
@@ -1752,6 +1757,9 @@ void MoQLaneManager::onLaneReady(
   }
   if (entry->name == current->switcher->liveLane()) {
     current->currentLaneState = CurrentLaneState::Available;
+  }
+  if (current->lane.empty()) {
+    return;
   }
   current->selectedGroup.reset();
   owner->select(*current);
