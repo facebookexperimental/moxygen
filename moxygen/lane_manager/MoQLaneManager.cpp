@@ -1296,6 +1296,11 @@ void MoQLaneManager::onCatalogDone(
       owner->unsubscribe(*set);
       continue;
     }
+    if (status == PublishDoneStatusCode::TRACK_ENDED) {
+      std::ignore = owner->drain(
+          *set, PublishDone{set->requestID, status, 0, "catalog ended"});
+      continue;
+    }
     owner->close(*set);
     set->unsubscribeAllLanes();
     set->executor.add(
