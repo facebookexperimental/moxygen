@@ -4,13 +4,11 @@
  * LICENSE file in the root directory of this source tree.
  */
 
-#include <atomic>
 #include <iomanip>
 #include <memory>
-#include <thread>
 #include <vector>
 
-#include <folly/coro/BlockingWait.h>
+#include <fmt/format.h>
 #include <folly/coro/Sleep.h>
 #include <folly/executors/IOThreadPoolExecutor.h>
 #include <folly/init/Init.h>
@@ -56,98 +54,76 @@ DEFINE_uint32(
     33,
     "Interval between objects in milliseconds");
 
-// Shared stats structure for cross-thread aggregation
-struct SharedStats {
-  std::atomic<uint64_t> totalObjects{0};
-  std::atomic<uint64_t> totalBytes{0};
-  std::atomic<uint32_t> totalSubscribers{0};
-  std::atomic<uint32_t> totalResets{0};
-  std::atomic<bool> trackEnded{false};
+namespace {
+
+using Clients = std::vector<std::unique_ptr<moxygen::MoQPerfTestClient>>;
+
+constexpr double kBitsPerMbit = 1024.0 * 1024.0;
+
+struct Totals {
+  uint64_t peakSubscribers{0};
+  uint64_t currentSubscribers{0};
+  uint64_t objects{0};
+  uint64_t bytes{0};
+  uint64_t resets{0};
+  uint64_t failures{0};
+  size_t completed{0};
+  uint32_t durationSeconds{0};
+  uint64_t latencySumMs{0};
+  uint64_t latencyObjects{0};
+  moxygen::AtomicLatency::Interval interval;
+
+  double avgLatencyMs() const {
+    return latencyObjects > 0 ? static_cast<double>(latencySumMs) /
+            static_cast<double>(latencyObjects)
+                              : 0.0;
+  }
 };
 
-// Stats aggregation coroutine
+// Safe from any thread.  Drains each client's interval latency.
+Totals sumResults(const Clients& clients) {
+  Totals t;
+  for (const auto& client : clients) {
+    auto r = client->getResults();
+    t.peakSubscribers += r.subscribersReached;
+    t.currentSubscribers += r.currentSubscribers;
+    t.objects += r.totalObjects;
+    t.bytes += r.totalBytes;
+    t.resets += r.totalResets;
+    t.failures += r.totalFailures;
+    t.completed += r.trackEnded ? 1 : 0;
+    t.durationSeconds = std::max(t.durationSeconds, r.durationSeconds);
+    t.latencySumMs += r.totalLatencyMs;
+    t.latencyObjects += r.latencyObjects;
+    t.interval.merge(r.intervalLatency);
+  }
+  return t;
+}
+
 folly::coro::Task<void> aggregateStats(
-    const std::vector<std::unique_ptr<moxygen::MoQPerfTestClient>>& clients,
-    std::shared_ptr<SharedStats> sharedStats,
+    const Clients& clients,
     folly::CancellationToken cancelToken) {
   auto startTime = std::chrono::steady_clock::now();
-  uint64_t lastTotalObjects = 0;
-  uint64_t lastTotalBytes = 0;
-  uint32_t lastTotalResets = 0;
-  uint32_t lastTotalFailures = 0;
+  Totals last;
 
   while (!cancelToken.isCancellationRequested()) {
     co_await folly::coro::sleepReturnEarlyOnCancel(std::chrono::seconds(1));
 
-    // Aggregate stats from all clients
-    uint64_t totalObjects = 0;
-    uint64_t totalBytes = 0;
-    uint32_t peakSubscribers = 0;
-    uint32_t currentSubscribers = 0;
-    uint32_t totalResets = 0;
-    uint32_t totalFailures = 0;
-    uint32_t totalCompleted = 0;
-
-    uint64_t totalLatencyMs = 0;
-    uint64_t latencyObjects = 0;
-    moxygen::MoQPerfTestClient::TestResults::IntervalLatency ivl;
-    for (const auto& client : clients) {
-      auto results = client->getResults();
-      totalObjects += results.totalObjects;
-      totalBytes += results.totalBytes;
-      totalLatencyMs += results.totalLatencyMs;
-      latencyObjects += results.latencyObjects;
-      ivl.sumMs += results.intervalLatency.sumMs;
-      ivl.count += results.intervalLatency.count;
-      ivl.minMs = std::min(ivl.minMs, results.intervalLatency.minMs);
-      ivl.maxMs = std::max(ivl.maxMs, results.intervalLatency.maxMs);
-      peakSubscribers += results.subscribersReached;
-      currentSubscribers += results.currentSubscribers;
-      totalResets += results.totalResets;
-      totalFailures += results.totalFailures;
-      if (results.trackEnded) {
-        totalCompleted++;
-      }
-    }
-
-    // Update shared stats (use peak for final summary)
-    sharedStats->totalObjects = totalObjects;
-    sharedStats->totalBytes = totalBytes;
-    sharedStats->totalSubscribers = peakSubscribers;
-    sharedStats->totalResets = totalResets;
-
-    // Calculate interval stats
-    uint64_t intervalObjects =
-        totalObjects >= lastTotalObjects ? totalObjects - lastTotalObjects : 0;
-    uint64_t intervalBytes =
-        totalBytes >= lastTotalBytes ? totalBytes - lastTotalBytes : 0;
-    uint32_t intervalResets = totalResets - lastTotalResets;
-    uint32_t intervalFailures = totalFailures - lastTotalFailures;
-
-    lastTotalObjects = totalObjects;
-    lastTotalBytes = totalBytes;
-    lastTotalResets = totalResets;
-    lastTotalFailures = totalFailures;
-
+    auto t = sumResults(clients);
     auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(
                        std::chrono::steady_clock::now() - startTime)
                        .count();
+    double mbps = (t.bytes - last.bytes) * 8.0 / kBitsPerMbit;
+    const auto& ivl = t.interval;
 
-    double mbps = (intervalBytes * 8.0) / (1024.0 * 1024.0);
-    double totalMB = totalBytes / (1024.0 * 1024.0);
-
-    double runAvgLatencyMs = latencyObjects > 0
-        ? static_cast<double>(totalLatencyMs) /
-            static_cast<double>(latencyObjects)
-        : 0.0;
     XLOG(INFO) << "[AGGREGATE] [" << elapsed
-               << "s] Subs: " << currentSubscribers
-               << " | Obj/s: " << intervalObjects << " | Mbps: " << std::fixed
-               << std::setprecision(2) << mbps << " | Total: " << totalObjects
-               << " objs, " << std::fixed << std::setprecision(2) << totalMB
-               << " MB"
+               << "s] Subs: " << t.currentSubscribers
+               << " | Obj/s: " << t.objects - last.objects
+               << " | Mbps: " << std::fixed << std::setprecision(2) << mbps
+               << " | Total: " << t.objects << " objs, " << std::fixed
+               << std::setprecision(2) << t.bytes / (1024.0 * 1024.0) << " MB"
                << " | Latency(run avg): " << std::fixed << std::setprecision(1)
-               << runAvgLatencyMs << " ms"
+               << t.avgLatencyMs() << " ms"
                << " | Latency(interval min/avg/max): "
                << (ivl.count > 0 ? ivl.minMs : 0) << "/" << std::fixed
                << std::setprecision(1)
@@ -155,20 +131,21 @@ folly::coro::Task<void> aggregateStats(
                            static_cast<double>(ivl.count)
                                  : 0.0)
                << "/" << (ivl.count > 0 ? ivl.maxMs : 0) << " ms"
-               << " | Resets: " << intervalResets << "/s, " << totalResets
+               << " | Resets: " << t.resets - last.resets << "/s, " << t.resets
                << " total"
-               << " | Failures: " << intervalFailures << "/s, " << totalFailures
-               << " total"
-               << " | Done: " << totalCompleted << "/" << clients.size();
+               << " | Failures: " << t.failures - last.failures << "/s, "
+               << t.failures << " total"
+               << " | Done: " << t.completed << "/" << clients.size();
+    last = t;
 
-    // Check if all threads have completed
-    if (totalCompleted >= clients.size()) {
+    if (t.completed >= clients.size()) {
       XLOG(INFO) << "[AGGREGATE] All tracks ended - stopping stats aggregation";
-      sharedStats->trackEnded = true;
       break;
     }
   }
 }
+
+} // namespace
 
 int main(int argc, char** argv) {
   gflags::ParseCommandLineFlags(&argc, &argv, false);
@@ -196,8 +173,8 @@ int main(int argc, char** argv) {
   XLOG(INFO) << "Other object size: " << FLAGS_other_object_size << " bytes";
   XLOG(INFO) << "Delivery timeout: " << FLAGS_delivery_timeout << " ms";
 
-  if (FLAGS_num_threads == 0) {
-    XLOG(ERR) << "Number of threads must be at least 1";
+  if (FLAGS_num_threads == 0 || FLAGS_objects_per_group == 0) {
+    XLOG(ERR) << "--num_threads and --objects_per_group must be at least 1";
     return 1;
   }
 
@@ -213,20 +190,17 @@ int main(int argc, char** argv) {
 
   try {
     auto url = proxygen::URL(FLAGS_relay_url);
-    auto sharedStats = std::make_shared<SharedStats>();
     folly::CancellationSource cancelSource;
 
     XLOG(INFO) << "Starting " << FLAGS_num_threads << " client thread(s)...";
 
-    // Create IO thread pool executor for client threads
     auto executor = std::make_unique<folly::IOThreadPoolExecutor>(
         FLAGS_num_threads,
         std::make_shared<folly::NamedThreadFactory>("MoQPerfTest"),
         folly::EventBaseManager::get(),
         folly::IOThreadPoolExecutor::Options().setWaitForAll(true));
 
-    // Create clients and launch on executor
-    std::vector<std::unique_ptr<moxygen::MoQPerfTestClient>> clients;
+    Clients clients;
     uint32_t i = 0;
     for (auto& evb : executor->getAllEventBases()) {
       auto client = std::make_unique<moxygen::MoQPerfTestClient>(
@@ -247,66 +221,44 @@ int main(int argc, char** argv) {
       clients.push_back(std::move(client));
     }
 
-    // Start stats aggregation on separate thread
-    folly::ScopedEventBaseThread statsThread;
-    folly::coro::co_withExecutor(
-        statsThread.getEventBase(),
-        aggregateStats(clients, sharedStats, cancelSource.getToken()))
-        .start();
+    {
+      folly::ScopedEventBaseThread statsThread;
+      folly::coro::co_withExecutor(
+          statsThread.getEventBase(),
+          aggregateStats(clients, cancelSource.getToken()))
+          .start();
 
-    // Wait for all client tasks to complete
-    executor->stop();
+      // Wait for all client tasks to complete
+      executor->stop();
+      cancelSource.requestCancellation();
+    }
 
-    // Stop stats aggregation
-    cancelSource.requestCancellation();
-    // ScopedEventBaseThread destructor will wait for aggregateStats to finish
+    auto t = sumResults(clients);
+    auto duration = t.durationSeconds;
+    double throughputMbps = duration > 0
+        ? t.bytes * 8.0 / kBitsPerMbit / static_cast<double>(duration)
+        : 0.0;
 
-    // Print final results
     XLOG(INFO) << "========================================";
     XLOG(INFO) << "Final Test Summary (All Threads):";
     XLOG(INFO) << "  Threads: " << FLAGS_num_threads;
-    XLOG(INFO) << "  Total Subscribers: "
-               << sharedStats->totalSubscribers.load();
-    XLOG(INFO) << "  Total Objects: " << sharedStats->totalObjects.load();
-    XLOG(INFO) << "  Total Bytes: " << sharedStats->totalBytes.load();
-    XLOG(INFO) << "  Total Resets: " << sharedStats->totalResets.load();
-
-    // Calculate aggregate throughput and latency across all clients
-    uint64_t totalBytes = 0;
-    uint64_t totalLatencyMs = 0;
-    uint64_t latencyObjects = 0;
-
-    for (const auto& client : clients) {
-      auto results = client->getResults();
-      totalBytes += results.totalBytes;
-      totalLatencyMs += results.totalLatencyMs;
-      latencyObjects += results.latencyObjects;
-    }
-
-    auto duration = clients[0]->getResults().durationSeconds;
+    XLOG(INFO) << "  Total Subscribers: " << t.peakSubscribers;
+    XLOG(INFO) << "  Total Objects: " << t.objects;
+    XLOG(INFO) << "  Total Bytes: " << t.bytes;
+    XLOG(INFO) << "  Total Resets: " << t.resets;
     XLOG(INFO) << "  Duration: " << duration << " seconds";
-
-    if (totalBytes > 0 && duration > 0) {
-      double mbytes = static_cast<double>(totalBytes) / (1024.0 * 1024.0);
-      double throughputMbps = (mbytes * 8.0) / static_cast<double>(duration);
-      XLOG(INFO) << "  Throughput: " << throughputMbps << " Mbps";
+    XLOG(INFO) << "  Throughput: " << fmt::format("{:.2f}", throughputMbps)
+               << " Mbps";
+    if (t.latencyObjects > 0) {
+      XLOG(INFO) << "  Avg Object Latency: "
+                 << fmt::format("{:.1f}", t.avgLatencyMs()) << " ms ("
+                 << t.latencyObjects << " objects measured)";
     }
-
-    if (latencyObjects > 0) {
-      double avgLatencyMs = static_cast<double>(totalLatencyMs) /
-          static_cast<double>(latencyObjects);
-      XLOG(INFO) << "  Avg Object Latency: " << avgLatencyMs << " ms ("
-                 << latencyObjects << " objects measured)";
-    }
-
-    if (sharedStats->trackEnded.load()) {
-      XLOG(INFO) << "  Result: SUCCESS - Track ended naturally";
-      return 0;
-    } else {
-      XLOG(INFO) << "  Result: Test stopped";
-      return 0;
-    }
-
+    XLOG(INFO) << "  Result: "
+               << (t.completed == clients.size()
+                       ? "SUCCESS - Track ended naturally"
+                       : "Test stopped");
+    return 0;
   } catch (const std::exception& ex) {
     XLOG(ERR) << "Exception: " << ex.what();
     return 1;
