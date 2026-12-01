@@ -822,7 +822,7 @@ folly::Expected<folly::Unit, MoQPublishError> CheckingFetch::beginObject(
 folly::Expected<ObjectPublishStatus, MoQPublishError>
 CheckingFetch::objectPayload(Payload payload, bool /*finSubgroup*/) {
   if (!partial_) {
-    violations_.push_back("object payload without an object");
+    violations_.emplace_back("object payload without an object");
     return ObjectPublishStatus::IN_PROGRESS;
   }
   partial_->payload += bytesOf(payload);
