@@ -57,8 +57,8 @@ bool retryable(const SubscribeError& error) {
     case RequestErrorCode::REDIRECT:
     // A re-added lane may overlap cleanup of an earlier pending subscription.
     case RequestErrorCode::DUPLICATE_SUBSCRIPTION:
-      return true;
     case RequestErrorCode::INTERNAL_ERROR:
+      return true;
     case RequestErrorCode::UNAUTHORIZED:
     case RequestErrorCode::NOT_SUPPORTED:
     case RequestErrorCode::MALFORMED_AUTH_TOKEN:

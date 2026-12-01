@@ -370,7 +370,9 @@ class HeldSubgroup : public SubgroupConsumer {
       if (auto downstream = std::exchange(downstream_, nullptr)) {
         downstream->reset(ResetStreamErrorCode::CANCELLED);
       }
-      failure_(*error_);
+      if (error_->code != MoQPublishError::CANCELLED) {
+        failure_(*error_);
+      }
     }
     return folly::makeUnexpected(*error_);
   }
@@ -1549,6 +1551,9 @@ folly::coro::Task<Publisher::SubscribeResult> MoQLaneManager::subscribe(
           continue;
         }
         const auto execution = makeExecutionMetadata(*set, advertised);
+        if (set->currentLaneState != CurrentLaneState::Retired) {
+          set->currentLaneState = CurrentLaneState::Unavailable;
+        }
         SwitchPlan plan;
         plan.targetLane = lane;
         if (!execution ||
@@ -1889,6 +1894,10 @@ MoQLaneManager::beginSubgroup(
   const auto deadline = switcher.deadline();
   bool eligible = !lane->subscription->trackEnded();
   if (name != switcher.liveLane()) {
+    if (!options.beginsWithFirstObject) {
+      lane->largestGroupWithDroppedSubgroups = std::max(
+          group, lane->largestGroupWithDroppedSubgroups.value_or(group));
+    }
     const auto* advertised = catalog_.switchingSet(set.role);
     const auto execution =
         advertised ? makeExecutionMetadata(set, *advertised) : std::nullopt;

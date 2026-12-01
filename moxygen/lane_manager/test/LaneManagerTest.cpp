@@ -246,8 +246,8 @@ class LaneManagerTest : public testing::Test {
   // `lane` sends one object of `group`, carrying the lane's name.
   void
   publish(const std::string& lane, uint64_t group, uint64_t subgroupId = 0) {
-    auto subgroup =
-        lanes_.at(lane)->beginSubgroup(group, subgroupId, kDefaultPriority, {});
+    auto subgroup = lanes_.at(lane)->beginSubgroup(
+        group, subgroupId, kDefaultPriority, {.beginsWithFirstObject = true});
     ASSERT_TRUE(subgroup.hasValue());
     subgroup.value()->object(
         subgroupId, folly::IOBuf::copyBuffer(lane), noExtensions(), true);
@@ -1844,7 +1844,7 @@ TEST_F(LaneManagerTest, HeldReplayFailureIsReportedToTheClient) {
       .WillByDefault(Return(
           folly::makeUnexpected(
               MoQPublishError{
-                  MoQPublishError::CANCELLED, "downstream closed"})));
+                  MoQPublishError::WRITE_ERROR, "downstream closed"})));
   EXPECT_CALL(*client_, beginSubgroup(7, _, _, _)).WillOnce(Return(rejected));
   EXPECT_CALL(*client_, publishDone(_)).WillOnce(Return(folly::unit));
 
@@ -1988,8 +1988,8 @@ TEST_F(LaneManagerTest, ReorderedFirstObjectsKeepTheirOwnLanesInit) {
   auto oldGroup =
       lanes_.at("video0")->beginSubgroup(6, 0, kDefaultPriority, {});
   ASSERT_TRUE(oldGroup.hasValue());
-  auto targetGroup =
-      lanes_.at("video1")->beginSubgroup(7, 0, kDefaultPriority, {});
+  auto targetGroup = lanes_.at("video1")->beginSubgroup(
+      7, 0, kDefaultPriority, {.beginsWithFirstObject = true});
   ASSERT_TRUE(targetGroup.hasValue());
   EXPECT_TRUE(sent_.empty());
 
@@ -2997,6 +2997,28 @@ TEST_F(
   ASSERT_TRUE(ended.hasError());
   EXPECT_EQ(ended.error().errorCode, RequestErrorCode::DUPLICATE_SUBSCRIPTION);
   EXPECT_EQ(subscribeAttempts_.at("audio0"), 1);
+}
+
+TEST_F(ManagedSubscriptionRetirementTest, ExplicitZeroInternalErrorIsTerminal) {
+  EXPECT_CALL(*proxy_, subscribe(_, _))
+      .WillOnce(
+          [](SubscribeRequest request,
+             auto) -> folly::coro::Task<Publisher::SubscribeResult> {
+            co_return folly::makeUnexpected(
+                SubscribeError{
+                    request.requestID,
+                    RequestErrorCode::INTERNAL_ERROR,
+                    "final",
+                    0ms});
+          });
+  EXPECT_CALL(*client_, publishDone(_)).WillOnce(Return(folly::unit));
+
+  auto subscribed = subscribeManaged();
+
+  ASSERT_TRUE(subscribed.hasError());
+  EXPECT_EQ(subscribed.error().errorCode, RequestErrorCode::INTERNAL_ERROR);
+  EXPECT_TRUE(managed_->ended());
+  EXPECT_TRUE(subscribeManaged().hasError());
 }
 
 TEST_F(
@@ -4427,6 +4449,99 @@ TEST_F(LaneManagerTest, RouterKeepsOneManagerPerBroadcast) {
   audio->unsubscribe();
   EXPECT_CALL(*proxy_, subscribe(_, _)).Times(3);
   subscribe("r--abr-video", 3);
+}
+
+TEST_F(
+    LaneManagerTest,
+    PartialTargetReleasesHoldAndNextCompleteGroupCanSwitch) {
+  ON_CALL(*policy_, select(_, "video0", 41, _, CurrentLaneState::Available))
+      .WillByDefault(Return(planTo("video1", 10s)));
+  auto video = subscribe(Role::Video);
+  ASSERT_TRUE(video.hasValue());
+  publish("video0", 41);
+  publish("video0", 42);
+  auto partial = lanes_.at("video1")->beginSubgroup(
+      42, 0, 0, {.beginsWithFirstObject = false});
+  ASSERT_TRUE(partial.hasValue());
+  partial.value()->object(5, folly::IOBuf::copyBuffer("partial"), {}, true);
+  EXPECT_EQ(outcomes_, (std::vector<Kind>{Kind::Prepared, Kind::Cancelled}));
+  EXPECT_EQ(
+      sent_, (std::vector<Sent>{{41, "video0", "v0"}, {42, "video0", "v0"}}));
+
+  ON_CALL(*policy_, select(_, "video0", 42, _, CurrentLaneState::Available))
+      .WillByDefault(Return(planTo("video1", 10s)));
+  manager_->onPolicyChanged(Role::Video);
+  auto complete = lanes_.at("video1")->beginSubgroup(
+      43, 0, 0, {.beginsWithFirstObject = true});
+  ASSERT_TRUE(complete.hasValue());
+  complete.value()->object(4, folly::IOBuf::copyBuffer("complete"), {}, true);
+  EXPECT_EQ(sent_.back(), (Sent{43, "complete", "v1"}));
+  EXPECT_EQ(outcomes_.back(), Kind::Committed);
+}
+
+TEST_F(LaneManagerTest, ReorderedSourceForwardsBothGroupsWhenCancellingHold) {
+  ON_CALL(*policy_, select(_, "video0", 41, _, CurrentLaneState::Available))
+      .WillByDefault(Return(planTo("video1", 10s)));
+  auto video = subscribe(Role::Video);
+  ASSERT_TRUE(video.hasValue());
+  publish("video0", 41);
+  publish("video0", 43);
+  ASSERT_EQ(sent_.size(), 1);
+  publish("video0", 42);
+  publish("video1", 43);
+  EXPECT_EQ(
+      sent_,
+      (std::vector<Sent>{
+          {41, "video0", "v0"}, {43, "video0", "v0"}, {42, "video0", "v0"}}));
+  EXPECT_EQ(outcomes_, (std::vector<Kind>{Kind::Prepared, Kind::Cancelled}));
+}
+
+TEST_F(LaneManagerEarlyDataTest, ReturnedRetryErrorSurvivesReplacementRetry) {
+  ON_CALL(*proxy_, subscribe(_, _))
+      .WillByDefault(
+          [this](
+              SubscribeRequest request, std::shared_ptr<TrackConsumer> consumer)
+              -> folly::coro::Task<Publisher::SubscribeResult> {
+            const bool source = request.fullTrackName.trackName == "video1";
+            const SubscribeError error{
+                request.requestID,
+                RequestErrorCode::GOING_AWAY,
+                "setup failed",
+                200ms};
+            if (source && subscribeAttempts_["video1"] != 0) {
+              co_return folly::makeUnexpected(error);
+            }
+            auto result = co_await answerWithEarlyData(
+                std::move(request), std::move(consumer));
+            if (source) {
+              if (result.hasValue()) {
+                result.value()->unsubscribe();
+              }
+              co_return folly::makeUnexpected(error);
+            }
+            co_return result;
+          });
+  auto video = subscribeAfterEarlyData(true);
+  ASSERT_TRUE(video.hasValue());
+  ASSERT_EQ(sent_, (std::vector<Sent>{{6, "video1", "v1"}}));
+  ASSERT_EQ(outcomes_, (std::vector<Kind>{Kind::Prepared}));
+  EXPECT_CALL(
+      *policy_, select(_, "video1", 6, _, CurrentLaneState::Unavailable))
+      .Times(testing::AtLeast(1))
+      .WillRepeatedly(Return(planTo("video0", 10s)));
+  EXPECT_CALL(*policy_, select(_, "video0", 7, _, CurrentLaneState::Available))
+      .WillOnce(Return(std::nullopt));
+  auto target =
+      std::dynamic_pointer_cast<ManagedSubscription>(lanes_.at("video0"));
+  ASSERT_TRUE(target);
+  target->publishDone(
+      {RequestID(1), PublishDoneStatusCode::GOING_AWAY, 0, "retry"});
+  ASSERT_TRUE(run(folly::coro::timeout(target->subscribe(), 5s)).hasValue());
+  publish("video0", 7);
+  EXPECT_EQ(
+      sent_, (std::vector<Sent>{{6, "video1", "v1"}, {7, "video0", "v0"}}));
+  EXPECT_EQ(outcomes_.back(), Kind::Committed);
+  video.value()->unsubscribe();
 }
 
 }} // namespace moxygen::lane_manager

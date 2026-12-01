@@ -76,7 +76,7 @@ SwitchExecutor::Action SwitchExecutor::onGroup(
     }
     if (pending.held) {
       expire(now);
-      return onGroup(lane, group, now, groupAvailable);
+      return forward(group);
     }
     pending.held = group;
     const auto wait = pending.plan.maxWait.value_or(defaultMaxWait_);
