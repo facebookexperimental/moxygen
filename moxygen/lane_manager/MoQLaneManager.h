@@ -47,6 +47,8 @@ struct LaneManagerAbrOptions {
   std::chrono::milliseconds initialLaneWait{std::chrono::seconds(5)};
   // Maximum wait for a replacement once a removed live lane stops serving.
   std::chrono::milliseconds removedLaneWait{std::chrono::seconds(5)};
+  // Maximum wait for accepted streams to finish after terminal PUBLISH_DONE.
+  std::chrono::milliseconds drainTimeout{std::chrono::seconds(5)};
   std::function<void(const FullTrackName&, const SwitchingSet&)> onStarted;
   std::function<void(const FullTrackName&)> onClosed;
   std::function<void(const FullTrackName&, const SwitchOutcome&)> onOutcome;
@@ -151,6 +153,19 @@ class MoQLaneManager : public std::enable_shared_from_this<MoQLaneManager> {
   void expireHold(SubscriptionSet& set);
   void updateRemovedLaneWait(SubscriptionSet& set);
   void expireRemovedLaneWait(SubscriptionSet& set);
+  folly::Expected<std::shared_ptr<SubgroupConsumer>, MoQPublishError>
+  forwardSubgroup(
+      SubscriptionSet& set,
+      std::shared_ptr<const folly::IOBuf>& init,
+      uint64_t group,
+      uint64_t subgroup,
+      Priority priority,
+      BeginSubgroupOptions options);
+  folly::Expected<folly::Unit, MoQPublishError> drain(
+      SubscriptionSet& set,
+      PublishDone pubDone);
+  void finishDrain(SubscriptionSet& set);
+  void expireDrain(SubscriptionSet& set);
   // Ends `set` with PUBLISH_DONE, after the current callback returns.
   void fail(SubscriptionSet& set, const MoQPublishError& error);
   void laneUnavailable(

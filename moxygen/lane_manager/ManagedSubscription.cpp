@@ -344,6 +344,10 @@ void ManagedSubscription::setRetryEnabled(bool enabled) {
   }
 }
 
+void ManagedSubscription::setDrainOnTrackEnd(bool enabled) {
+  drainOnTrackEnd_ = enabled;
+}
+
 void ManagedSubscription::setReadyCallback(std::function<void()> callback) {
   readyCallback_ = std::move(callback);
 }
@@ -462,6 +466,13 @@ folly::coro::Task<void> ManagedSubscription::runAttempts(
     }
     if (!registration->isFulfilled()) {
       registration->setValue(false);
+    }
+    if (self->state_ == State::Ended && self->trackEnded_ &&
+        self->drainOnTrackEnd_) {
+      if (attempted.hasValue() && attempted->hasValue()) {
+        self->subscription_ = std::move(attempted->value());
+      }
+      co_return;
     }
     if (!self->retryEnabled_ || self->state_ == State::Stopped) {
       if (attempted.hasValue() && attempted->hasValue()) {
@@ -601,7 +612,9 @@ folly::Expected<folly::Unit, MoQPublishError> ManagedSubscription::publishDone(
   if (pubDone.statusCode == PublishDoneStatusCode::TRACK_ENDED) {
     trackEnded_ = true;
   }
-  auto subscription = std::exchange(subscription_, nullptr);
+  auto subscription = trackEnded_ && drainOnTrackEnd_
+      ? nullptr
+      : std::exchange(subscription_, nullptr);
   if (!retryEnabled_ &&
       pubDone.statusCode != PublishDoneStatusCode::TRACK_ENDED) {
     unsubscribe();

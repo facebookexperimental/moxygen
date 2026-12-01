@@ -60,6 +60,9 @@ class ManagedSubscription final
   // An active subscription keeps flowing when retries are disabled. Ended
   // and stopped subscriptions cannot be re-enabled.
   void setRetryEnabled(bool enabled);
+  // With draining enabled, the caller must unsubscribe after accepted
+  // subgroups finish.
+  void setDrainOnTrackEnd(bool enabled);
   void setReadyCallback(std::function<void()> callback);
 
   State state() const {
@@ -143,6 +146,7 @@ class ManagedSubscription final
   bool wasActive_{false};
   bool retryEnabled_{true};
   bool trackEnded_{false};
+  bool drainOnTrackEnd_{false};
 };
 
 } // namespace moxygen::lane_manager
