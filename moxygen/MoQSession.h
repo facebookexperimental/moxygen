@@ -216,6 +216,8 @@ class MoQSession : public Subscriber,
     return id_;
   }
 
+  uint64_t mlogSessionId();
+
   void setServerMaxTokenCacheSizeGuess(size_t size);
 
   class ServerSetupCallback {
@@ -1037,6 +1039,7 @@ class MoQSession : public Subscriber,
   static SessionId makeSessionId();
 
   const SessionId id_{makeSessionId()};
+  std::optional<uint64_t> mlogSessionId_;
 
   folly::coro::Task<void> controlWriteLoop(
       proxygen::WebTransport::StreamWriteHandle* writeHandle);

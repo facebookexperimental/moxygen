@@ -22,6 +22,10 @@ class RecordingMLogger : public MLogger {
   explicit RecordingMLogger(VantagePoint vp) : MLogger(vp) {}
   void outputLogs() override {}
 
+  std::optional<uint64_t> mlogSessionId() const {
+    return mlogSessionId_;
+  }
+
   struct StreamSignal {
     bool reset; // false: STOP_SENDING
     Direction dir;
@@ -98,8 +102,11 @@ CO_TEST_P_X(MoQSessionTest, MLogRecordsControlMessagesExactlyOnce) {
   auto clientLogger = std::make_shared<RecordingMLogger>(VantagePoint::CLIENT);
   auto serverLogger = std::make_shared<RecordingMLogger>(VantagePoint::SERVER);
 
+  const auto clientMLogSessionId = clientSession_->mlogSessionId();
   clientSession_->setLogger(clientLogger);
   serverSession_->setLogger(serverLogger);
+  EXPECT_EQ(clientLogger->mlogSessionId(), clientMLogSessionId);
+  EXPECT_EQ(serverLogger->mlogSessionId(), serverSession_->mlogSessionId());
   co_await setupMoQSession();
 
   std::shared_ptr<MockPublishNamespaceHandle> mockPublishNamespaceHandle;

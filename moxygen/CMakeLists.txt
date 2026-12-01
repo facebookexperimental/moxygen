@@ -102,6 +102,7 @@ moxygen_add_library(moxygen_moq
     Folly::folly_coro_detach_on_cancel
     Folly::folly_coro_future_util
     Folly::folly_coro_shared_promise
+    Folly::folly_random
     Folly::folly_utility
   EXPORTED_DEPS
     moxygen_events_moq_delivery_timer
