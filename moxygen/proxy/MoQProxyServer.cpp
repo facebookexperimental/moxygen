@@ -295,7 +295,7 @@ class ConfiguredStartPolicy : public lane_manager::SwitchingPolicy {
       uint64_t,
       lane_manager::Clock::time_point,
       lane_manager::CurrentLaneState currentLaneState) override {
-    if (currentLaneState != lane_manager::CurrentLaneState::Unavailable) {
+    if (!lane_manager::requiresReplacement(currentLaneState)) {
       return std::nullopt;
     }
     if (lane_ != liveLane && set.find(lane_)) {
@@ -513,7 +513,9 @@ class ProxyServer : public MoQServer {
     }
     lane_manager::LaneManagerAbrOptions abr;
     abr.immutableCatalog = true;
-    abr.initializationFromCatalog = FLAGS_lane_manager_catalog_init_only;
+    abr.initializationMode = FLAGS_lane_manager_catalog_init_only
+        ? lane_manager::InitializationMode::PassThrough
+        : lane_manager::InitializationMode::PrependCatalogInit;
     abr.onOutcome =
         [id](const FullTrackName&, const lane_manager::SwitchOutcome& outcome) {
           XLOG(INFO) << "[LaneManager-PTM-Switch] session=" << id

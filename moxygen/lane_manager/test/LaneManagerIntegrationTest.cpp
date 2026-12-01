@@ -41,15 +41,6 @@ const std::string kCatalog = R"({"tracks":[
 {"name":"video1","role":"video","altGroup":0,"width":1920,"height":1080,"initRef":"v1"}],
 "initDataList":[{"id":"v0","data":"djA="},{"id":"v1","data":"djE="}]})";
 
-std::string initOf(const Extensions& extensions) {
-  for (const auto& extension : extensions.getMutableExtensions()) {
-    if (extension.type == kInitPropertyType) {
-      return extension.arrayValue->to<std::string>();
-    }
-  }
-  return "";
-}
-
 // Serves the catalog as object {0,0} and each lane live from group 41.
 class Origin : public Publisher {
  public:
@@ -204,7 +195,7 @@ class ObservedPublisher : public Publisher {
 struct Received {
   uint64_t group;
   uint64_t object;
-  std::string init;
+  std::string payload;
   bool operator==(const Received&) const = default;
 };
 
@@ -214,8 +205,9 @@ class Recorder : public ObjectReceiverCallback {
       std::optional<TrackAlias> /*trackAlias*/,
       const ObjectHeader& header,
       Payload payload) override {
-    received.push_back({header.group, header.id, initOf(header.extensions)});
     lastPayload = payload ? payload->to<std::string>() : "";
+    received.push_back({header.group, header.id, lastPayload});
+    EXPECT_TRUE(header.extensions.empty());
     return FlowControlState::UNBLOCKED;
   }
   void onObjectStatus(
@@ -237,6 +229,61 @@ class Recorder : public ObjectReceiverCallback {
   std::optional<PublishDoneStatusCode> end;
   bool reset{false};
   bool allDataReceived{false};
+};
+
+class TerminalRecorder : public Recorder {
+ public:
+  FlowControlState onObject(
+      std::optional<TrackAlias> trackAlias,
+      const ObjectHeader& header,
+      Payload payload) override {
+    payloads.push_back(payload->to<std::string>());
+    return Recorder::onObject(trackAlias, header, std::move(payload));
+  }
+  void onError(ResetStreamErrorCode) override {
+    ++errors;
+  }
+  void onPublishDone(PublishDone done) override {
+    EXPECT_EQ(done.statusCode, PublishDoneStatusCode::TRACK_ENDED);
+    ++doneCount;
+  }
+  void onAllDataReceived() override {
+    ++allDataReceived;
+  }
+
+  std::vector<std::string> payloads;
+  size_t errors{0};
+  size_t doneCount{0};
+  size_t allDataReceived{0};
+};
+
+class TerminalPolicy : public samples::ScriptedPolicy {
+ public:
+  explicit TerminalPolicy(bool hold) : ScriptedPolicy(hold ? 1 : 10) {}
+
+  std::optional<SwitchPlan> select(
+      const SwitchingSet& set,
+      std::string_view liveLane,
+      uint64_t group,
+      Clock::time_point now,
+      CurrentLaneState state) override {
+    auto plan = ScriptedPolicy::select(set, liveLane, group, now, state);
+    if (plan) {
+      plan->maxWait = kMaxWait;
+    }
+    return plan;
+  }
+
+  void onSwitchOutcome(const SwitchOutcome& outcome) override {
+    if (outcome.kind == SwitchOutcome::Kind::Prepared) {
+      ++prepared;
+    } else if (outcome.kind == SwitchOutcome::Kind::Cancelled) {
+      ++cancelled;
+    }
+  }
+
+  size_t prepared{0};
+  size_t cancelled{0};
 };
 
 SubscribeRequest liveSubscribe(const std::string& name) {
@@ -433,8 +480,11 @@ class LaneManagerIntegrationTest : public testing::Test,
         recorder->received,
         virtualTrack
             ? (std::vector<Received>{
-                  {41, 0, "v0"}, {42, 0, ""}, {43, 0, ""}, {43, 1, ""}})
-            : (std::vector<Received>{{41, 0, ""}, {41, 1, ""}}));
+                  {41, 0, "v0x"},
+                  {42, 0, "v0x"},
+                  {43, 0, "v0first"},
+                  {43, 1, "tail"}})
+            : (std::vector<Received>{{41, 0, "first"}, {41, 1, "tail"}}));
     EXPECT_EQ(recorder->lastPayload, "tail");
     EXPECT_FALSE(recorder->reset);
   }
@@ -477,9 +527,13 @@ TEST_F(LaneManagerIntegrationTest, VirtualSubscribeServesTheLaneWithItsInit) {
     publishGroup("video0", 41, 2);
     CO_ASSERT_TRUE(
         co_await waitUntil([&] { return recorder->received.size() == 2; }));
+    publishGroup("video0", 42, 2);
+    CO_ASSERT_TRUE(
+        co_await waitUntil([&] { return recorder->received.size() == 4; }));
     EXPECT_EQ(
         recorder->received,
-        (std::vector<Received>{{41, 0, "v0"}, {41, 1, ""}}));
+        (std::vector<Received>{
+            {41, 0, "v0x"}, {41, 1, "x"}, {42, 0, "v0x"}, {42, 1, "x"}}));
   }));
 }
 
@@ -534,8 +588,9 @@ TEST_F(LaneManagerIntegrationTest, JoinsTheVirtualTrackOnAWarmLane) {
       return history->received.size() == 2 && live->received.size() == 1;
     }));
     EXPECT_EQ(
-        history->received, (std::vector<Received>{{41, 0, "v0"}, {41, 1, ""}}));
-    EXPECT_EQ(live->received, (std::vector<Received>{{42, 0, "v0"}}));
+        history->received,
+        (std::vector<Received>{{41, 0, "v0x"}, {41, 1, "x"}}));
+    EXPECT_EQ(live->received, (std::vector<Received>{{42, 0, "v0x"}}));
   }));
 }
 
@@ -565,8 +620,158 @@ TEST_F(LaneManagerIntegrationTest, SwitchesLanesAtAGroupBoundary) {
         co_await waitUntil([&] { return recorder->received.size() == 3; }));
     EXPECT_EQ(
         recorder->received,
-        (std::vector<Received>{{41, 0, "v0"}, {42, 0, ""}, {43, 0, "v1"}}));
+        (std::vector<Received>{
+            {41, 0, "v0x"}, {42, 0, "v0x"}, {43, 0, "v1x"}}));
   }));
+}
+
+class TerminalLaneManagerIntegrationTest : public LaneManagerIntegrationTest {
+ protected:
+  enum class StreamEnd {
+    FinAfterDone,
+    ResetAfterDone,
+    FinBeforeDone,
+    DrainTimeout,
+  };
+
+  void terminalCase(bool hold, StreamEnd end) {
+    run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+      co_await startProxy();
+      auto policy = std::make_shared<TerminalPolicy>(hold);
+      LaneManagerAbrOptions abr;
+      if (end == StreamEnd::DrainTimeout) {
+        abr.drainTimeout = std::chrono::milliseconds(100);
+      }
+      auto observed =
+          std::make_shared<ObservedPublisher>(std::make_shared<MoQLaneRouter>(
+              proxy_,
+              [policy](Role) { return policy; },
+              kMaxWait,
+              std::move(abr)));
+      auto* viewer = co_await connect(observed);
+      auto recorder = std::make_shared<TerminalRecorder>();
+      auto result = co_await viewer->client->subscribe(
+          liveSubscribe("r--abr-video"),
+          std::make_shared<ObjectReceiver>(
+              ObjectReceiver::SUBSCRIBE, recorder));
+      CO_ASSERT_TRUE(result.hasValue());
+      handles_.push_back(std::move(result.value()));
+      CO_ASSERT_FALSE(observed->subscription.expired());
+      CO_ASSERT_TRUE(co_await waitUntil([&] {
+        return origin_->tracks.contains("video1");
+      }));
+
+      publishGroup("video0", 41, 1);
+      CO_ASSERT_TRUE(
+          co_await waitUntil([&] { return recorder->received.size() == 1; }));
+      EXPECT_EQ(policy->prepared, hold ? 1 : 0);
+      auto current = origin_->tracks.at("video0");
+      auto subgroup = current->beginSubgroup(42, 0, kDefaultPriority, {});
+      CO_ASSERT_TRUE(subgroup.hasValue());
+      auto source = std::move(subgroup.value());
+      CO_ASSERT_TRUE(
+          source->beginObject(0, 6, folly::IOBuf::copyBuffer("ABCD"), {})
+              .hasValue());
+      if (end == StreamEnd::FinBeforeDone) {
+        CO_ASSERT_TRUE(
+            source->objectPayload(folly::IOBuf::copyBuffer("EF"), true)
+                .hasValue());
+      }
+      CO_ASSERT_TRUE(co_await waitUntil([&] {
+        for (const auto& [id, stream] :
+             links_.front()->serverWt->writeHandles) {
+          if (stream->dataRead_ != stream->dataWritten_) {
+            return false;
+          }
+        }
+        return true;
+      }));
+      co_await folly::coro::co_reschedule_on_current_executor;
+
+      CO_ASSERT_TRUE(current
+                         ->publishDone(
+                             PublishDone{
+                                 RequestID(0),
+                                 PublishDoneStatusCode::TRACK_ENDED,
+                                 0,
+                                 "complete"})
+                         .hasValue());
+      CO_ASSERT_TRUE(
+          co_await waitUntil([&] { return recorder->doneCount == 1; }));
+      EXPECT_EQ(policy->cancelled, hold ? 1 : 0);
+      // MoQSession releases the router handle when it sends PUBLISH_DONE.
+      EXPECT_TRUE(observed->subscription.expired());
+      if (end != StreamEnd::DrainTimeout) {
+        EXPECT_EQ(recorder->errors, 0);
+      }
+
+      if (end == StreamEnd::DrainTimeout) {
+        const auto deadline =
+            std::chrono::steady_clock::now() + std::chrono::seconds(1);
+        while (recorder->allDataReceived == 0 &&
+               std::chrono::steady_clock::now() < deadline) {
+          co_await folly::coro::co_reschedule_on_current_executor;
+        }
+      } else if (end != StreamEnd::FinBeforeDone) {
+        EXPECT_EQ(recorder->allDataReceived, 0);
+        EXPECT_EQ(recorder->payloads, (std::vector<std::string>{"v0x"}));
+        if (end == StreamEnd::ResetAfterDone) {
+          source->reset(ResetStreamErrorCode::CANCELLED);
+        } else {
+          auto tail =
+              source->objectPayload(folly::IOBuf::copyBuffer("EF"), false);
+          CO_ASSERT_TRUE(tail.hasValue());
+          EXPECT_EQ(*tail, ObjectPublishStatus::DONE);
+          CO_ASSERT_TRUE(co_await waitUntil([&] {
+            return recorder->received.size() == 2;
+          }));
+          EXPECT_EQ(recorder->allDataReceived, 0);
+          EXPECT_EQ(recorder->errors, 0);
+          CO_ASSERT_TRUE(source->endOfSubgroup().hasValue());
+        }
+      }
+      CO_ASSERT_TRUE(
+          co_await waitUntil([&] { return recorder->allDataReceived == 1; }));
+      EXPECT_EQ(recorder->doneCount, 1);
+      EXPECT_EQ(policy->prepared, hold ? 1 : 0);
+      if (end == StreamEnd::ResetAfterDone || end == StreamEnd::DrainTimeout) {
+        EXPECT_EQ(recorder->errors, 1);
+        EXPECT_EQ(recorder->payloads, (std::vector<std::string>{"v0x"}));
+      } else {
+        EXPECT_EQ(recorder->errors, 0);
+        EXPECT_EQ(
+            recorder->payloads, (std::vector<std::string>{"v0x", "v0ABCDEF"}));
+      }
+    }));
+  }
+};
+
+TEST_F(TerminalLaneManagerIntegrationTest, TrackEndDrainsAnOpenSubgroup) {
+  terminalCase(false, StreamEnd::FinAfterDone);
+}
+
+TEST_F(TerminalLaneManagerIntegrationTest, TrackEndDrainsAHeldSubgroup) {
+  terminalCase(true, StreamEnd::FinAfterDone);
+}
+
+TEST_F(TerminalLaneManagerIntegrationTest, DrainTimeoutResetsAnOpenSubgroup) {
+  terminalCase(false, StreamEnd::DrainTimeout);
+}
+
+TEST_F(TerminalLaneManagerIntegrationTest, DrainTimeoutResetsAHeldSubgroup) {
+  terminalCase(true, StreamEnd::DrainTimeout);
+}
+
+TEST_F(
+    TerminalLaneManagerIntegrationTest,
+    TrackEndForwardsResetToAHeldSubgroup) {
+  terminalCase(true, StreamEnd::ResetAfterDone);
+}
+
+TEST_F(
+    TerminalLaneManagerIntegrationTest,
+    TrackEndReplaysAFinishedHeldSubgroup) {
+  terminalCase(true, StreamEnd::FinBeforeDone);
 }
 
 TEST_F(
@@ -596,7 +801,7 @@ TEST_F(
     publishGroup("video0", 41, 1);
     CO_ASSERT_TRUE(
         co_await waitUntil([&] { return live->received.size() == 1; }));
-    EXPECT_EQ(live->received, (std::vector<Received>{{41, 0, "v0"}}));
+    EXPECT_EQ(live->received, (std::vector<Received>{{41, 0, "v0x"}}));
 
     CO_ASSERT_TRUE(origin_->tracks.at("video0")
                        ->publishDone(

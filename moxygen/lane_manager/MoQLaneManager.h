@@ -12,20 +12,23 @@
 #include "moxygen/lane_manager/SwitchingPolicy.h"
 
 #include <folly/container/F14Map.h>
+#include <folly/container/F14Set.h>
 #include <folly/coro/Task.h>
 
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
+#include <string_view>
 
 namespace moxygen::lane_manager {
 
 class ManagedSubscription;
 
-// Object property carrying a lane's init segment.
-inline constexpr uint64_t kInitPropertyType = 0x3801;
+enum class InitializationMode { PrependCatalogInit, PassThrough };
 
 struct LaneManagerAbrOptions {
   // Bounds on what a subscription may hold while a switch waits; going over
@@ -37,10 +40,14 @@ struct LaneManagerAbrOptions {
   HoldLimits holdLimits;
   // Read the catalog once with a FETCH instead of subscribing to it.
   bool immutableCatalog{false};
-  // The client takes init segments from the catalog; none are sent in-band.
-  bool initializationFromCatalog{false};
+  // PassThrough leaves initialization to the upstream payload or the client.
+  InitializationMode initializationMode{InitializationMode::PrependCatalogInit};
   // Maximum wait for an initial ready lane after acquiring the catalog.
   std::chrono::milliseconds initialLaneWait{std::chrono::seconds(5)};
+  // Maximum wait for a replacement once a removed live lane stops serving.
+  std::chrono::milliseconds removedLaneWait{std::chrono::seconds(5)};
+  // Maximum wait for accepted streams to finish after terminal PUBLISH_DONE.
+  std::chrono::milliseconds drainTimeout{std::chrono::seconds(5)};
   std::function<void(const FullTrackName&, const SwitchingSet&)> onStarted;
   std::function<void(const FullTrackName&)> onClosed;
   std::function<void(const FullTrackName&, const SwitchOutcome&)> onOutcome;
@@ -89,15 +96,26 @@ class MoQLaneManager : public std::enable_shared_from_this<MoQLaneManager> {
   static Publisher::SubscribeResult makeSubscribeError(
       RequestID requestID,
       RequestErrorCode code,
-      std::string reason);
+      std::string reason,
+      std::optional<std::chrono::milliseconds> retryInterval = std::nullopt);
   bool isCurrent(const SubscriptionSet& set) const;
+  bool isAdvertised(Role role, std::string_view name) const;
   static SwitchingSet readyLanes(
       const SubscriptionSet& set,
       const SwitchingSet& lanes);
   static bool liveLaneReady(const SubscriptionSet& set);
-  static SwitchingSet readyReplacementLanes(
+  static bool liveTrackEnded(const SubscriptionSet& set);
+  static std::optional<SwitchingSet> makeExecutionMetadata(
       const SubscriptionSet& set,
       const SwitchingSet& lanes);
+  static SwitchingSet readyReplacementLanes(
+      const SubscriptionSet& set,
+      const SwitchingSet& lanes,
+      const SwitchingSet& execution);
+  void adoptBeforeData(
+      SubscriptionSet& set,
+      const SwitchingSet& lanes,
+      const LaneInfo& lane);
   static void finishSelection(SubscriptionSet& set);
   static void onLaneReady(
       std::weak_ptr<MoQLaneManager> manager,
@@ -132,11 +150,27 @@ class MoQLaneManager : public std::enable_shared_from_this<MoQLaneManager> {
       Priority priority,
       BeginSubgroupOptions options);
   void expireHold(SubscriptionSet& set);
+  void updateRemovedLaneWait(SubscriptionSet& set);
+  void expireRemovedLaneWait(SubscriptionSet& set);
+  folly::Expected<std::shared_ptr<SubgroupConsumer>, MoQPublishError>
+  forwardSubgroup(
+      SubscriptionSet& set,
+      std::shared_ptr<const folly::IOBuf> init,
+      uint64_t group,
+      uint64_t subgroup,
+      Priority priority,
+      BeginSubgroupOptions options);
+  folly::Expected<folly::Unit, MoQPublishError> drain(
+      SubscriptionSet& set,
+      PublishDone pubDone);
+  void finishDrain(SubscriptionSet& set);
+  void expireDrain(SubscriptionSet& set);
   // Ends `set` with PUBLISH_DONE, after the current callback returns.
   void fail(SubscriptionSet& set, const MoQPublishError& error);
   void laneUnavailable(
       SubscriptionSet& set,
       const std::shared_ptr<LaneEntry>& lane);
+  void laneEnded(SubscriptionSet& set, const std::shared_ptr<LaneEntry>& lane);
   // Ends `set` if it is still its role's; the lanes are UNSUBSCRIBEd.
   void unsubscribe(const SubscriptionSet& set);
   void close(SubscriptionSet& set);
@@ -147,8 +181,8 @@ class MoQLaneManager : public std::enable_shared_from_this<MoQLaneManager> {
       const SwitchingSet& lanes,
       const SwitchPlan& plan,
       Clock::time_point now);
-  // Normally asks once per live group; explicit failover also runs when a
-  // replacement becomes ready.
+  // Normally asks once per live group; catalog and lane-readiness changes can
+  // reconsider the current group.
   void select(SubscriptionSet& set);
 
   std::shared_ptr<Publisher> proxy_;
@@ -156,6 +190,8 @@ class MoQLaneManager : public std::enable_shared_from_this<MoQLaneManager> {
   std::chrono::milliseconds defaultMaxWait_;
   LaneManagerAbrOptions abr_;
   CatalogReader catalog_;
+  uint64_t catalogEpoch_{0};
+  folly::F14FastSet<std::string> endedLanes_;
   folly::F14FastMap<Role, std::shared_ptr<SubscriptionSet>> sets_;
 };
 

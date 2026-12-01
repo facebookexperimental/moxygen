@@ -57,6 +57,12 @@ class ManagedSubscription final
       Fetch fetch,
       std::shared_ptr<FetchConsumer> consumer);
   void unsubscribe();
+  // An active subscription keeps flowing when retries are disabled. Ended
+  // and stopped subscriptions cannot be re-enabled.
+  void setRetryEnabled(bool enabled);
+  // With draining enabled, the caller must unsubscribe after accepted
+  // subgroups finish.
+  void setDrainOnTrackEnd(bool enabled);
   void setReadyCallback(std::function<void()> callback);
 
   State state() const {
@@ -76,6 +82,10 @@ class ManagedSubscription final
       return std::nullopt;
     }
     return lastError_;
+  }
+
+  bool trackEnded() const {
+    return trackEnded_;
   }
 
   folly::Expected<folly::Unit, MoQPublishError> setTrackAlias(
@@ -134,6 +144,9 @@ class ManagedSubscription final
   uint64_t attemptNumber_{0};
   bool attemptInFlight_{false};
   bool wasActive_{false};
+  bool retryEnabled_{true};
+  bool trackEnded_{false};
+  bool drainOnTrackEnd_{false};
 };
 
 } // namespace moxygen::lane_manager

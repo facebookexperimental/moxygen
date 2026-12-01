@@ -1033,7 +1033,7 @@ std::vector<MOQTParameter> MLogger::convertTrackParamsToMoQTParams(
           std::vector<folly::dynamic> elements;
           elements.reserve(parsed->trackNamespace.size());
           for (const auto& element : parsed->trackNamespace) {
-            elements.push_back(folly::dynamic::object("value", element));
+            elements.emplace_back(folly::dynamic::object("value", element));
           }
           moqParams.emplace_back(namedValue(
               "track_namespace_prefix", folly::dynamic::array(elements)));

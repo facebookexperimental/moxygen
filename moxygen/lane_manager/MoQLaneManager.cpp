@@ -24,6 +24,7 @@
 
 #include <algorithm>
 #include <functional>
+#include <optional>
 #include <string_view>
 #include <tuple>
 #include <utility>
@@ -33,14 +34,19 @@ namespace moxygen::lane_manager {
 
 namespace {
 
-void addInit(
-    Extensions& extensions,
+uint64_t prependInit(
+    Payload& payload,
     std::shared_ptr<const folly::IOBuf>& init) {
-  if (init) {
-    extensions.insertMutableExtension(
-        Extension{kInitPropertyType, init->clone()});
-    init.reset();
+  if (!init) {
+    return 0;
   }
+  auto prefix = std::exchange(init, nullptr)->clone();
+  const auto length = prefix->computeChainDataLength();
+  if (payload) {
+    prefix->appendToChain(std::move(payload));
+  }
+  payload = std::move(prefix);
+  return length;
 }
 
 const folly::RequestToken kMoQSessionToken{"moq_session"};
@@ -59,7 +65,7 @@ class InitSubgroupConsumer : public SubgroupConsumerFilter {
       Payload payload,
       Extensions extensions,
       bool finSubgroup) override {
-    addInit(extensions, init_);
+    prependInit(payload, init_);
     return downstream_->object(
         objectID, std::move(payload), std::move(extensions), finSubgroup);
   }
@@ -69,31 +75,116 @@ class InitSubgroupConsumer : public SubgroupConsumerFilter {
       uint64_t length,
       Payload initialPayload,
       Extensions extensions) override {
-    addInit(extensions, init_);
+    const auto prefixedLength = length + prependInit(initialPayload, init_);
+    if (prefixedLength < length) {
+      return folly::makeUnexpected(
+          MoQPublishError{
+              MoQPublishError::MALFORMED_TRACK,
+              "object length overflows with init"});
+    }
     return downstream_->beginObject(
-        objectID, length, std::move(initialPayload), std::move(extensions));
+        objectID,
+        prefixedLength,
+        std::move(initialPayload),
+        std::move(extensions));
   }
 
  private:
   std::shared_ptr<const folly::IOBuf> init_;
 };
 
+class ForwardedSubgroup : public SubgroupConsumerFilter {
+ public:
+  ForwardedSubgroup(
+      std::shared_ptr<SubgroupConsumer> downstream,
+      std::function<void()> completed)
+      : SubgroupConsumerFilter(std::move(downstream)),
+        completed_(std::move(completed)) {}
+
+  ~ForwardedSubgroup() override {
+    reset(ResetStreamErrorCode::CANCELLED);
+  }
+
+  folly::Expected<folly::Unit, MoQPublishError> object(
+      uint64_t objectID,
+      Payload payload,
+      Extensions extensions,
+      bool finSubgroup) override {
+    return complete(
+        downstream_->object(
+            objectID, std::move(payload), std::move(extensions), finSubgroup),
+        finSubgroup);
+  }
+
+  folly::Expected<folly::Unit, MoQPublishError> beginObject(
+      uint64_t objectID,
+      uint64_t length,
+      Payload initialPayload,
+      Extensions extensions) override {
+    return complete(downstream_->beginObject(
+        objectID, length, std::move(initialPayload), std::move(extensions)));
+  }
+
+  folly::Expected<ObjectPublishStatus, MoQPublishError> objectPayload(
+      Payload payload,
+      bool finSubgroup) override {
+    return complete(
+        downstream_->objectPayload(std::move(payload), finSubgroup),
+        finSubgroup);
+  }
+
+  folly::Expected<folly::Unit, MoQPublishError> endOfGroup(
+      uint64_t objectID) override {
+    return complete(downstream_->endOfGroup(objectID), true);
+  }
+
+  folly::Expected<folly::Unit, MoQPublishError> endOfTrackAndGroup(
+      uint64_t objectID) override {
+    return complete(downstream_->endOfTrackAndGroup(objectID), true);
+  }
+
+  folly::Expected<folly::Unit, MoQPublishError> endOfSubgroup() override {
+    return complete(downstream_->endOfSubgroup(), true);
+  }
+
+  void reset(ResetStreamErrorCode error) override {
+    if (auto completed = std::exchange(completed_, {})) {
+      downstream_->reset(error);
+      completed();
+    }
+  }
+
+ private:
+  template <typename T>
+  folly::Expected<T, MoQPublishError> complete(
+      folly::Expected<T, MoQPublishError> result,
+      bool fin = false) {
+    if (result.hasError() || fin) {
+      if (auto completed = std::exchange(completed_, {})) {
+        completed();
+      }
+    }
+    return result;
+  }
+
+  std::function<void()> completed_;
+};
+
 // Opens the subgroup on the client; `init`, if set, goes on its first object.
 folly::Expected<std::shared_ptr<SubgroupConsumer>, MoQPublishError>
 openSubgroup(
     TrackConsumer& client,
-    std::shared_ptr<const folly::IOBuf>& init,
+    std::shared_ptr<const folly::IOBuf> init,
     uint64_t group,
     uint64_t subgroup,
     Priority priority,
     BeginSubgroupOptions options) {
-  options.includeExtensions = true;
   auto consumer = client.beginSubgroup(group, subgroup, priority, options);
   if (consumer.hasError() || !init) {
     return consumer;
   }
   return std::make_shared<InitSubgroupConsumer>(
-      std::move(consumer.value()), std::exchange(init, nullptr));
+      std::move(consumer.value()), std::move(init));
 }
 
 // Keeps a subgroup's calls until release() sends them on or drops them. What
@@ -359,7 +450,7 @@ class InitFetchConsumer : public FetchConsumer {
       Extensions extensions,
       bool finFetch,
       bool forwardingPreferenceIsDatagram) override {
-    addInit(extensions, init_);
+    prependInit(payload, init_);
     return downstream_->object(
         groupID,
         subgroupID,
@@ -379,12 +470,18 @@ class InitFetchConsumer : public FetchConsumer {
       uint64_t length,
       Payload initialPayload,
       Extensions extensions) override {
-    addInit(extensions, init_);
+    const auto prefixedLength = length + prependInit(initialPayload, init_);
+    if (prefixedLength < length) {
+      return folly::makeUnexpected(
+          MoQPublishError{
+              MoQPublishError::MALFORMED_TRACK,
+              "object length overflows with init"});
+    }
     return downstream_->beginObject(
         groupID,
         subgroupID,
         objectID,
-        length,
+        prefixedLength,
         std::move(initialPayload),
         std::move(extensions));
   }
@@ -434,7 +531,13 @@ class InitFetchConsumer : public FetchConsumer {
 } // namespace
 
 struct MoQLaneManager::LaneEntry {
-  explicit LaneEntry(std::string value) : name(std::move(value)) {}
+  LaneEntry(
+      std::weak_ptr<MoQLaneManager> owner,
+      RequestID requestID,
+      std::string value)
+      : manager(std::move(owner)),
+        virtualRequestID(requestID),
+        name(std::move(value)) {}
 
   LaneEntry(const LaneEntry&) = delete;
   LaneEntry& operator=(const LaneEntry&) = delete;
@@ -445,7 +548,21 @@ struct MoQLaneManager::LaneEntry {
     stop();
   }
 
+  bool rememberTrackEnd() const {
+    if (!subscription || !subscription->trackEnded()) {
+      return false;
+    }
+    if (auto owner = manager.lock();
+        owner && owner->endedLanes_.insert(name).second) {
+      XLOG(DBG1) << "[lane_manager] " << owner->broadcast_.describe()
+                 << " reconcileAction=track-ended lane=" << name
+                 << " virtualRequest=" << virtualRequestID;
+    }
+    return true;
+  }
+
   void stop() {
+    rememberTrackEnd();
     if (subscription) {
       subscription->setReadyCallback({});
       subscription->unsubscribe();
@@ -453,14 +570,20 @@ struct MoQLaneManager::LaneEntry {
     stopSource.requestCancellation();
   }
 
+  std::weak_ptr<MoQLaneManager> manager;
+  const RequestID virtualRequestID;
   const std::string name;
   std::shared_ptr<ManagedSubscription> subscription;
   folly::CancellationSource stopSource;
+  std::optional<uint64_t> largestGroupWithDroppedSubgroups;
+  bool retiring{false};
 };
 
 struct MoQLaneManager::SubscriptionSet
     : public std::enable_shared_from_this<SubscriptionSet> {
   using LanePtr = std::shared_ptr<LaneEntry>;
+  using InitialLaneResult = std::optional<ManagedSubscription::SubscribeResult>;
+  using CatalogChange = std::shared_ptr<folly::coro::SharedPromise<void>>;
 
   struct Held {
     std::weak_ptr<LaneEntry> lane;
@@ -483,11 +606,23 @@ struct MoQLaneManager::SubscriptionSet
         policy(std::move(policy)),
         executor(executor),
         downstreamSession(MoQSession::getRequestSession()),
-        holdTimer([this, manager = std::move(manager)] {
+        holdTimer([this, manager] {
           // The replay can drop the client's handle, and with it this set.
           auto self = shared_from_this();
           if (auto locked = manager.lock()) {
             locked->expireHold(*this);
+          }
+        }),
+        drainTimer([this, manager] {
+          auto self = shared_from_this();
+          if (auto locked = manager.lock()) {
+            locked->expireDrain(*this);
+          }
+        }),
+        removedLaneTimer([this, manager = std::move(manager)] {
+          auto self = shared_from_this();
+          if (auto locked = manager.lock()) {
+            locked->expireRemovedLaneWait(*this);
           }
         }) {}
 
@@ -496,8 +631,15 @@ struct MoQLaneManager::SubscriptionSet
   LanePtr subscribeLane(MoQLaneManager& manager, std::string name);
   void unsubscribeLane(LanePtr expected);
   void unsubscribeAllLanes();
+  void retireLane(MoQLaneManager& manager, LanePtr entry);
+  void reconcile(MoQLaneManager& manager, std::optional<SwitchingSet> lanes);
+  void rememberLiveLane(const SwitchingSet& lanes, const LaneInfo& info);
+  void notifyCatalogChanged();
   static folly::coro::Task<ManagedSubscription::SubscribeResult> awaitLane(
       LanePtr lane);
+  static folly::coro::Task<InitialLaneResult> awaitInitialLane(LanePtr lane);
+  static folly::coro::Task<InitialLaneResult> awaitCatalogChange(
+      CatalogChange changed);
   static folly::coro::Task<void> startSubscription(
       std::weak_ptr<MoQLaneManager> manager,
       std::weak_ptr<SubscriptionSet> set,
@@ -517,17 +659,30 @@ struct MoQLaneManager::SubscriptionSet
       std::make_shared<HeldSubgroup::Budget>()};
   bool failed{false};
   bool closed{false};
+  bool draining{false};
+  bool drainReady{false};
+  bool drainCleanupScheduled{false};
+  size_t openSubgroups{0};
+  std::shared_ptr<MoQLaneManager> drainOwner;
+  std::optional<folly::CancellationCallback> drainCancelled;
   std::string lane; // the one the virtual SUBSCRIBE_OK came from
   LanePtr joiningLane;
   std::shared_ptr<const folly::IOBuf> initialInit;
   folly::coro::SharedPromise<void> initialLaneResolved;
+  CatalogChange catalogChanged{
+      std::make_shared<folly::coro::SharedPromise<void>>()};
   // All requested lanes; only ready ones are offered to the policy.
   folly::F14FastMap<FullTrackName, LanePtr, FullTrackName::hash> laneSubs;
   std::optional<SwitchExecutor> switcher;
-  // Goes on the live lane's next object.
+  std::optional<LaneInfo> committedLiveInfo;
+  std::optional<int32_t> committedSetId;
+  // Goes on the first object of each forwarded subgroup from the live lane.
   std::shared_ptr<const folly::IOBuf> init;
   std::vector<Held> held; // the held group's subgroups
   Timer holdTimer;
+  Timer drainTimer;
+  Timer removedLaneTimer;
+  std::optional<Clock::time_point> removedLaneDeadline;
   CurrentLaneState currentLaneState{CurrentLaneState::Available};
   bool selecting{false};
   std::optional<uint64_t> liveGroup; // the last group sent from the live lane
@@ -558,12 +713,14 @@ class MoQLaneManager::PendingSubscription {
       std::shared_ptr<const folly::IOBuf> initialInit) {
     set_->lane = lane->name;
     set_->joiningLane = std::move(lane);
-    if (!manager_.abr_.initializationFromCatalog) {
+    if (manager_.abr_.initializationMode ==
+        InitializationMode::PrependCatalogInit) {
       set_->initialInit = std::move(initialInit);
     }
     set_->track = set_->request.fullTrackName;
     committed_ = true;
     resolveInitialLane();
+    manager_.updateRemovedLaneWait(*set_);
   }
 
  private:
@@ -590,7 +747,9 @@ class MoQLaneManager::VirtualHandle : public Publisher::SubscriptionHandle {
         set_(std::move(set)) {}
 
   ~VirtualHandle() override {
-    unsubscribe();
+    if (auto set = set_.lock(); !set || !set->draining) {
+      unsubscribe();
+    }
   }
 
   VirtualHandle(const VirtualHandle&) = delete;
@@ -696,6 +855,9 @@ class MoQLaneManager::LaneConsumer : public TrackConsumerFilter {
 
   folly::Expected<folly::Unit, MoQPublishError> publishDone(
       PublishDone pubDone) override {
+    if (auto lane = lane_.lock()) {
+      lane->rememberTrackEnd();
+    }
     auto current = lockCurrent();
     if (!current) {
       return folly::unit;
@@ -703,18 +865,36 @@ class MoQLaneManager::LaneConsumer : public TrackConsumerFilter {
     auto& manager = *current->manager;
     auto& set = *current->set;
     const auto& lane = current->lane;
-    if (set.lane.empty()) {
+    if (set.draining) {
       return folly::unit;
     }
-    if (!lane->subscription->ended()) {
-      manager.laneUnavailable(set, lane);
+    const bool trackEnded = lane->subscription->trackEnded();
+    if (set.lane.empty()) {
+      if (trackEnded) {
+        manager.laneEnded(set, lane);
+      } else if (set.switcher && lane->name == set.switcher->liveLane()) {
+        set.currentLaneState =
+            lane->retiring || !manager.isAdvertised(set.role, lane->name)
+            ? CurrentLaneState::Retired
+            : CurrentLaneState::Unavailable;
+      }
       return folly::unit;
     }
     const bool live = lane->name == set.switcher->liveLane();
-    if (!live || pubDone.statusCode != PublishDoneStatusCode::TRACK_ENDED) {
+    if (!trackEnded && (lane->retiring || !lane->subscription->ended())) {
       manager.laneUnavailable(set, lane);
+      return folly::unit;
+    }
+    const bool removedEndedLane = trackEnded && !live;
+    if (!live || !trackEnded) {
+      if (removedEndedLane) {
+        manager.laneEnded(set, lane);
+      } else {
+        manager.laneUnavailable(set, lane);
+      }
       if (!manager.isCurrent(set) || set.closed || set.failed ||
-          !set.isCurrentLane(lane) ||
+          (!removedEndedLane && !set.isCurrentLane(lane)) ||
+          set.removedLaneDeadline ||
           std::any_of(
               set.laneSubs.begin(), set.laneSubs.end(), [](const auto& entry) {
                 return !entry.second->subscription->ended() &&
@@ -724,12 +904,15 @@ class MoQLaneManager::LaneConsumer : public TrackConsumerFilter {
         return folly::unit;
       }
     }
+    if (trackEnded) {
+      return manager.drain(set, std::move(pubDone));
+    }
     if (set.switcher->deadline()) {
       set.switcher->cancel(Clock::now()); // the held group goes out first
       manager.applyOutcomes(set);
     }
     if (!manager.isCurrent(set) || set.closed || set.failed ||
-        !set.isCurrentLane(lane)) {
+        (!removedEndedLane && !set.isCurrentLane(lane))) {
       return folly::unit;
     }
     auto result = downstream_->publishDone(std::move(pubDone));
@@ -785,13 +968,37 @@ MoQLaneManager::SubscriptionSet::subscribeLane(
     std::string name) {
   auto owner = manager.shared_from_this();
   auto self = shared_from_this();
-  if (!owner->isCurrent(*self) || closed || failed) {
+  if (!owner->isCurrent(*self) || closed || failed || draining ||
+      !owner->isAdvertised(role, name)) {
     return nullptr;
   }
   if (auto entry = findLane(name)) {
-    return entry;
+    entry->rememberTrackEnd();
+    if (!owner->isAdvertised(role, name)) {
+      return nullptr;
+    }
+    if (!entry->retiring) {
+      return entry;
+    }
+    XLOG(DBG1) << "[lane_manager] " << owner->broadcast_.describe()
+               << " reconcileAction=reappeared lane=" << name
+               << " virtualRequest=" << requestID
+               << " reuse=" << entry->subscription->ready();
+    if (entry->subscription->ready()) {
+      entry->retiring = false;
+      entry->subscription->setRetryEnabled(true);
+      if (switcher && switcher->liveLane() == entry->name) {
+        currentLaneState = CurrentLaneState::Available;
+      }
+      return entry;
+    }
+    unsubscribeLane(std::move(entry));
+    if (!owner->isCurrent(*self) || closed || failed || draining ||
+        !owner->isAdvertised(role, name)) {
+      return nullptr;
+    }
   }
-  auto entry = std::make_shared<LaneEntry>(std::move(name));
+  auto entry = std::make_shared<LaneEntry>(owner, requestID, std::move(name));
   entry->subscription = owner->makeSubscription(*self, entry);
   if (!entry->subscription) {
     return nullptr;
@@ -801,6 +1008,9 @@ MoQLaneManager::SubscriptionSet::subscribeLane(
   if (!inserted) {
     return found->second;
   }
+  XLOG(DBG1) << "[lane_manager] " << owner->broadcast_.describe()
+             << " reconcileAction=added lane=" << entry->name
+             << " virtualRequest=" << requestID;
   co_withExecutor(&executor, startSubscription(owner, self, entry)).start();
   return entry;
 }
@@ -826,9 +1036,158 @@ void MoQLaneManager::SubscriptionSet::unsubscribeAllLanes() {
   }
 }
 
+void MoQLaneManager::SubscriptionSet::retireLane(
+    MoQLaneManager& manager,
+    LanePtr entry) {
+  auto owner = manager.shared_from_this();
+  auto self = shared_from_this();
+  if (!owner->isCurrent(*self) || closed || failed || draining ||
+      !isCurrentLane(entry)) {
+    return;
+  }
+  const auto catalogEpoch = owner->catalogEpoch_;
+  const bool live = switcher && switcher->liveLane() == entry->name;
+  const bool trackEnded = entry->rememberTrackEnd();
+  if (live && track && trackEnded) {
+    return;
+  }
+  entry->retiring = true;
+  if (live) {
+    const auto* advertised = owner->catalog_.switchingSet(role);
+    currentLaneState = advertised && advertised->find(entry->name)
+        ? CurrentLaneState::Unavailable
+        : CurrentLaneState::Retired;
+  }
+  if (switcher) {
+    const auto now = Clock::now();
+    switcher->onLaneUnavailable(entry->name, now);
+    if (live && !entry->subscription->ready() && switcher->deadline()) {
+      switcher->cancel(now);
+    }
+    owner->applyOutcomes(*self);
+  }
+  if (!owner->isCurrent(*self) || closed || failed ||
+      catalogEpoch != owner->catalogEpoch_ || !isCurrentLane(entry)) {
+    return;
+  }
+  if (switcher && switcher->liveLane() == entry->name &&
+      entry->subscription->ready() && !trackEnded) {
+    currentLaneState = CurrentLaneState::Retired;
+    XLOG(DBG1) << "[lane_manager] " << owner->broadcast_.describe()
+               << " reconcileAction=retired lane=" << entry->name
+               << " virtualRequest=" << requestID;
+    entry->subscription->setRetryEnabled(false);
+    return;
+  }
+  XLOG(DBG1) << "[lane_manager] " << owner->broadcast_.describe()
+             << " reconcileAction=removed lane=" << entry->name
+             << " virtualRequest=" << requestID;
+  unsubscribeLane(std::move(entry));
+}
+
+void MoQLaneManager::SubscriptionSet::reconcile(
+    MoQLaneManager& manager,
+    std::optional<SwitchingSet> lanes) {
+  auto owner = manager.shared_from_this();
+  auto self = shared_from_this();
+  if (!owner->isCurrent(*self) || closed || failed || draining) {
+    return;
+  }
+  const auto catalogEpoch = owner->catalogEpoch_;
+  std::vector<LanePtr> entries;
+  entries.reserve(laneSubs.size());
+  for (const auto& [name, entry] : laneSubs) {
+    entry->rememberTrackEnd();
+    entries.push_back(entry);
+  }
+  if (switcher) {
+    if (!lanes || !lanes->find(switcher->liveLane())) {
+      currentLaneState = CurrentLaneState::Retired;
+    }
+    const auto execution =
+        lanes ? owner->makeExecutionMetadata(*self, *lanes) : std::nullopt;
+    const auto now = Clock::now();
+    for (const auto& entry : entries) {
+      if (!lanes || !lanes->find(entry->name) ||
+          owner->endedLanes_.contains(entry->name) || !execution ||
+          !switcher->canSwitch(*execution, entry->name)) {
+        switcher->onLaneUnavailable(entry->name, now);
+      }
+    }
+    const auto live = findLane(switcher->liveLane());
+    if (live && !live->subscription->ready() &&
+        (!lanes || !lanes->find(live->name)) &&
+        !(track && live->subscription->trackEnded()) && switcher->deadline()) {
+      switcher->cancel(now);
+    }
+    owner->applyOutcomes(*self);
+  }
+  if (!owner->isCurrent(*self) || closed || failed ||
+      catalogEpoch != owner->catalogEpoch_) {
+    return;
+  }
+  for (const auto& entry : entries) {
+    if (!owner->isCurrent(*self) || closed || failed ||
+        catalogEpoch != owner->catalogEpoch_) {
+      return;
+    }
+    if (!isCurrentLane(entry)) {
+      continue;
+    }
+    if (!lanes || !lanes->find(entry->name) ||
+        owner->endedLanes_.contains(entry->name)) {
+      retireLane(*owner, entry);
+    } else if (entry->retiring) {
+      subscribeLane(*owner, entry->name);
+    }
+  }
+  if (!owner->isCurrent(*self) || closed || failed ||
+      catalogEpoch != owner->catalogEpoch_) {
+    return;
+  }
+  if (switcher && lanes) {
+    owner->ensureSubscriptions(*self, *lanes);
+  }
+  if (!owner->isCurrent(*self) || closed || failed || !switcher ||
+      catalogEpoch != owner->catalogEpoch_) {
+    return;
+  }
+  if (!lanes || !lanes->find(switcher->liveLane())) {
+    currentLaneState = CurrentLaneState::Retired;
+  } else if (owner->liveLaneReady(*self)) {
+    currentLaneState = CurrentLaneState::Available;
+  } else if (currentLaneState == CurrentLaneState::Retired) {
+    currentLaneState = CurrentLaneState::Unavailable;
+  }
+}
+
+void MoQLaneManager::SubscriptionSet::rememberLiveLane(
+    const SwitchingSet& lanes,
+    const LaneInfo& info) {
+  committedLiveInfo = info;
+  committedSetId = lanes.id;
+}
+
+void MoQLaneManager::SubscriptionSet::notifyCatalogChanged() {
+  auto changed = std::exchange(
+      catalogChanged, std::make_shared<folly::coro::SharedPromise<void>>());
+  changed->setValue();
+}
+
 folly::coro::Task<ManagedSubscription::SubscribeResult>
 MoQLaneManager::SubscriptionSet::awaitLane(LanePtr lane) {
   co_return co_await lane->subscription->subscribe();
+}
+
+folly::coro::Task<MoQLaneManager::SubscriptionSet::InitialLaneResult>
+MoQLaneManager::SubscriptionSet::awaitInitialLane(LanePtr lane) {
+  co_return InitialLaneResult{co_await awaitLane(std::move(lane))};
+}
+
+folly::coro::Task<MoQLaneManager::SubscriptionSet::InitialLaneResult>
+MoQLaneManager::SubscriptionSet::awaitCatalogChange(CatalogChange changed) {
+  co_await changed->getFuture();
+  co_return std::nullopt;
 }
 
 folly::coro::Task<void> MoQLaneManager::SubscriptionSet::startSubscription(
@@ -848,6 +1207,7 @@ folly::coro::Task<void> MoQLaneManager::SubscriptionSet::startSubscription(
                << static_cast<uint64_t>(subscribed->error().errorCode)
                << " reason=" << subscribed->error().reasonPhrase;
   }
+  lane->rememberTrackEnd();
   auto owner = manager.lock();
   auto current = set.lock();
   if (!owner || !current || !owner->isCurrent(*current) || current->closed ||
@@ -877,23 +1237,42 @@ void MoQLaneManager::onCatalogUpdate(std::weak_ptr<MoQLaneManager> manager) {
   if (!owner) {
     return;
   }
-  for (auto& [role, set] : owner->sets_) {
-    if (!set->switcher) {
+  const auto catalogEpoch = ++owner->catalogEpoch_;
+  std::vector<std::shared_ptr<SubscriptionSet>> sets;
+  sets.reserve(owner->sets_.size());
+  for (const auto& [role, set] : owner->sets_) {
+    sets.push_back(set);
+  }
+  for (const auto& set : sets) {
+    if (catalogEpoch != owner->catalogEpoch_) {
+      return;
+    }
+    if (!owner->isCurrent(*set) || set->closed || set->failed ||
+        set->draining) {
+      continue;
+    }
+    std::optional<SwitchingSet> lanes;
+    if (const auto* advertised = owner->catalog_.switchingSet(set->role)) {
+      lanes = *advertised;
+    }
+    set->reconcile(*owner, std::move(lanes));
+    if (catalogEpoch != owner->catalogEpoch_) {
+      return;
+    }
+    if (!owner->isCurrent(*set) || set->closed || set->failed) {
+      continue;
+    }
+    set->notifyCatalogChanged();
+    if (catalogEpoch != owner->catalogEpoch_) {
+      return;
+    }
+    if (!owner->isCurrent(*set) || set->closed || set->failed ||
+        !set->switcher) {
       continue;
     }
     set->selectedGroup.reset();
-    const auto* lanes = owner->catalog_.switchingSet(role);
-    for (const auto& [name, lane] : set->laneSubs) {
-      if (!lanes || !lanes->find(name.trackName)) {
-        XLOG(DBG1) << "[lane_manager] " << owner->broadcast_.describe()
-                   << " catalogRemovedStillTracked=" << name
-                   << " ready=" << lane->subscription->ready()
-                   << " ended=" << lane->subscription->ended();
-      }
-    }
-    if (lanes) {
-      owner->ensureSubscriptions(*set, *lanes);
-    }
+    owner->select(*set);
+    owner->updateRemovedLaneWait(*set);
   }
 }
 
@@ -910,11 +1289,16 @@ void MoQLaneManager::onCatalogDone(
     sets.push_back(set);
   }
   for (const auto& set : sets) {
-    if (!owner->isCurrent(*set) || set->closed) {
+    if (!owner->isCurrent(*set) || set->closed || set->draining) {
       continue;
     }
     if (!set->track) {
       owner->unsubscribe(*set);
+      continue;
+    }
+    if (status == PublishDoneStatusCode::TRACK_ENDED) {
+      std::ignore = owner->drain(
+          *set, PublishDone{set->requestID, status, 0, "catalog ended"});
       continue;
     }
     owner->close(*set);
@@ -999,33 +1383,22 @@ folly::coro::Task<Publisher::SubscribeResult> MoQLaneManager::subscribe(
     co_return makeSubscribeError(
         request.requestID, RequestErrorCode::DOES_NOT_EXIST, "no catalog");
   }
-  const auto* lanes = catalog_.switchingSet(role);
-  if (!lanes) {
+  catalog_.reselectMissingCohort(role);
+  if (!isCurrent(*set) || set->closed || set->failed) {
     co_return makeSubscribeError(
-        request.requestID, RequestErrorCode::DOES_NOT_EXIST, "no lanes");
+        request.requestID, RequestErrorCode::INTERNAL_ERROR, "ended");
+  }
+  if (!catalog_.switchingSet(role)) {
+    co_return makeSubscribeError(
+        request.requestID,
+        RequestErrorCode::DOES_NOT_EXIST,
+        "no lanes",
+        std::chrono::milliseconds(1));
   }
   const TrackAlias alias{request.requestID.value};
   if (client->setTrackAlias(alias).hasError()) {
     co_return makeSubscribeError(
         request.requestID, RequestErrorCode::INTERNAL_ERROR, "track alias");
-  }
-
-  auto candidates = *lanes;
-  auto preferred = set->policy->initialLane(candidates);
-  const auto* preferredInfo = candidates.find(preferred);
-  if (!preferredInfo) {
-    preferredInfo = &candidates.lanes.front();
-    preferred = preferredInfo->trackName;
-  }
-  set->switcher.emplace(preferred, defaultMaxWait_);
-  if (!abr_.initializationFromCatalog) {
-    set->init = preferredInfo->init;
-  }
-  for (const auto& candidate : candidates.lanes) {
-    if (!set->subscribeLane(*this, candidate.trackName)) {
-      co_return makeSubscribeError(
-          request.requestID, RequestErrorCode::INTERNAL_ERROR, "ended");
-    }
   }
 
   const auto initialDeadline = Clock::now() + abr_.initialLaneWait;
@@ -1039,19 +1412,101 @@ folly::coro::Task<Publisher::SubscribeResult> MoQLaneManager::subscribe(
       co_return makeSubscribeError(
           request.requestID, RequestErrorCode::TIMEOUT, "no lane became ready");
     }
+    if (!catalog_.switchingSet(role) && !set->liveGroup && !set->track) {
+      set->switcher.reset();
+      set->committedLiveInfo.reset();
+      set->committedSetId.reset();
+      set->init.reset();
+      set->selectedGroup.reset();
+      set->currentLaneState = CurrentLaneState::Available;
+      set->unsubscribeAllLanes();
+      if (!isCurrent(*set) || set->closed || set->failed) {
+        continue;
+      }
+      catalog_.reselectMissingCohort(role);
+      if (!isCurrent(*set) || set->closed || set->failed) {
+        continue;
+      }
+    }
+    const auto catalogEpoch = catalogEpoch_;
+    auto catalogChanged = set->catalogChanged;
+    const auto* lanes = catalog_.switchingSet(role);
+    if (!lanes) {
+      co_return makeSubscribeError(
+          request.requestID,
+          RequestErrorCode::DOES_NOT_EXIST,
+          "no lanes",
+          std::chrono::milliseconds(1));
+    }
+    const auto advertised = *lanes;
+    auto candidates = advertised;
+    auto candidateIt = candidates.lanes.begin();
+    while (candidateIt != candidates.lanes.end()) {
+      if (endedLanes_.contains(candidateIt->trackName)) {
+        candidateIt = candidates.lanes.erase(candidateIt);
+      } else {
+        ++candidateIt;
+      }
+    }
+    if (candidates.lanes.empty()) {
+      co_return makeSubscribeError(
+          request.requestID, RequestErrorCode::DOES_NOT_EXIST, "no lanes");
+    }
+    if (!set->switcher) {
+      auto preferred = set->policy->initialLane(candidates);
+      if (!isCurrent(*set) || set->closed || set->failed ||
+          catalogEpoch != catalogEpoch_) {
+        continue;
+      }
+      const auto* preferredInfo = candidates.find(preferred);
+      if (!preferredInfo) {
+        preferredInfo = &candidates.lanes.front();
+        preferred = preferredInfo->trackName;
+      }
+      adoptBeforeData(*set, candidates, *preferredInfo);
+    }
+    for (const auto& candidate : candidates.lanes) {
+      if (catalogEpoch != catalogEpoch_) {
+        break;
+      }
+      if (!isAdvertised(role, candidate.trackName) ||
+          set->subscribeLane(*this, candidate.trackName)) {
+        continue;
+      }
+      if (!isCurrent(*set) || set->closed || set->failed ||
+          catalogEpoch != catalogEpoch_) {
+        break;
+      }
+      if (isAdvertised(role, candidate.trackName)) {
+        co_return makeSubscribeError(
+            request.requestID,
+            RequestErrorCode::INTERNAL_ERROR,
+            "session closed");
+      }
+    }
+    if (!isCurrent(*set) || set->closed || set->failed ||
+        catalogEpoch != catalogEpoch_) {
+      continue;
+    }
     auto ready = readyLanes(*set, candidates);
+    const auto initialExecution =
+        set->liveGroup ? makeExecutionMetadata(*set, advertised) : std::nullopt;
     if (set->liveGroup) {
       if (const auto* live = ready.find(set->switcher->liveLane())) {
         const auto actual = *live;
         ready.lanes = {actual};
+      } else if (initialExecution) {
+        ready = readyReplacementLanes(*set, candidates, *initialExecution);
       } else {
-        std::erase_if(ready.lanes, [&](const LaneInfo& candidate) {
-          return !set->switcher->canSwitch(candidates, candidate.trackName);
-        });
+        ready.lanes.clear();
       }
     }
     if (!ready.lanes.empty()) {
       auto lane = set->policy->initialLane(ready);
+      if (!isCurrent(*set) || set->closed || set->failed ||
+          catalogEpoch != catalogEpoch_) {
+        continue;
+      }
       const auto* info = ready.find(lane);
       if (!info) {
         info = &ready.lanes.front();
@@ -1073,46 +1528,37 @@ folly::coro::Task<Publisher::SubscribeResult> MoQLaneManager::subscribe(
         reason = subscribed.error().reasonPhrase;
         continue;
       }
+      if (catalogEpoch != catalogEpoch_ || selected->retiring ||
+          !selected->subscription->ready()) {
+        continue;
+      }
       if (!set->liveGroup) {
-        set->switcher.emplace(lane, defaultMaxWait_);
-        set->init = nullptr;
-        if (!abr_.initializationFromCatalog) {
-          set->init = info->init;
-        }
+        adoptBeforeData(*set, candidates, *info);
       } else if (set->switcher->liveLane() != lane) {
-        if (liveLaneReady(*set)) {
+        if (liveLaneReady(*set) &&
+            isAdvertised(role, set->switcher->liveLane())) {
           continue;
         }
         const auto source = set->switcher->liveLane();
         set->switcher->cancel(Clock::now());
         applyOutcomes(*set);
-        if (!isCurrent(*set) || set->closed || set->failed) {
-          co_return makeSubscribeError(
-              request.requestID, RequestErrorCode::INTERNAL_ERROR, "ended");
-        }
-        if (set->switcher->liveLane() != source ||
-            !set->isCurrentLane(selected) || !selected->subscription->ready()) {
+        if (!isCurrent(*set) || set->closed || set->failed ||
+            catalogEpoch != catalogEpoch_ || !set->isCurrentLane(selected) ||
+            set->switcher->liveLane() != source ||
+            !selected->subscription->ready()) {
           continue;
         }
+        const auto execution = makeExecutionMetadata(*set, advertised);
         SwitchPlan plan;
         plan.targetLane = lane;
-        if (!set->switcher->plan(candidates, plan, *set->liveGroup)) {
+        if (!execution ||
+            !prepareSwitch(*set, *execution, plan, Clock::now())) {
           continue;
         }
-        notify(
-            *set,
-            SwitchOutcome{
-                SwitchOutcome::Kind::Prepared,
-                source,
-                lane,
-                *set->liveGroup,
-                Clock::now()});
-        if (!isCurrent(*set) || set->closed || set->failed) {
-          co_return makeSubscribeError(
-              request.requestID, RequestErrorCode::INTERNAL_ERROR, "ended");
-        }
       }
-      if (!set->isCurrentLane(selected) || !selected->subscription->ready()) {
+      if (!isCurrent(*set) || set->closed || set->failed ||
+          catalogEpoch != catalogEpoch_ || !set->isCurrentLane(selected) ||
+          selected->retiring || !selected->subscription->ready()) {
         continue;
       }
       XLOG(DBG1) << "[lane_manager] " << broadcast_.describe() << " starts on "
@@ -1137,18 +1583,18 @@ folly::coro::Task<Publisher::SubscribeResult> MoQLaneManager::subscribe(
       co_return handle;
     }
     std::vector<SubscriptionSet::LanePtr> waitingLanes;
-    std::vector<folly::coro::Task<ManagedSubscription::SubscribeResult>> waits;
+    std::vector<folly::coro::Task<SubscriptionSet::InitialLaneResult>> waits;
     for (const auto& candidate : candidates.lanes) {
       if (set->liveGroup && candidate.trackName != set->switcher->liveLane() &&
-          !set->switcher->canSwitch(candidates, candidate.trackName)) {
+          (!initialExecution ||
+           !set->switcher->canSwitch(*initialExecution, candidate.trackName))) {
         continue;
       }
       auto lane = set->findLane(candidate.trackName);
-      if (lane && !lane->subscription->ready() &&
-          !lane->subscription->ended() &&
+      if (lane && !lane->retiring && !lane->subscription->ended() &&
           lane->subscription->state() != ManagedSubscription::State::Stopped) {
         waitingLanes.push_back(lane);
-        waits.push_back(SubscriptionSet::awaitLane(std::move(lane)));
+        waits.push_back(SubscriptionSet::awaitInitialLane(std::move(lane)));
       }
     }
     if (waits.empty()) {
@@ -1157,6 +1603,8 @@ folly::coro::Task<Publisher::SubscribeResult> MoQLaneManager::subscribe(
           RequestErrorCode::INTERNAL_ERROR,
           std::move(reason));
     }
+    waits.push_back(
+        SubscriptionSet::awaitCatalogChange(std::move(catalogChanged)));
     auto waited = co_await folly::coro::co_awaitTry(
         folly::coro::timeout(
             folly::coro::collectAnyRange(std::move(waits)),
@@ -1179,8 +1627,12 @@ folly::coro::Task<Publisher::SubscribeResult> MoQLaneManager::subscribe(
       reason = next.exception().what().toStdString();
       continue;
     }
-    if (next->hasError()) {
-      reason = next->error().reasonPhrase;
+    auto subscribed = std::move(next).value();
+    if (!subscribed) {
+      continue;
+    }
+    if (subscribed->hasError()) {
+      reason = subscribed->error().reasonPhrase;
     }
   }
 }
@@ -1188,14 +1640,20 @@ folly::coro::Task<Publisher::SubscribeResult> MoQLaneManager::subscribe(
 Publisher::SubscribeResult MoQLaneManager::makeSubscribeError(
     RequestID requestID,
     RequestErrorCode code,
-    std::string reason) {
+    std::string reason,
+    std::optional<std::chrono::milliseconds> retryInterval) {
   return folly::makeUnexpected(
-      SubscribeError{requestID, code, std::move(reason)});
+      SubscribeError{requestID, code, std::move(reason), retryInterval});
 }
 
 bool MoQLaneManager::isCurrent(const SubscriptionSet& set) const {
   auto found = sets_.find(set.role);
   return found != sets_.end() && found->second.get() == &set;
+}
+
+bool MoQLaneManager::isAdvertised(Role role, std::string_view name) const {
+  const auto* lanes = catalog_.switchingSet(role);
+  return lanes && lanes->find(name) && !endedLanes_.contains(name);
 }
 
 SwitchingSet MoQLaneManager::readyLanes(
@@ -1205,7 +1663,8 @@ SwitchingSet MoQLaneManager::readyLanes(
   ready.lanes.clear();
   for (const auto& lane : lanes.lanes) {
     const auto entry = set.findLane(lane.trackName);
-    if (entry && entry->subscription->ready()) {
+    if (entry && !entry->retiring && entry->subscription->ready() &&
+        !entry->subscription->trackEnded()) {
       ready.lanes.push_back(lane);
     }
   }
@@ -1214,22 +1673,70 @@ SwitchingSet MoQLaneManager::readyLanes(
 
 bool MoQLaneManager::liveLaneReady(const SubscriptionSet& set) {
   const auto live = set.findLane(set.switcher->liveLane());
-  return live && live->subscription->ready();
+  return live && !live->retiring && live->subscription->ready() &&
+      !live->subscription->trackEnded();
+}
+
+bool MoQLaneManager::liveTrackEnded(const SubscriptionSet& set) {
+  const auto live = set.findLane(set.switcher->liveLane());
+  return live && live->subscription->trackEnded();
+}
+
+std::optional<SwitchingSet> MoQLaneManager::makeExecutionMetadata(
+    const SubscriptionSet& set,
+    const SwitchingSet& lanes) {
+  if (set.currentLaneState != CurrentLaneState::Retired) {
+    return lanes;
+  }
+  if (!set.committedLiveInfo || !set.committedSetId ||
+      *set.committedSetId != lanes.id ||
+      set.committedLiveInfo->trackName != set.switcher->liveLane()) {
+    return std::nullopt;
+  }
+  auto execution = lanes;
+  if (!execution.find(set.switcher->liveLane())) {
+    execution.lanes.push_back(*set.committedLiveInfo);
+  }
+  return execution;
 }
 
 SwitchingSet MoQLaneManager::readyReplacementLanes(
     const SubscriptionSet& set,
-    const SwitchingSet& lanes) {
+    const SwitchingSet& lanes,
+    const SwitchingSet& execution) {
   auto ready = readyLanes(set, lanes);
   auto candidate = ready.lanes.begin();
   while (candidate != ready.lanes.end()) {
-    if (!set.switcher->canSwitch(lanes, candidate->trackName)) {
+    if (!set.switcher->canSwitch(execution, candidate->trackName)) {
       candidate = ready.lanes.erase(candidate);
     } else {
       ++candidate;
     }
   }
   return ready;
+}
+
+void MoQLaneManager::adoptBeforeData(
+    SubscriptionSet& set,
+    const SwitchingSet& lanes,
+    const LaneInfo& lane) {
+  if (set.liveGroup) {
+    return;
+  }
+  const auto previous =
+      set.switcher ? set.findLane(set.switcher->liveLane()) : nullptr;
+  const auto name = lane.trackName;
+  set.switcher.emplace(name, defaultMaxWait_);
+  set.rememberLiveLane(lanes, lane);
+  set.currentLaneState = CurrentLaneState::Available;
+  if (abr_.initializationMode == InitializationMode::PassThrough) {
+    set.init.reset();
+  } else {
+    set.init = lane.init;
+  }
+  if (previous && previous->retiring && previous->name != name) {
+    set.unsubscribeLane(previous);
+  }
 }
 
 void MoQLaneManager::finishSelection(SubscriptionSet& set) {
@@ -1244,19 +1751,24 @@ void MoQLaneManager::onLaneReady(
   auto current = set.lock();
   auto entry = lane.lock();
   if (!owner || !current || !owner->isCurrent(*current) || current->closed ||
-      current->failed || !current->switcher || current->lane.empty() ||
-      !current->isCurrentLane(entry) ||
-      current->currentLaneState != CurrentLaneState::Unavailable ||
+      current->failed || current->draining || !current->switcher ||
+      !current->isCurrentLane(entry) || entry->retiring ||
       !entry->subscription->ready()) {
+    return;
+  }
+  const auto* lanes = owner->catalog_.switchingSet(current->role);
+  if (!lanes || !owner->isAdvertised(current->role, entry->name)) {
     return;
   }
   if (entry->name == current->switcher->liveLane()) {
     current->currentLaneState = CurrentLaneState::Available;
-    current->selectedGroup.reset();
+  }
+  if (current->lane.empty()) {
     return;
   }
   current->selectedGroup.reset();
   owner->select(*current);
+  owner->updateRemovedLaneWait(*current);
 }
 
 void MoQLaneManager::onLaneFailure(
@@ -1293,6 +1805,7 @@ std::shared_ptr<ManagedSubscription> MoQLaneManager::makeSubscription(
       std::make_shared<LaneConsumer>(
           shared_from_this(), set.shared_from_this(), lane),
       set.executor);
+  subscription->setDrainOnTrackEnd(true);
   subscription->setReadyCallback(
       std::bind_front(
           &MoQLaneManager::onLaneReady,
@@ -1308,8 +1821,18 @@ void MoQLaneManager::ensureSubscriptions(
   if (!isCurrent(set) || set.closed || set.failed) {
     return;
   }
+  const auto catalogEpoch = catalogEpoch_;
   for (const auto& lane : lanes.lanes) {
-    if (!set.subscribeLane(*this, lane.trackName)) {
+    if (catalogEpoch != catalogEpoch_) {
+      return;
+    }
+    if (!isAdvertised(set.role, lane.trackName) ||
+        set.subscribeLane(*this, lane.trackName)) {
+      continue;
+    }
+    if (!isCurrent(set) || set.closed || set.failed ||
+        catalogEpoch != catalogEpoch_ ||
+        isAdvertised(set.role, lane.trackName)) {
       return;
     }
   }
@@ -1328,22 +1851,32 @@ MoQLaneManager::beginSubgroup(
     return folly::makeUnexpected(
         MoQPublishError(MoQPublishError::CANCELLED, "unsubscribed"));
   }
+  if (set.draining) {
+    auto dropped = std::make_shared<HeldSubgroup>(
+        set.stopSource.getToken(), set.holdBudget, [](const MoQPublishError&) {
+        });
+    dropped->release(nullptr);
+    return dropped;
+  }
   const auto& name = lane->name;
   if (!set.liveGroup && set.switcher->liveLane() != name) {
-    auto live = set.findLane(set.switcher->liveLane());
-    if (!live || !live->subscription->ready()) {
-      set.switcher.emplace(name, defaultMaxWait_);
-      set.currentLaneState = CurrentLaneState::Available;
+    const auto live = set.findLane(set.switcher->liveLane());
+    if ((!live || live->retiring || !live->subscription->ready()) &&
+        !lane->retiring && isAdvertised(set.role, name)) {
       if (const auto* lanes = catalog_.switchingSet(set.role)) {
-        if (const auto* adopted = lanes->find(name);
-            adopted && !abr_.initializationFromCatalog) {
-          set.init = adopted->init;
+        if (const auto* adopted = lanes->find(name)) {
+          adoptBeforeData(set, *lanes, *adopted);
+          if (!isCurrent(set) || set.closed || set.failed ||
+              !set.isCurrentLane(lane)) {
+            return folly::makeUnexpected(
+                MoQPublishError(MoQPublishError::CANCELLED, "unsubscribed"));
+          }
         }
       }
     }
   }
   if (set.liveGroup && !set.lane.empty() &&
-      set.currentLaneState == CurrentLaneState::Unavailable) {
+      requiresReplacement(set.currentLaneState)) {
     select(set);
     if (!isCurrent(set) || set.closed || set.failed ||
         !set.isCurrentLane(lane)) {
@@ -1354,9 +1887,28 @@ MoQLaneManager::beginSubgroup(
   auto& switcher = *set.switcher;
   const auto now = Clock::now();
   const auto deadline = switcher.deadline();
-  const auto action = switcher.onGroup(name, group, now);
+  bool eligible = !lane->subscription->trackEnded();
+  if (name != switcher.liveLane()) {
+    const auto* advertised = catalog_.switchingSet(set.role);
+    const auto execution =
+        advertised ? makeExecutionMetadata(set, *advertised) : std::nullopt;
+    eligible = eligible && !lane->retiring && lane->subscription->ready() &&
+        isAdvertised(set.role, name) && execution &&
+        switcher.canSwitch(*execution, name);
+    if (!eligible) {
+      switcher.onLaneUnavailable(name, now);
+    }
+  }
+  const bool groupAvailable = !lane->largestGroupWithDroppedSubgroups ||
+      group > *lane->largestGroupWithDroppedSubgroups;
+  const auto action = eligible && !(set.track && liveTrackEnded(set))
+      ? switcher.onGroup(name, group, now, groupAvailable)
+      : SwitchExecutor::Action::Drop;
   if (action == SwitchExecutor::Action::Forward) {
     set.liveGroup = std::max(group, set.liveGroup.value_or(group));
+  } else if (action == SwitchExecutor::Action::Drop) {
+    lane->largestGroupWithDroppedSubgroups =
+        std::max(group, lane->largestGroupWithDroppedSubgroups.value_or(group));
   }
   applyOutcomes(set);
   if (!isCurrent(set) || set.closed || set.failed || !set.isCurrentLane(lane)) {
@@ -1366,11 +1918,13 @@ MoQLaneManager::beginSubgroup(
   if (const auto held = switcher.deadline(); held && held != deadline) {
     set.executor.scheduleTimeout(
         &set.holdTimer,
-        std::chrono::ceil<std::chrono::milliseconds>(*held - now));
+        std::max(
+            std::chrono::milliseconds(1),
+            std::chrono::ceil<std::chrono::milliseconds>(
+                *held - Clock::now())));
   }
   if (action == SwitchExecutor::Action::Forward) {
-    return openSubgroup(
-        *set.client, set.init, group, subgroup, priority, options);
+    return forwardSubgroup(set, set.init, group, subgroup, priority, options);
   }
   auto consumer = std::make_shared<HeldSubgroup>(
       folly::cancellation_token_merge(
@@ -1395,8 +1949,121 @@ MoQLaneManager::beginSubgroup(
   return consumer;
 }
 
+folly::Expected<std::shared_ptr<SubgroupConsumer>, MoQPublishError>
+MoQLaneManager::forwardSubgroup(
+    SubscriptionSet& set,
+    std::shared_ptr<const folly::IOBuf> init,
+    uint64_t group,
+    uint64_t subgroup,
+    Priority priority,
+    BeginSubgroupOptions options) {
+  auto opened = openSubgroup(
+      *set.client, std::move(init), group, subgroup, priority, options);
+  if (opened.hasError()) {
+    return opened;
+  }
+  ++set.openSubgroups;
+  return std::make_shared<ForwardedSubgroup>(
+      std::move(opened.value()),
+      [weak = weak_from_this(), weakSet = set.weak_from_this()] {
+        auto manager = weak.lock();
+        auto current = weakSet.lock();
+        if (manager && current) {
+          --current->openSubgroups;
+          manager->finishDrain(*current);
+        }
+      });
+}
+
+folly::Expected<folly::Unit, MoQPublishError> MoQLaneManager::drain(
+    SubscriptionSet& set,
+    PublishDone pubDone) {
+  auto self = shared_from_this();
+  auto current = set.shared_from_this();
+  if (set.draining || set.closed) {
+    return folly::unit;
+  }
+  set.draining = true;
+  set.removedLaneTimer.cancelTimerCallback();
+  set.removedLaneDeadline.reset();
+  // The session releases VirtualHandle when it sends PUBLISH_DONE.
+  set.drainOwner = self;
+  if (auto session = set.downstreamSession.lock()) {
+    set.drainCancelled.emplace(
+        session->getCancelToken(),
+        [weak = weak_from_this(), weakSet = set.weak_from_this()] {
+          auto manager = weak.lock();
+          auto subscription = weakSet.lock();
+          if (manager && subscription) {
+            manager->unsubscribe(*subscription);
+          }
+        });
+  } else {
+    unsubscribe(set);
+    return folly::unit;
+  }
+  if (set.closed) {
+    return folly::unit;
+  }
+  set.switcher->cancel(Clock::now());
+  applyOutcomes(set);
+  set.holdTimer.cancelTimerCallback();
+  if (!isCurrent(set) || set.closed || set.failed) {
+    return folly::unit;
+  }
+  std::vector<std::shared_ptr<ManagedSubscription>> subscriptions;
+  for (const auto& [name, lane] : set.laneSubs) {
+    subscriptions.push_back(lane->subscription);
+  }
+  for (const auto& subscription : subscriptions) {
+    subscription->setRetryEnabled(false);
+  }
+  if (!isCurrent(set) || set.closed || set.failed) {
+    return folly::unit;
+  }
+  auto result = set.client->publishDone(std::move(pubDone));
+  if (result.hasError()) {
+    unsubscribe(set);
+    return result;
+  }
+  set.drainReady = true;
+  if (isCurrent(set) && !set.closed && set.openSubgroups != 0) {
+    set.executor.scheduleTimeout(
+        &set.drainTimer,
+        std::max(std::chrono::milliseconds(1), abr_.drainTimeout));
+  }
+  finishDrain(set);
+  return result;
+}
+
+void MoQLaneManager::finishDrain(SubscriptionSet& set) {
+  if (!isCurrent(set) || set.closed || !set.draining || !set.drainReady ||
+      set.openSubgroups != 0 || set.drainCleanupScheduled) {
+    return;
+  }
+  set.drainCleanupScheduled = true;
+  // The upstream forwarder still owns this subgroup during its FIN callback.
+  set.executor.add(
+      [self = shared_from_this(), current = set.shared_from_this()] {
+        self->unsubscribe(*current);
+      });
+}
+
+void MoQLaneManager::expireDrain(SubscriptionSet& set) {
+  if (!isCurrent(set) || set.closed || !set.draining || !set.drainReady ||
+      set.openSubgroups == 0) {
+    return;
+  }
+  XLOG(WARN) << "[lane_manager] " << broadcast_.describe()
+             << " drain=expired request=" << set.requestID
+             << " openSubgroups=" << set.openSubgroups
+             << " timeoutMs=" << abr_.drainTimeout.count();
+  unsubscribe(set);
+}
+
 void MoQLaneManager::expireHold(SubscriptionSet& set) {
-  if (!isCurrent(set) || set.closed || set.failed || !set.switcher) {
+  if (!isCurrent(set) || set.closed || set.failed || set.draining ||
+      !set.switcher) {
     return;
   }
   const auto now = Clock::now();
@@ -1411,16 +2078,81 @@ void MoQLaneManager::expireHold(SubscriptionSet& set) {
         &set.holdTimer,
         std::max(
             std::chrono::milliseconds(1),
-            std::chrono::ceil<std::chrono::milliseconds>(*held - now)));
+            std::chrono::ceil<std::chrono::milliseconds>(
+                *held - Clock::now())));
   }
   select(set);
+}
+
+void MoQLaneManager::updateRemovedLaneWait(SubscriptionSet& set) {
+  if (!isCurrent(set) || set.closed || set.failed || set.draining ||
+      !set.track || !set.switcher ||
+      (!set.removedLaneDeadline &&
+       set.currentLaneState != CurrentLaneState::Retired)) {
+    return;
+  }
+  const auto live = set.findLane(set.switcher->liveLane());
+  bool usable =
+      live && (live->subscription->ready() || live->subscription->trackEnded());
+  if (!usable) {
+    if (const auto* lanes = catalog_.switchingSet(set.role)) {
+      const auto execution = makeExecutionMetadata(set, *lanes);
+      usable = execution &&
+          !readyReplacementLanes(set, *lanes, *execution).lanes.empty();
+    }
+  }
+  if (usable) {
+    if (set.removedLaneDeadline) {
+      XLOG(DBG1) << "[lane_manager] " << broadcast_.describe()
+                 << " removedLaneWait=cancelled request=" << set.requestID;
+    }
+    set.removedLaneDeadline.reset();
+    set.removedLaneTimer.cancelTimerCallback();
+    return;
+  }
+  if (set.removedLaneDeadline) {
+    return;
+  }
+  set.removedLaneDeadline = Clock::now() + abr_.removedLaneWait;
+  XLOG(DBG1) << "[lane_manager] " << broadcast_.describe()
+             << " removedLaneWait=started request=" << set.requestID
+             << " live=" << set.switcher->liveLane()
+             << " timeoutMs=" << abr_.removedLaneWait.count();
+  set.executor.scheduleTimeout(
+      &set.removedLaneTimer,
+      std::max(std::chrono::milliseconds(1), abr_.removedLaneWait));
+}
+
+void MoQLaneManager::expireRemovedLaneWait(SubscriptionSet& set) {
+  updateRemovedLaneWait(set);
+  if (!isCurrent(set) || set.closed || set.failed || set.draining ||
+      !set.removedLaneDeadline) {
+    return;
+  }
+  const auto remaining = *set.removedLaneDeadline - Clock::now();
+  if (remaining > Clock::duration::zero()) {
+    set.executor.scheduleTimeout(
+        &set.removedLaneTimer,
+        std::chrono::ceil<std::chrono::milliseconds>(remaining));
+    return;
+  }
+  XLOG(DBG1) << "[lane_manager] " << broadcast_.describe()
+             << " removedLaneWait=expired request=" << set.requestID
+             << " live=" << set.switcher->liveLane();
+  unsubscribe(set);
+  std::ignore = set.client->publishDone(
+      PublishDone{
+          set.requestID,
+          PublishDoneStatusCode::SUBSCRIPTION_ENDED,
+          0,
+          "no replacement for removed lane"});
 }
 
 void MoQLaneManager::laneUnavailable(
     SubscriptionSet& set,
     const std::shared_ptr<LaneEntry>& lane) {
-  if (!isCurrent(set) || set.closed || set.failed || !set.switcher ||
-      !set.isCurrentLane(lane)) {
+  if (!isCurrent(set) || set.closed || set.failed || set.draining ||
+      !set.switcher || !set.isCurrentLane(lane)) {
     return;
   }
   const auto& name = lane->name;
@@ -1430,11 +2162,16 @@ void MoQLaneManager::laneUnavailable(
              << " virtualRequest=" << set.requestID
              << " virtualSubscription=kept";
   const auto* lanes = catalog_.switchingSet(set.role);
-  if (name == set.switcher->liveLane() && lanes && lanes->find(name)) {
-    const auto state = lane->subscription->state();
-    if (state == ManagedSubscription::State::RetryWaiting ||
-        state == ManagedSubscription::State::Ended) {
-      set.currentLaneState = CurrentLaneState::Unavailable;
+  if (name == set.switcher->liveLane()) {
+    if (lane->retiring || !lanes || !lanes->find(name)) {
+      set.currentLaneState = CurrentLaneState::Retired;
+    } else {
+      const auto state = lane->subscription->state();
+      if (state == ManagedSubscription::State::RetryWaiting ||
+          state == ManagedSubscription::State::Ended ||
+          state == ManagedSubscription::State::Stopped) {
+        set.currentLaneState = CurrentLaneState::Unavailable;
+      }
     }
   }
   set.switcher->onLaneUnavailable(name, Clock::now());
@@ -1442,30 +2179,101 @@ void MoQLaneManager::laneUnavailable(
   if (!isCurrent(set) || set.closed || set.failed || !set.isCurrentLane(lane)) {
     return;
   }
+  if (lane->retiring && !lane->subscription->ready()) {
+    set.retireLane(*this, lane);
+    if (!isCurrent(set) || set.closed || set.failed) {
+      return;
+    }
+  }
   set.selectedGroup.reset();
   select(set);
+  updateRemovedLaneWait(set);
+}
+
+void MoQLaneManager::laneEnded(
+    SubscriptionSet& set,
+    const std::shared_ptr<LaneEntry>& lane) {
+  if (!isCurrent(set) || set.closed || set.failed || !set.isCurrentLane(lane)) {
+    return;
+  }
+  const bool live = set.switcher && set.switcher->liveLane() == lane->name;
+  if (live && set.track) {
+    return;
+  }
+  if (live) {
+    const auto* lanes = catalog_.switchingSet(set.role);
+    set.currentLaneState = lanes && lanes->find(lane->name)
+        ? CurrentLaneState::Unavailable
+        : CurrentLaneState::Retired;
+  }
+  if (set.switcher) {
+    const auto now = Clock::now();
+    set.switcher->onLaneEnded(lane->name, now);
+    if (live && set.switcher->deadline()) {
+      set.switcher->cancel(now);
+    }
+    applyOutcomes(set);
+  }
+  if (!isCurrent(set) || set.closed || set.failed || !set.isCurrentLane(lane)) {
+    return;
+  }
+  XLOG(DBG1) << "[lane_manager] " << broadcast_.describe()
+             << " reconcileAction=removed lane=" << lane->name
+             << " virtualRequest=" << set.requestID;
+  set.unsubscribeLane(lane);
+  if (isCurrent(set) && !set.closed && !set.failed && set.track) {
+    set.selectedGroup.reset();
+    select(set);
+    updateRemovedLaneWait(set);
+  }
 }
 
 void MoQLaneManager::applyOutcomes(SubscriptionSet& set) {
-  for (const auto& outcome : set.switcher->takeOutcomes()) {
+  if (!isCurrent(set) || set.closed || !set.switcher) {
+    return;
+  }
+  auto outcomes = set.switcher->takeOutcomes();
+  if (outcomes.empty()) {
+    return;
+  }
+  auto heldSubgroups = std::exchange(set.held, {});
+  const auto replayInit = set.init;
+  for (const auto& outcome : outcomes) {
+    if (outcome.kind != SwitchOutcome::Kind::Committed ||
+        outcome.targetLane != set.switcher->liveLane()) {
+      continue;
+    }
+    const auto* lanes = catalog_.switchingSet(set.role);
+    const auto* target = lanes ? lanes->find(outcome.targetLane) : nullptr;
+    if (target) {
+      set.rememberLiveLane(*lanes, *target);
+      if (abr_.initializationMode == InitializationMode::PassThrough) {
+        set.init.reset();
+      } else {
+        set.init = target->init;
+      }
+      if (liveLaneReady(set)) {
+        set.currentLaneState = CurrentLaneState::Available;
+      }
+    }
+    break;
+  }
+  set.holdTimer.cancelTimerCallback();
+  for (const auto& outcome : outcomes) {
     if (!isCurrent(set) || set.closed) {
       return;
     }
-    set.holdTimer.cancelTimerCallback();
     const bool committed = outcome.kind == SwitchOutcome::Kind::Committed;
     set.liveGroup =
         std::max(outcome.group, set.liveGroup.value_or(outcome.group));
-    if (committed && liveLaneReady(set)) {
-      set.currentLaneState = CurrentLaneState::Available;
-    }
-    for (auto& held : std::exchange(set.held, {})) {
+    for (auto& held : std::exchange(heldSubgroups, {})) {
       std::shared_ptr<SubgroupConsumer> sent;
       auto lane = held.lane.lock();
       if (!committed && isCurrent(set) && !set.closed && !set.failed &&
           set.isCurrentLane(lane)) {
-        auto opened = openSubgroup(
-            *set.client,
-            set.init,
+        auto opened = forwardSubgroup(
+            set,
+            replayInit,
             outcome.group,
             held.subgroup,
             held.priority,
@@ -1481,11 +2289,18 @@ void MoQLaneManager::applyOutcomes(SubscriptionSet& set) {
     if (!isCurrent(set) || set.closed) {
       return;
     }
-    if (const auto* lanes = catalog_.switchingSet(set.role);
-        committed && lanes && !abr_.initializationFromCatalog) {
-      if (const auto* target = lanes->find(outcome.targetLane)) {
-        set.init = target->init;
+    if (committed) {
+      const auto previous = set.findLane(outcome.fromLane);
+      if (previous && previous->retiring &&
+          previous->name != set.switcher->liveLane()) {
+        XLOG(DBG1) << "[lane_manager] " << broadcast_.describe()
+                   << " reconcileAction=removed lane=" << previous->name
+                   << " virtualRequest=" << set.requestID;
+        set.unsubscribeLane(previous);
       }
+    }
+    if (!isCurrent(set) || set.closed || set.failed) {
+      return;
     }
     XLOG(DBG1) << "[lane_manager] " << broadcast_.describe() << " "
                << outcome.targetLane << (committed ? " is live" : " missed")
@@ -1507,7 +2322,8 @@ void MoQLaneManager::notify(
 }
 
 void MoQLaneManager::fail(SubscriptionSet& set, const MoQPublishError& error) {
-  if (!isCurrent(set) || set.closed || std::exchange(set.failed, true)) {
+  if (!isCurrent(set) || set.closed || set.draining ||
+      std::exchange(set.failed, true)) {
     return;
   }
   set.holdBudget->closed = true;
@@ -1530,8 +2346,9 @@ void MoQLaneManager::fail(SubscriptionSet& set, const MoQPublishError& error) {
 }
 
 void MoQLaneManager::select(SubscriptionSet& set) {
-  if (!isCurrent(set) || set.closed || set.failed || !set.switcher ||
-      !set.liveGroup || set.selecting) {
+  if (!isCurrent(set) || set.closed || set.failed || set.draining ||
+      !set.switcher || !set.liveGroup || set.selecting ||
+      (set.track && liveTrackEnded(set))) {
     return;
   }
   if (set.currentLaneState == CurrentLaneState::Unavailable &&
@@ -1547,23 +2364,25 @@ void MoQLaneManager::select(SubscriptionSet& set) {
   auto selected = folly::makeGuard(
       std::bind_front(&MoQLaneManager::finishSelection, std::ref(set)));
   set.selectedGroup = set.liveGroup;
+  const auto catalogEpoch = catalogEpoch_;
   const auto* catalogLanes = catalog_.switchingSet(set.role);
   if (!catalogLanes) {
     return;
   }
   const auto lanes = *catalogLanes;
   ensureSubscriptions(set, lanes);
-  if (!isCurrent(set) || set.closed || set.failed || !set.liveGroup) {
+  if (!isCurrent(set) || set.closed || set.failed || !set.liveGroup ||
+      catalogEpoch != catalogEpoch_) {
     return;
   }
   const auto now = Clock::now();
-  const bool unavailable =
-      set.currentLaneState == CurrentLaneState::Unavailable;
-  if (unavailable && !lanes.find(switcher.liveLane())) {
+  const bool replacement = requiresReplacement(set.currentLaneState);
+  const auto execution = makeExecutionMetadata(set, lanes);
+  if (!execution) {
     return;
   }
-  auto eligible =
-      unavailable ? readyReplacementLanes(set, lanes) : readyLanes(set, lanes);
+  auto eligible = replacement ? readyReplacementLanes(set, lanes, *execution)
+                              : readyLanes(set, lanes);
   if (eligible.lanes.empty()) {
     XLOG(DBG1) << "[lane_manager] " << broadcast_.describe()
                << " selection=no-ready-lanes live=" << switcher.liveLane()
@@ -1572,17 +2391,19 @@ void MoQLaneManager::select(SubscriptionSet& set) {
   }
   auto plan = set.policy->select(
       eligible, switcher.liveLane(), *set.liveGroup, now, set.currentLaneState);
-  if (!isCurrent(set) || set.closed || set.failed) {
+  if (!isCurrent(set) || set.closed || set.failed ||
+      catalogEpoch != catalogEpoch_ || (set.track && liveTrackEnded(set))) {
     return;
   }
-  XLOG_IF(DBG1, unavailable)
+  XLOG_IF(DBG1, replacement)
       << "[lane_manager] " << broadcast_.describe()
-      << " recoverySelection live=" << switcher.liveLane()
-      << " currentState=unavailable"
+      << " recoverySelection live=" << switcher.liveLane() << " currentState="
+      << (set.currentLaneState == CurrentLaneState::Retired ? "retired"
+                                                            : "unavailable")
       << " readyLanes=" << eligible.lanes.size() << " group=" << *set.liveGroup
       << " target=" << (plan ? std::string_view(plan->targetLane) : "<hold>");
   if (plan && eligible.find(plan->targetLane)) {
-    prepareSwitch(set, lanes, *plan, now);
+    prepareSwitch(set, *execution, *plan, now);
   }
 }
 
@@ -1591,8 +2412,12 @@ bool MoQLaneManager::prepareSwitch(
     const SwitchingSet& lanes,
     const SwitchPlan& plan,
     Clock::time_point now) {
+  if (set.draining) {
+    return false;
+  }
   auto target = set.findLane(plan.targetLane);
-  if (target && target->subscription->ready() &&
+  if (target && !target->retiring && target->subscription->ready() &&
+      isAdvertised(set.role, target->name) &&
       set.switcher->plan(lanes, plan, *set.liveGroup)) {
     XLOG(DBG1) << "[lane_manager] " << broadcast_.describe()
                << " switchPrepared from=" << set.switcher->liveLane()
@@ -1632,7 +2457,7 @@ folly::coro::Task<Publisher::FetchResult> MoQLaneManager::fetch(
             "no virtual subscription"});
   }
   auto set = it->second;
-  if (set->closed || set->failed) {
+  if (set->closed || set->failed || set->draining) {
     co_return folly::makeUnexpected(
         FetchError{fetch.requestID, FetchErrorCode::CANCELLED, "stopped"});
   }
@@ -1695,11 +2520,17 @@ void MoQLaneManager::close(SubscriptionSet& set) {
     return;
   }
   set.stopSource.requestCancellation();
+  set.drainCancelled.reset();
+  set.drainOwner.reset();
   set.holdTimer.cancelTimerCallback();
+  set.drainTimer.cancelTimerCallback();
+  set.removedLaneTimer.cancelTimerCallback();
+  set.removedLaneDeadline.reset();
   set.holdBudget->closed = true;
   if (!set.initialLaneResolved.isFulfilled()) {
     set.initialLaneResolved.setValue();
   }
+  set.notifyCatalogChanged();
   for (auto& held : std::exchange(set.held, {})) {
     held.consumer->release(nullptr);
   }
@@ -1711,7 +2542,8 @@ void MoQLaneManager::close(SubscriptionSet& set) {
 void MoQLaneManager::onPolicyChanged(Role role) {
   auto found = sets_.find(role);
   if (found == sets_.end() || found->second->closed || found->second->failed ||
-      !found->second->switcher || found->second->lane.empty()) {
+      found->second->draining || !found->second->switcher ||
+      found->second->lane.empty()) {
     return;
   }
   auto set = found->second;

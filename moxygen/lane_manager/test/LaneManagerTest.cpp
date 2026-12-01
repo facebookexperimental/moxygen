@@ -70,22 +70,17 @@ SwitchPlan planTo(std::string lane, std::chrono::milliseconds maxWait) {
   return plan;
 }
 
-// One object the client got: its group, payload and init.
+// One object the client got, including any inline init.
 struct Sent {
+  Sent(uint64_t group, std::string payload)
+      : group(group), payload(std::move(payload)) {}
+  Sent(uint64_t group, std::string media, std::string expectedInit)
+      : Sent(group, expectedInit + media) {}
+
   uint64_t group;
   std::string payload;
-  std::string init;
   bool operator==(const Sent&) const = default;
 };
-
-std::string initOf(const Extensions& extensions) {
-  for (const auto& extension : extensions.getMutableExtensions()) {
-    if (extension.type == kInitPropertyType) {
-      return extension.arrayValue->to<std::string>();
-    }
-  }
-  return "";
-}
 
 class LaneManagerTest : public testing::Test {
  protected:
@@ -142,17 +137,13 @@ class LaneManagerTest : public testing::Test {
               ON_CALL(*subgroup, endOfSubgroup())
                   .WillByDefault(Return(folly::unit));
               ON_CALL(*subgroup, object(_, _, _, _))
-                  .WillByDefault([this, group](
-                                     uint64_t,
-                                     Payload payload,
-                                     const Extensions& extensions,
-                                     bool) {
-                    sent_.push_back(
-                        {group,
-                         payload->to<std::string>(),
-                         initOf(extensions)});
-                    return folly::unit;
-                  });
+                  .WillByDefault(
+                      [this, group](
+                          uint64_t, Payload payload, const Extensions&, bool) {
+                        sent_.emplace_back(
+                            group, payload ? payload->to<std::string>() : "");
+                        return folly::unit;
+                      });
               return subgroup;
             });
   }
@@ -253,11 +244,13 @@ class LaneManagerTest : public testing::Test {
   }
 
   // `lane` sends one object of `group`, carrying the lane's name.
-  void publish(const std::string& lane, uint64_t group) {
+  void
+  publish(const std::string& lane, uint64_t group, uint64_t subgroupId = 0) {
     auto subgroup =
-        lanes_.at(lane)->beginSubgroup(group, 0, kDefaultPriority, {});
+        lanes_.at(lane)->beginSubgroup(group, subgroupId, kDefaultPriority, {});
     ASSERT_TRUE(subgroup.hasValue());
-    subgroup.value()->object(0, folly::IOBuf::copyBuffer(lane));
+    subgroup.value()->object(
+        subgroupId, folly::IOBuf::copyBuffer(lane), noExtensions(), true);
   }
 
   folly::coro::Task<Publisher::FetchResult> holdFetch(
@@ -485,8 +478,8 @@ TEST_F(LaneManagerCatalogTerminalTest, TransientEndKeepsBothRolesLive) {
       (std::vector<Sent>{
           {6, "video0", "v0"},
           {6, "audio0", "a0"},
-          {7, "video0", ""},
-          {7, "audio0", ""}}));
+          {7, "video0", "v0"},
+          {7, "audio0", "a0"}}));
 }
 
 const std::string kBitrateCatalog = R"({"tracks":[
@@ -605,6 +598,734 @@ TEST_F(
   testing::Mock::VerifyAndClearExpectations(handles_.at("catalog").get());
 }
 
+const std::string kAddedLaneCatalog = R"({"tracks":[
+{"name":"video0","role":"video","altGroup":0,"codec":"avc1","bitrate":300000,"initRef":"v0"},
+{"name":"video1","role":"video","altGroup":0,"codec":"avc1","bitrate":600000,"initRef":"v1"},
+{"name":"video2","role":"video","altGroup":0,"codec":"avc1","bitrate":900000,"initRef":"v2"},
+{"name":"audio0","role":"audio","bitrate":160000,"initRef":"a0"}],
+"initDataList":[{"id":"v0","type":"inline","data":"djA="},
+{"id":"v1","type":"inline","data":"djE="},{"id":"v2","type":"inline","data":"djI="},
+{"id":"a0","type":"inline","data":"YTA="}]})";
+
+const std::string kReplacementCohortCatalog = R"({"tracks":[
+{"name":"video2","role":"video","altGroup":7,"codec":"hvc1","bitrate":900000,"initRef":"v2"},
+{"name":"audio0","role":"audio","bitrate":160000,"initRef":"a0"}],
+"initDataList":[{"id":"v2","type":"inline","data":"djI="},
+{"id":"a0","type":"inline","data":"YTA="}]})";
+
+const std::string kUpdatedMetadataCatalog = R"({"tracks":[
+{"name":"video0","role":"video","altGroup":0,"codec":"avc1","bitrate":300000,"initRef":"v0"},
+{"name":"video1","role":"video","altGroup":0,"codec":"avc1","bitrate":1200000,"initRef":"v1"},
+{"name":"audio0","role":"audio","bitrate":192000,"initRef":"a0"}],
+"initDataList":[{"id":"v0","type":"inline","data":"djA="},
+{"id":"v1","type":"inline","data":"djE="},{"id":"a0","type":"inline","data":"YTA="}]})";
+
+const std::string kOnlyVideo0Catalog = R"({"tracks":[
+{"name":"video0","role":"video","altGroup":0,"codec":"avc1","bitrate":300000,"initRef":"v0"},
+{"name":"audio0","role":"audio","bitrate":160000,"initRef":"a0"}],
+"initDataList":[{"id":"v0","type":"inline","data":"djA="},
+{"id":"a0","type":"inline","data":"YTA="}]})";
+
+const std::string kOnlyVideo1Catalog = R"({"tracks":[
+{"name":"video1","role":"video","altGroup":0,"codec":"avc1","bitrate":600000,"initRef":"v1"},
+{"name":"audio0","role":"audio","bitrate":160000,"initRef":"a0"}],
+"initDataList":[{"id":"v1","type":"inline","data":"djE="},
+{"id":"a0","type":"inline","data":"YTA="}]})";
+
+const std::string kVideo0And2Catalog = R"({"tracks":[
+{"name":"video0","role":"video","altGroup":0,"codec":"avc1","bitrate":300000,"initRef":"v0"},
+{"name":"video2","role":"video","altGroup":0,"codec":"avc1","bitrate":900000,"initRef":"v2"}],
+"initDataList":[{"id":"v0","type":"inline","data":"djA="},
+{"id":"v2","type":"inline","data":"djI="}]})";
+
+const std::string kNoVideo0WithIncompatible2Catalog = R"({"tracks":[
+{"name":"video1","role":"video","altGroup":0,"codec":"avc1","bitrate":600000,"initRef":"v1"},
+{"name":"video2","role":"video","altGroup":0,"codec":"hvc1","bitrate":900000,"initRef":"v2"},
+{"name":"audio0","role":"audio","bitrate":160000,"initRef":"a0"}],
+"initDataList":[{"id":"v1","type":"inline","data":"djE="},
+{"id":"v2","type":"inline","data":"djI="},
+{"id":"a0","type":"inline","data":"YTA="}]})";
+
+class LaneManagerCatalogAdditionsTest : public LaneManagerTest {
+ protected:
+  void SetUp() override {
+    LaneManagerTest::SetUp();
+    servedCatalog_ = kBitrateCatalog;
+  }
+
+  void TearDown() override {
+    if (pendingInitial_) {
+      pendingInitial_->unsubscribe();
+    }
+    if (retryingInitial_) {
+      retryingInitial_->unsubscribe();
+    }
+    manager_.reset();
+    heldReply_.post();
+    evb_.loop();
+  }
+
+  bool publishCatalogUpdate(uint64_t group, const std::string& catalog) {
+    auto source = lanes_.find("catalog");
+    if (source == lanes_.end()) {
+      return false;
+    }
+    auto subgroup =
+        source->second->beginSubgroup(group, 0, kDefaultPriority, {});
+    return subgroup.hasValue() &&
+        subgroup.value()
+            ->object(0, folly::IOBuf::copyBuffer(catalog))
+            .hasValue();
+  }
+
+  bool laneReady(const std::string& name) const {
+    auto found = lanes_.find(name);
+    if (found == lanes_.end()) {
+      return false;
+    }
+    auto subscription =
+        std::dynamic_pointer_cast<ManagedSubscription>(found->second);
+    return subscription && subscription->ready();
+  }
+
+  bool awaitReadyLane(std::string name) {
+    return run(
+        folly::coro::timeout(
+            waitUntil(
+                std::bind_front(
+                    &LaneManagerCatalogAdditionsTest::laneReady,
+                    this,
+                    std::move(name))),
+            5s));
+  }
+
+  void holdInitialCandidates() {
+    heldLane_ = "video0";
+    subscribeFailures_["video1"] = 1;
+    ON_CALL(*proxy_, subscribe(_, _))
+        .WillByDefault(Invoke(
+            this,
+            &LaneManagerCatalogAdditionsTest::answerUnavailableInitialLanes));
+  }
+
+  folly::coro::Task<Publisher::SubscribeResult> answerUnavailableInitialLanes(
+      SubscribeRequest request,
+      std::shared_ptr<TrackConsumer> consumer) {
+    const auto name = request.fullTrackName.trackName;
+    if (name == "video0") {
+      pendingInitial_ =
+          std::dynamic_pointer_cast<ManagedSubscription>(consumer);
+    } else if (name == "video1") {
+      retryingInitial_ =
+          std::dynamic_pointer_cast<ManagedSubscription>(consumer);
+    }
+    auto result =
+        co_await answerSubscribe(std::move(request), std::move(consumer));
+    if (name == "video1" && result.hasError()) {
+      result.error().retryInterval = 1h;
+    }
+    co_return result;
+  }
+
+  bool originalCandidatesUnavailable() const {
+    return pendingInitial_ && retryingInitial_ &&
+        pendingInitial_->state() == ManagedSubscription::State::Pending &&
+        retryingInitial_->state() == ManagedSubscription::State::RetryWaiting;
+  }
+
+  folly::coro::Task<void> addHealthyLaneWhenOriginalsUnavailable() {
+    if (co_await waitUntil(
+            std::bind_front(
+                &LaneManagerCatalogAdditionsTest::originalCandidatesUnavailable,
+                this))) {
+      EXPECT_TRUE(publishCatalogUpdate(7, kAddedLaneCatalog));
+    }
+  }
+
+  folly::coro::Task<void> replaceInitialCohort(bool publishBeforeUpdate) {
+    if (!co_await waitUntil(
+            std::bind_front(
+                &LaneManagerCatalogAdditionsTest::originalCandidatesUnavailable,
+                this))) {
+      co_return;
+    }
+    if (publishBeforeUpdate) {
+      auto subgroup =
+          pendingInitial_->beginSubgroup(6, 0, kDefaultPriority, {});
+      EXPECT_TRUE(subgroup.hasValue());
+      if (subgroup.hasValue()) {
+        EXPECT_TRUE(subgroup.value()
+                        ->object(0, folly::IOBuf::copyBuffer("video0"))
+                        .hasValue());
+      }
+    }
+    EXPECT_TRUE(publishCatalogUpdate(7, kReplacementCohortCatalog));
+  }
+
+ public:
+  bool lanePending(std::shared_ptr<ManagedSubscription> lane) const {
+    return lane && lane->state() == ManagedSubscription::State::Pending;
+  }
+
+  std::optional<SwitchPlan> selectCompatibleVideo1(
+      const SwitchingSet& set,
+      std::string_view live,
+      uint64_t group,
+      Clock::time_point,
+      CurrentLaneState state) {
+    EXPECT_EQ(live, "video0");
+    EXPECT_EQ(group, 7);
+    EXPECT_EQ(state, CurrentLaneState::Retired);
+    EXPECT_EQ(set.lanes.size(), 1);
+    EXPECT_EQ(set.find("video0"), nullptr);
+    EXPECT_NE(set.find("video1"), nullptr);
+    EXPECT_EQ(set.find("video2"), nullptr);
+    return planTo("video1", 10s);
+  }
+
+ protected:
+  std::shared_ptr<ManagedSubscription> pendingInitial_;
+  std::shared_ptr<ManagedSubscription> retryingInitial_;
+};
+
+TEST_F(
+    LaneManagerCatalogAdditionsTest,
+    RepeatedCatalogAdditionsSubscribeEachLaneOnce) {
+  EXPECT_CALL(*proxy_, subscribe(_, _)).Times(4);
+  auto video = subscribe(Role::Video);
+  ASSERT_TRUE(video.hasValue());
+  ASSERT_TRUE(awaitReadyLane("video1"));
+
+  ASSERT_TRUE(publishCatalogUpdate(7, kAddedLaneCatalog));
+  ASSERT_TRUE(awaitReadyLane("video2"));
+  ASSERT_TRUE(publishCatalogUpdate(8, kAddedLaneCatalog));
+  ASSERT_TRUE(publishCatalogUpdate(9, kAddedLaneCatalog));
+
+  EXPECT_EQ(subscribeAttempts_.at("catalog"), 1);
+  EXPECT_EQ(subscribeAttempts_.at("video0"), 1);
+  EXPECT_EQ(subscribeAttempts_.at("video1"), 1);
+  EXPECT_EQ(subscribeAttempts_.at("video2"), 1);
+  EXPECT_EQ(upstreamSubscriptions_.size(), 4);
+}
+
+TEST_F(
+    LaneManagerCatalogAdditionsTest,
+    AudioCohortReselectionUpdatesTheActiveVideoPolicy) {
+  EXPECT_CALL(*proxy_, subscribe(_, _)).Times(5);
+  auto video = subscribe(Role::Video);
+  ASSERT_TRUE(video.hasValue());
+  auto audio = subscribe(Role::Audio, 2);
+  ASSERT_TRUE(audio.hasValue());
+  publish("video0", 6);
+  ASSERT_TRUE(publishCatalogUpdate(7, R"({"tracks":[
+{"name":"video0","role":"video","altGroup":0,"codec":"avc1","bitrate":300000,"initRef":"v0"},
+{"name":"video1","role":"video","altGroup":0,"codec":"avc1","bitrate":600000,"initRef":"v1"},
+{"name":"audio1","role":"audio","bitrate":192000,"initRef":"a0"}],
+"initDataList":[{"id":"v0","type":"inline","data":"djA="},
+{"id":"v1","type":"inline","data":"djE="},{"id":"a0","type":"inline","data":"YTA="}]})"));
+  audio.value()->unsubscribe();
+  EXPECT_CALL(*policy_, select(_, "video0", 6, _, CurrentLaneState::Available))
+      .WillOnce([](const SwitchingSet& set, auto, auto, auto, auto) {
+        EXPECT_EQ(set.audioAllowanceBps, 192000);
+        return std::nullopt;
+      });
+
+  auto replacement = subscribe(Role::Audio, 3);
+
+  ASSERT_TRUE(replacement.hasValue());
+  EXPECT_EQ(subscribeAttempts_.at("audio1"), 1);
+}
+
+TEST_F(
+    LaneManagerCatalogAdditionsTest,
+    NewSubscriptionReselectsAfterThePreviousCohortDisappears) {
+  EXPECT_CALL(*proxy_, subscribe(_, _)).Times(4);
+  auto video = subscribe(Role::Video);
+  ASSERT_TRUE(video.hasValue());
+  ASSERT_TRUE(awaitReadyLane("video1"));
+  publish("video0", 6);
+  EXPECT_CALL(*client_, publishDone(_)).Times(0);
+
+  ASSERT_TRUE(publishCatalogUpdate(7, R"({"tracks":[
+{"name":"video2","role":"video","altGroup":7,"codec":"hvc1","bitrate":900000,"initRef":"v2"},
+{"name":"audio0","role":"audio","bitrate":160000,"initRef":"a0"}],
+"initDataList":[{"id":"v2","type":"inline","data":"djI="},
+{"id":"a0","type":"inline","data":"YTA="}]})"));
+  auto duplicate = subscribe(Role::Video, 2);
+  ASSERT_TRUE(duplicate.hasError());
+  EXPECT_EQ(
+      duplicate.error().errorCode, RequestErrorCode::DUPLICATE_SUBSCRIPTION);
+  EXPECT_FALSE(lanes_.contains("video2"));
+  publish("video0", 7);
+  video.value()->unsubscribe();
+
+  auto replacement = subscribe(Role::Video, 3);
+  ASSERT_TRUE(replacement.hasValue());
+  ASSERT_TRUE(awaitReadyLane("video2"));
+  publish("video2", 8);
+
+  EXPECT_EQ(
+      sent_,
+      (std::vector<Sent>{
+          {6, "video0", "v0"}, {7, "video0", "v0"}, {8, "video2", "v2"}}));
+  EXPECT_EQ(subscribeAttempts_.at("catalog"), 1);
+  EXPECT_EQ(subscribeAttempts_.at("video2"), 1);
+}
+
+TEST_F(
+    LaneManagerCatalogAdditionsTest,
+    MetadataOnlyUpdateReachesPolicyWithoutSubscriptionChurn) {
+  EXPECT_CALL(*proxy_, subscribe(_, _)).Times(3);
+  auto video = subscribe(Role::Video);
+  ASSERT_TRUE(video.hasValue());
+  ASSERT_TRUE(awaitReadyLane("video1"));
+  const auto original0 = lanes_.at("video0");
+  const auto original1 = lanes_.at("video1");
+  publish("video0", 6);
+
+  SwitchingSet observed;
+  EXPECT_CALL(*policy_, select(_, "video0", 6, _, CurrentLaneState::Available))
+      .WillOnce(
+          testing::DoAll(testing::SaveArg<0>(&observed), Return(std::nullopt)));
+  ASSERT_TRUE(publishCatalogUpdate(7, kUpdatedMetadataCatalog));
+
+  const auto* updated = observed.find("video1");
+  ASSERT_NE(updated, nullptr);
+  EXPECT_EQ(updated->bitrateBps, 1200000);
+  EXPECT_EQ(observed.audioAllowanceBps, 192000);
+  EXPECT_EQ(lanes_.at("video0"), original0);
+  EXPECT_EQ(lanes_.at("video1"), original1);
+  EXPECT_EQ(subscribeAttempts_.at("video0"), 1);
+  EXPECT_EQ(subscribeAttempts_.at("video1"), 1);
+  EXPECT_EQ(upstreamSubscriptions_.size(), 3);
+}
+
+TEST_F(
+    LaneManagerCatalogAdditionsTest,
+    AddedHealthyLaneCompletesPendingInitialSubscribe) {
+  holdInitialCandidates();
+  EXPECT_CALL(*proxy_, subscribe(_, _)).Times(4);
+  auto request = SubscribeRequest::make(FullTrackName{kBroadcast, "r--abr"});
+  request.requestID = 1;
+
+  auto [video, added] =
+      run(folly::coro::timeout(
+          folly::coro::collectAll(
+              manager_->subscribe(request, client_, Role::Video, policy_),
+              addHealthyLaneWhenOriginalsUnavailable()),
+          5s));
+
+  ASSERT_TRUE(video.hasValue());
+  EXPECT_TRUE(originalCandidatesUnavailable());
+  EXPECT_EQ(subscribeAttempts_.at("video0"), 1);
+  EXPECT_EQ(subscribeAttempts_.at("video1"), 1);
+  EXPECT_EQ(subscribeAttempts_.at("video2"), 1);
+  publish("video2", 6);
+  EXPECT_EQ(sent_, (std::vector<Sent>{{6, "video2", "v2"}}));
+
+  Fetch fetch(RequestID(3), RequestID(1), 0, FetchType::RELATIVE_JOINING);
+  fetch.fullTrackName = FullTrackName{kBroadcast, "r--abr"};
+  ASSERT_TRUE(run(manager_->fetch(
+                      fetch,
+                      std::make_shared<NiceMock<MockFetchConsumer>>(),
+                      Role::Video))
+                  .hasValue());
+  ASSERT_TRUE(laneFetch_);
+  EXPECT_EQ(laneFetch_->fullTrackName.trackName, "video2");
+}
+
+TEST_F(
+    LaneManagerCatalogAdditionsTest,
+    MissingInitialCohortReselectsBeforeAnyData) {
+  holdInitialCandidates();
+  EXPECT_CALL(*proxy_, subscribe(_, _)).Times(4);
+  EXPECT_CALL(*client_, publishDone(_)).Times(0);
+  auto request = SubscribeRequest::make(FullTrackName{kBroadcast, "r--abr"});
+  request.requestID = 1;
+
+  auto [video, replaced] =
+      run(folly::coro::timeout(
+          folly::coro::collectAll(
+              manager_->subscribe(request, client_, Role::Video, policy_),
+              replaceInitialCohort(false)),
+          5s));
+
+  ASSERT_TRUE(video.hasValue());
+  EXPECT_TRUE(sent_.empty());
+  EXPECT_EQ(pendingInitial_->state(), ManagedSubscription::State::Stopped);
+  EXPECT_EQ(retryingInitial_->state(), ManagedSubscription::State::Stopped);
+  const auto oldSubgroup =
+      pendingInitial_->beginSubgroup(6, 0, kDefaultPriority, {});
+  ASSERT_TRUE(oldSubgroup.hasError());
+  EXPECT_EQ(oldSubgroup.error().code, MoQPublishError::CANCELLED);
+  EXPECT_TRUE(
+      pendingInitial_
+          ->publishDone(
+              PublishDone{
+                  RequestID(1), PublishDoneStatusCode::TRACK_ENDED, 0, ""})
+          .hasValue());
+  heldReply_.post();
+  evb_.loop();
+  publish("video2", 6);
+
+  EXPECT_EQ(sent_, (std::vector<Sent>{{6, "video2", "v2"}}));
+  EXPECT_EQ(subscribeAttempts_.at("video0"), 1);
+  EXPECT_EQ(subscribeAttempts_.at("video1"), 1);
+  EXPECT_EQ(subscribeAttempts_.at("video2"), 1);
+}
+
+TEST_F(
+    LaneManagerCatalogAdditionsTest,
+    MissingInitialCohortDoesNotReselectAfterData) {
+  holdInitialCandidates();
+  EXPECT_CALL(*proxy_, subscribe(_, _)).Times(3);
+  auto request = SubscribeRequest::make(FullTrackName{kBroadcast, "r--abr"});
+  request.requestID = 1;
+
+  auto [video, replaced] =
+      run(folly::coro::timeout(
+          folly::coro::collectAll(
+              manager_->subscribe(request, client_, Role::Video, policy_),
+              replaceInitialCohort(true)),
+          5s));
+
+  ASSERT_TRUE(video.hasError());
+  EXPECT_EQ(video.error().errorCode, RequestErrorCode::DOES_NOT_EXIST);
+  EXPECT_EQ(video.error().retryInterval, 1ms);
+  EXPECT_EQ(sent_, (std::vector<Sent>{{6, "video0", "v0"}}));
+  EXPECT_FALSE(subscribeAttempts_.contains("video2"));
+}
+
+class LaneManagerRemovedLaneTest : public LaneManagerCatalogAdditionsTest {
+ protected:
+  void SetUp() override {
+    LaneManagerCatalogAdditionsTest::SetUp();
+    LaneManagerAbrOptions abr;
+    abr.removedLaneWait = 100ms;
+    manager_ =
+        std::make_shared<MoQLaneManager>(proxy_, kBroadcast, kMaxWait, abr);
+    ON_CALL(*client_, publishDone(_)).WillByDefault([this](PublishDone done) {
+      completed_.push_back(std::move(done));
+      return folly::unit;
+    });
+  }
+
+  bool endLane(const std::string& name, PublishDoneStatusCode status) {
+    return lanes_.at(name)
+        ->publishDone(
+            {handles_.at(name)->subscribeOk().requestID, status, 0, "test"})
+        .hasValue();
+  }
+
+  void runPastRemovedLaneWait() {
+    const auto deadline = Clock::now() + 200ms;
+    EXPECT_TRUE(
+        run(folly::coro::timeout(
+            waitUntil([deadline] { return Clock::now() >= deadline; }), 1s)));
+  }
+
+  std::vector<PublishDone> completed_;
+};
+
+TEST_F(LaneManagerRemovedLaneTest, RetiredLaneTimeoutAllowsCohortReselection) {
+  auto video = subscribe(Role::Video);
+  ASSERT_TRUE(video.hasValue());
+  publish("video0", 6);
+  ASSERT_TRUE(publishCatalogUpdate(7, kReplacementCohortCatalog));
+  runPastRemovedLaneWait();
+  EXPECT_TRUE(completed_.empty());
+  publish("video0", 7);
+  EXPECT_EQ(sent_.back().payload, "v0video0");
+  EXPECT_FALSE(subscribeAttempts_.contains("video2"));
+
+  ASSERT_TRUE(endLane("video0", PublishDoneStatusCode::GOING_AWAY));
+  EXPECT_TRUE(completed_.empty());
+  ASSERT_TRUE(
+      run(folly::coro::timeout(
+          waitUntil([&] { return !completed_.empty(); }), 1s)));
+
+  ASSERT_EQ(completed_.size(), 1);
+  EXPECT_EQ(completed_.front().requestID, RequestID(1));
+  EXPECT_EQ(
+      completed_.front().statusCode, PublishDoneStatusCode::SUBSCRIPTION_ENDED);
+  auto retry = subscribe(Role::Video, 2);
+  ASSERT_TRUE(retry.hasValue());
+  publish("video2", 8);
+  EXPECT_EQ(sent_.back(), (Sent{8, "video2", "v2"}));
+}
+
+TEST_F(
+    LaneManagerRemovedLaneTest,
+    PendingReadditionAndCatalogUpdatesDoNotExtendTheDeadline) {
+  auto video = subscribe(Role::Video);
+  ASSERT_TRUE(video.hasValue());
+  publish("video0", 6);
+  ASSERT_TRUE(publishCatalogUpdate(7, kReplacementCohortCatalog));
+  ASSERT_TRUE(endLane("video0", PublishDoneStatusCode::GOING_AWAY));
+  heldLane_ = "video0";
+  failLane_ = "video1";
+  ASSERT_TRUE(publishCatalogUpdate(8, kBitrateCatalog));
+  uint64_t catalogGroup = 8;
+
+  ASSERT_TRUE(
+      run(folly::coro::timeout(
+          waitUntil([&] {
+            if (!completed_.empty()) {
+              return true;
+            }
+            ++catalogGroup;
+            EXPECT_TRUE(publishCatalogUpdate(
+                catalogGroup,
+                catalogGroup % 2 ? kUpdatedMetadataCatalog : kBitrateCatalog));
+            return false;
+          }),
+          1s)));
+
+  EXPECT_EQ(subscribeAttempts_.at("video0"), 2);
+  EXPECT_EQ(subscribeAttempts_.at("video1"), 2);
+  ASSERT_EQ(completed_.size(), 1);
+  EXPECT_EQ(
+      completed_.front().statusCode, PublishDoneStatusCode::SUBSCRIPTION_ENDED);
+}
+
+TEST_F(LaneManagerRemovedLaneTest, LastBackupTrackEndKeepsTheRecoveryDeadline) {
+  heldLane_ = "video1";
+  endBeforeSubscribeOkLane_ = "video1";
+  auto video = subscribe(Role::Video);
+  ASSERT_TRUE(video.hasValue());
+  publish("video0", 6);
+  ASSERT_TRUE(publishCatalogUpdate(
+      7,
+      R"({"tracks":[{"name":"video1","role":"video","altGroup":0,"codec":"avc1","initRef":"v1"}],"initDataList":[{"id":"v1","data":"djE="}]})"));
+  ASSERT_TRUE(endLane("video0", PublishDoneStatusCode::GOING_AWAY));
+  EXPECT_TRUE(completed_.empty());
+
+  heldReply_.post();
+  ASSERT_TRUE(
+      run(folly::coro::timeout(
+          waitUntil([&] { return !completed_.empty(); }), 1s)));
+
+  ASSERT_EQ(completed_.size(), 1);
+  EXPECT_EQ(
+      completed_.front().statusCode, PublishDoneStatusCode::SUBSCRIPTION_ENDED);
+}
+
+TEST_F(
+    LaneManagerRemovedLaneTest,
+    ReadyCompatibleReplacementCancelsTheDeadline) {
+  auto video = subscribe(Role::Video);
+  ASSERT_TRUE(video.hasValue());
+  publish("video0", 6);
+  ASSERT_TRUE(publishCatalogUpdate(7, kReplacementCohortCatalog));
+  ASSERT_TRUE(endLane("video0", PublishDoneStatusCode::GOING_AWAY));
+  heldLane_ = "video0";
+  ON_CALL(*policy_, select(_, "video0", _, _, _))
+      .WillByDefault(Return(planTo("video1", 10s)));
+
+  ASSERT_TRUE(publishCatalogUpdate(8, kBitrateCatalog));
+  ASSERT_TRUE(awaitReadyLane("video1"));
+  publish("video1", 7);
+  runPastRemovedLaneWait();
+
+  EXPECT_TRUE(completed_.empty());
+  EXPECT_EQ(sent_.back(), (Sent{7, "video1", "v1"}));
+  ASSERT_FALSE(outcomes_.empty());
+  EXPECT_EQ(outcomes_.back(), Kind::Committed);
+}
+
+TEST_F(LaneManagerRemovedLaneTest, UnsubscribeAndCatalogEndCancelTheDeadline) {
+  auto video = subscribe(Role::Video);
+  ASSERT_TRUE(video.hasValue());
+  publish("video0", 6);
+  ASSERT_TRUE(publishCatalogUpdate(7, kReplacementCohortCatalog));
+  ASSERT_TRUE(endLane("video0", PublishDoneStatusCode::GOING_AWAY));
+  video.value()->unsubscribe();
+  ASSERT_TRUE(publishCatalogUpdate(8, kBitrateCatalog));
+  auto replacement = subscribe(Role::Video, 2);
+  ASSERT_TRUE(replacement.hasValue());
+  runPastRemovedLaneWait();
+  EXPECT_TRUE(completed_.empty());
+  publish("video0", 8);
+  EXPECT_EQ(sent_.back(), (Sent{8, "video0", "v0"}));
+
+  ASSERT_TRUE(publishCatalogUpdate(9, kReplacementCohortCatalog));
+  ASSERT_TRUE(endLane("video0", PublishDoneStatusCode::GOING_AWAY));
+  ASSERT_TRUE(endLane("catalog", PublishDoneStatusCode::TRACK_ENDED));
+  runPastRemovedLaneWait();
+
+  ASSERT_EQ(completed_.size(), 1);
+  EXPECT_EQ(completed_.front().requestID, RequestID(2));
+  EXPECT_EQ(completed_.front().statusCode, PublishDoneStatusCode::TRACK_ENDED);
+  auto ended = subscribe(Role::Video, 3);
+  ASSERT_TRUE(ended.hasError());
+  EXPECT_FALSE(ended.error().retryInterval);
+}
+
+TEST_F(LaneManagerRemovedLaneTest, AdvertisedLaneRecoveryRemainsUntimed) {
+  auto audio = subscribe(Role::Audio);
+  ASSERT_TRUE(audio.hasValue());
+  heldLane_ = "audio0";
+  ASSERT_TRUE(endLane("audio0", PublishDoneStatusCode::GOING_AWAY));
+  ASSERT_TRUE(
+      run(folly::coro::timeout(
+          waitUntil([&] { return subscribeAttempts_.at("audio0") == 2; }),
+          1s)));
+  runPastRemovedLaneWait();
+  EXPECT_EQ(subscribeAttempts_.at("audio0"), 2);
+  EXPECT_TRUE(completed_.empty());
+  audio.value()->unsubscribe();
+}
+
+TEST_F(
+    LaneManagerCatalogAdditionsTest,
+    MissingInitialRoleAllowsImmediateRetry) {
+  servedCatalog_ = R"({"tracks":[{"name":"audio0","role":"audio"}]})";
+  auto video = subscribe(Role::Video);
+  ASSERT_TRUE(video.hasError());
+  EXPECT_EQ(video.error().errorCode, RequestErrorCode::DOES_NOT_EXIST);
+  EXPECT_EQ(video.error().retryInterval, 1ms);
+  ASSERT_TRUE(publishCatalogUpdate(1, kBitrateCatalog));
+  EXPECT_TRUE(subscribe(Role::Video, 2).hasValue());
+}
+
+TEST_F(
+    LaneManagerCatalogAdditionsTest,
+    TrackEndedBackgroundLaneStaysTerminalAfterReappearance) {
+  EXPECT_CALL(*proxy_, subscribe(_, _)).Times(3);
+  auto video = subscribe(Role::Video);
+  ASSERT_TRUE(video.hasValue());
+  ASSERT_TRUE(awaitReadyLane("video1"));
+  auto ended =
+      std::dynamic_pointer_cast<ManagedSubscription>(lanes_.at("video1"));
+  ASSERT_TRUE(ended);
+  EXPECT_CALL(*client_, publishDone(_)).Times(0);
+
+  ASSERT_TRUE(ended
+                  ->publishDone(
+                      PublishDone{
+                          RequestID(1),
+                          PublishDoneStatusCode::TRACK_ENDED,
+                          0,
+                          "complete"})
+                  .hasValue());
+  EXPECT_TRUE(ended->trackEnded());
+  ASSERT_TRUE(publishCatalogUpdate(7, kOnlyVideo0Catalog));
+  ASSERT_TRUE(publishCatalogUpdate(8, kBitrateCatalog));
+
+  EXPECT_FALSE(laneReady("video1"));
+  EXPECT_EQ(subscribeAttempts_.at("video1"), 1);
+  EXPECT_EQ(upstreamSubscriptions_.size(), 3);
+}
+
+TEST_F(
+    LaneManagerCatalogAdditionsTest,
+    LostRetiredSourceWaitsForAReadyCompatibleAdvertisedLane) {
+  servedCatalog_ = kAddedLaneCatalog;
+  EXPECT_CALL(*proxy_, subscribe(_, _)).Times(5);
+  auto video = subscribe(Role::Video);
+  ASSERT_TRUE(video.hasValue());
+  ASSERT_TRUE(awaitReadyLane("video1"));
+  ASSERT_TRUE(awaitReadyLane("video2"));
+  auto retired =
+      std::dynamic_pointer_cast<ManagedSubscription>(lanes_.at("video0"));
+  auto recovering =
+      std::dynamic_pointer_cast<ManagedSubscription>(lanes_.at("video1"));
+  ASSERT_TRUE(retired);
+  ASSERT_TRUE(recovering);
+  publish("video0", 6);
+
+  heldLane_ = "video1";
+  ASSERT_TRUE(
+      recovering
+          ->publishDone(
+              PublishDone{
+                  RequestID(1), PublishDoneStatusCode::GOING_AWAY, 0, "retry"})
+          .hasValue());
+  ASSERT_TRUE(
+      run(folly::coro::timeout(
+          waitUntil(
+              std::bind_front(
+                  &LaneManagerCatalogAdditionsTest::lanePending,
+                  this,
+                  recovering)),
+          5s)));
+
+  EXPECT_CALL(*client_, publishDone(_)).Times(0);
+  EXPECT_CALL(*policy_, initialLane(_)).Times(0);
+  EXPECT_CALL(*policy_, select(_, _, _, _, _)).Times(0);
+  ASSERT_TRUE(publishCatalogUpdate(7, kNoVideo0WithIncompatible2Catalog));
+  publish("video0", 7);
+  ASSERT_TRUE(
+      retired
+          ->publishDone(
+              PublishDone{
+                  RequestID(1), PublishDoneStatusCode::GOING_AWAY, 0, "gone"})
+          .hasValue());
+  EXPECT_EQ(
+      sent_, (std::vector<Sent>{{6, "video0", "v0"}, {7, "video0", "v0"}}));
+  EXPECT_TRUE(testing::Mock::VerifyAndClearExpectations(policy_.get()));
+
+  EXPECT_CALL(*policy_, select(_, "video0", 7, _, CurrentLaneState::Retired))
+      .WillOnce(Invoke(
+          this, &LaneManagerCatalogAdditionsTest::selectCompatibleVideo1));
+  heldReply_.post();
+  ASSERT_TRUE(awaitReadyLane("video1"));
+  EXPECT_TRUE(testing::Mock::VerifyAndClearExpectations(policy_.get()));
+  publish("video1", 8);
+
+  EXPECT_EQ(
+      sent_,
+      (std::vector<Sent>{
+          {6, "video0", "v0"}, {7, "video0", "v0"}, {8, "video1", "v1"}}));
+  EXPECT_EQ(outcomes_, (std::vector<Kind>{Kind::Prepared, Kind::Committed}));
+  EXPECT_EQ(subscribeAttempts_.at("video0"), 1);
+  EXPECT_EQ(subscribeAttempts_.at("video1"), 2);
+  EXPECT_EQ(subscribeAttempts_.at("video2"), 1);
+}
+
+TEST_F(
+    LaneManagerCatalogAdditionsTest,
+    JoiningFetchStaysBoundToTheOriginalHolder) {
+  EXPECT_CALL(*proxy_, subscribe(_, _)).Times(4);
+  auto video = subscribe(Role::Video);
+  ASSERT_TRUE(video.hasValue());
+  ASSERT_TRUE(awaitReadyLane("video1"));
+  auto original =
+      std::dynamic_pointer_cast<ManagedSubscription>(lanes_.at("video0"));
+  ASSERT_TRUE(original);
+  publish("video0", 6);
+  EXPECT_CALL(*client_, publishDone(_)).Times(0);
+  EXPECT_CALL(*policy_, select(_, "video0", 6, _, CurrentLaneState::Retired))
+      .WillOnce(Return(planTo("video1", 10s)));
+  EXPECT_CALL(*handles_.at("video0"), unsubscribe()).Times(1);
+
+  ASSERT_TRUE(publishCatalogUpdate(7, kOnlyVideo1Catalog));
+  EXPECT_TRUE(testing::Mock::VerifyAndClearExpectations(policy_.get()));
+  publish("video1", 7);
+  EXPECT_EQ(original->state(), ManagedSubscription::State::Stopped);
+  ASSERT_TRUE(publishCatalogUpdate(8, kBitrateCatalog));
+  ASSERT_TRUE(awaitReadyLane("video0"));
+  auto replacement =
+      std::dynamic_pointer_cast<ManagedSubscription>(lanes_.at("video0"));
+  ASSERT_TRUE(replacement);
+  EXPECT_NE(replacement, original);
+
+  Fetch fetch(RequestID(3), RequestID(1), 0, FetchType::RELATIVE_JOINING);
+  fetch.fullTrackName = FullTrackName{kBroadcast, "r--abr"};
+  auto fetched = run(manager_->fetch(
+      std::move(fetch),
+      std::make_shared<NiceMock<MockFetchConsumer>>(),
+      Role::Video));
+
+  ASSERT_TRUE(fetched.hasError());
+  EXPECT_EQ(fetched.error().errorCode, FetchErrorCode::CANCELLED);
+  EXPECT_FALSE(laneFetch_);
+  EXPECT_EQ(
+      upstreamFetches_,
+      (std::vector<FullTrackName>{FullTrackName{kBroadcast, "catalog"}}));
+  EXPECT_EQ(subscribeAttempts_.at("video0"), 2);
+}
+
 const std::array<std::string, 3> kChurnLanes{"video0", "video1", "video2"};
 
 class LaneManagerChurnTest : public LaneManagerTest {
@@ -664,9 +1385,36 @@ class LaneManagerChurnTest : public LaneManagerTest {
       entry.second->release.post();
     }
     nextGates_.clear();
+    for (const auto& gate : cleanupGates_) {
+      gate->release.post();
+    }
+    cleanupGates_.clear();
     evb_.loop();
   }
 
+  bool publishCatalogUpdate(uint64_t group, const std::string& catalog) {
+    auto source = lanes_.find("catalog");
+    if (source == lanes_.end()) {
+      return false;
+    }
+    auto subgroup =
+        source->second->beginSubgroup(group, 0, kDefaultPriority, {});
+    return subgroup.hasValue() &&
+        subgroup.value()
+            ->object(0, folly::IOBuf::copyBuffer(catalog))
+            .hasValue();
+  }
+
+ public:
+  void recordStaleAttemptUnsubscribed() {
+    staleAttemptUnsubscribed_ = true;
+  }
+
+  bool staleAttemptUnsubscribed() const {
+    return staleAttemptUnsubscribed_;
+  }
+
+ protected:
   folly::coro::Task<Publisher::SubscribeResult> answerGatedSubscribe(
       SubscribeRequest request,
       std::shared_ptr<TrackConsumer> consumer) {
@@ -842,6 +1590,7 @@ class LaneManagerChurnTest : public LaneManagerTest {
   std::array<std::shared_ptr<SubscribeGate>, 3> paused_;
   std::array<bool, 3> ready_{};
   folly::F14FastMap<std::string, std::shared_ptr<SubscribeGate>> nextGates_;
+  std::vector<std::shared_ptr<SubscribeGate>> cleanupGates_;
   std::shared_ptr<Publisher::SubscriptionHandle> virtualSubscription_;
   std::mt19937 random_{kSeed};
   size_t live_{0};
@@ -850,6 +1599,7 @@ class LaneManagerChurnTest : public LaneManagerTest {
   std::vector<Sent> expected_;
   std::vector<SwitchOutcome> detailedOutcomes_;
   bool started_{false};
+  bool staleAttemptUnsubscribed_{false};
 };
 
 TEST_F(LaneManagerTest, VirtualVideoTrackUsesTheOriginNamespace) {
@@ -866,6 +1616,10 @@ TEST_F(LaneManagerTest, VirtualVideoTrackUsesTheOriginNamespace) {
   };
   routing.originNamespace = [origin](const TrackNamespace& ns) {
     return ns == kBroadcast ? origin : ns;
+  };
+  routing.initializationMode = [origin](const TrackNamespace& ns) {
+    EXPECT_EQ(ns, origin);
+    return InitializationMode::PassThrough;
   };
   MoQLaneRouter router(
       proxy_,
@@ -892,10 +1646,32 @@ TEST_F(LaneManagerTest, VirtualVideoTrackUsesTheOriginNamespace) {
   EXPECT_EQ(upstreamFetches_[0], (FullTrackName{origin, "catalog"}));
   Fetch fetch(RequestID(9), RequestID(7), 0, FetchType::RELATIVE_JOINING);
   fetch.fullTrackName = video;
-  ASSERT_TRUE(run(router.fetch(fetch, std::make_shared<MockFetchConsumer>()))
-                  .hasValue());
+  auto client = std::make_shared<NiceMock<MockFetchConsumer>>();
+  ASSERT_TRUE(run(router.fetch(fetch, client)).hasValue());
   ASSERT_TRUE(laneFetch_);
   EXPECT_EQ(laneFetch_->fullTrackName, (FullTrackName{origin, "video0"}));
+  EXPECT_CALL(*client, object(_, _, _, _, _, _, _))
+      .WillOnce([](uint64_t,
+                   uint64_t,
+                   uint64_t,
+                   Payload payload,
+                   const Extensions&,
+                   bool,
+                   bool) {
+        EXPECT_EQ(payload->to<std::string>(), "ftypmoovmoof");
+        return folly::unit;
+      });
+  EXPECT_TRUE(laneFetchConsumer_
+                  ->object(5, 0, 0, folly::IOBuf::copyBuffer("ftypmoovmoof"))
+                  .hasValue());
+  auto stream = lanes_.at("video0")->beginSubgroup(6, 0, kDefaultPriority, {});
+  ASSERT_TRUE(stream.hasValue());
+  EXPECT_TRUE(
+      stream.value()
+          ->object(
+              0, folly::IOBuf::copyBuffer("ftypmoovmoof"), noExtensions(), true)
+          .hasValue());
+  EXPECT_EQ(sent_, (std::vector<Sent>{{6, "ftypmoovmoof"}}));
 }
 
 TEST_F(LaneManagerTest, UnconfiguredVideoTrackGoesToTheProxy) {
@@ -952,10 +1728,10 @@ TEST_F(LaneManagerTest, HooksSeeTheStartAndEachOutcome) {
   EXPECT_EQ(closes, 1);
 }
 
-TEST_F(LaneManagerTest, CatalogInitModeSendsNoInitProperties) {
+TEST_F(LaneManagerTest, PassThroughSendsNoCatalogInit) {
   servedCatalog_ = kBitrateCatalog;
   LaneManagerAbrOptions abr;
-  abr.initializationFromCatalog = true;
+  abr.initializationMode = InitializationMode::PassThrough;
   manager_ = std::make_shared<MoQLaneManager>(
       proxy_, kBroadcast, kMaxWait, std::move(abr));
   ON_CALL(*policy_, select(_, "video0", _, _, CurrentLaneState::Available))
@@ -982,7 +1758,8 @@ TEST_F(LaneManagerTest, PolicyChangeSendsTheHeldGroupAndAsksAgain) {
       .WillOnce(Return(std::nullopt));
   manager_->onPolicyChanged(Role::Video);
   publish("video1", 7);
-  EXPECT_EQ(sent_, (std::vector<Sent>{{6, "video0", "v0"}, {7, "video0", ""}}));
+  EXPECT_EQ(
+      sent_, (std::vector<Sent>{{6, "video0", "v0"}, {7, "video0", "v0"}}));
   EXPECT_EQ(outcomes_, (std::vector<Kind>{Kind::Prepared, Kind::Cancelled}));
 }
 
@@ -1112,41 +1889,131 @@ TEST_F(LaneManagerTest, SubscribeOkComesFromTheLaneUnderTheClientAlias) {
   EXPECT_EQ(aliasAtSubscribe_.at("video0"), TrackAlias(1));
 }
 
-TEST_F(LaneManagerTest, ForwardsTheLaneWithTheInitOnTheFirstObject) {
+TEST_F(LaneManagerTest, ForwardsInitOnTheFirstObjectOfEverySubgroup) {
   auto video = subscribe(Role::Video);
   ASSERT_TRUE(video.hasValue());
-  auto clientSubgroup = std::make_shared<NiceMock<MockSubgroupConsumer>>();
-  EXPECT_CALL(
-      *client_,
-      beginSubgroup(
-          6,
-          0,
-          _,
-          testing::Field(&BeginSubgroupOptions::includeExtensions, true)))
-      .WillOnce(Return(clientSubgroup));
-  std::vector<std::string> inits;
-  EXPECT_CALL(*clientSubgroup, object(_, _, _, _))
-      .Times(2)
-      .WillRepeatedly(
-          [&](uint64_t, Payload, const Extensions& extensions, bool) {
-            inits.push_back(initOf(extensions));
+  for (uint64_t group : {6, 7}) {
+    Extensions expectedExtensions;
+    if (group == 7) {
+      expectedExtensions.insertMutableExtension(Extension{2, uint64_t(9)});
+    }
+    auto clientSubgroup = std::make_shared<NiceMock<MockSubgroupConsumer>>();
+    EXPECT_CALL(
+        *client_,
+        beginSubgroup(
+            group,
+            0,
+            _,
+            testing::Field(
+                &BeginSubgroupOptions::includeExtensions, group == 7)))
+        .WillOnce(Return(clientSubgroup));
+    std::vector<std::string> payloads;
+    EXPECT_CALL(*clientSubgroup, object(_, _, _, _))
+        .Times(group == 6 ? 2 : 1)
+        .WillRepeatedly(
+            [&](uint64_t, Payload payload, const Extensions& extensions, bool) {
+              payloads.push_back(payload->to<std::string>());
+              EXPECT_EQ(extensions, expectedExtensions);
+              return folly::unit;
+            });
+    if (group == 7) {
+      EXPECT_CALL(*clientSubgroup, beginObject(0, 4, _, _))
+          .WillOnce([&](uint64_t,
+                        uint64_t,
+                        Payload payload,
+                        const Extensions& extensions) {
+            payloads.push_back(payload->to<std::string>());
+            EXPECT_EQ(extensions, expectedExtensions);
             return folly::unit;
           });
+      EXPECT_CALL(*clientSubgroup, objectPayload(_, false))
+          .WillOnce([](Payload payload, bool) {
+            EXPECT_EQ(payload->to<std::string>(), "ab");
+            return ObjectPublishStatus::DONE;
+          });
+    }
 
-  BeginSubgroupOptions options;
-  options.includeExtensions = false;
-  auto subgroup =
-      lanes_.at("video0")->beginSubgroup(6, 0, kDefaultPriority, options);
-  subgroup.value()->object(0, folly::IOBuf::copyBuffer("a"));
-  subgroup.value()->object(1, folly::IOBuf::copyBuffer("b"));
+    BeginSubgroupOptions options;
+    options.includeExtensions = group == 7;
+    auto subgroup =
+        lanes_.at("video0")->beginSubgroup(group, 0, kDefaultPriority, options);
+    ASSERT_TRUE(subgroup.hasValue());
+    if (group == 6) {
+      EXPECT_TRUE(subgroup.value()
+                      ->object(0, folly::IOBuf::copyBuffer("a"))
+                      .hasValue());
+    } else {
+      EXPECT_TRUE(subgroup.value()
+                      ->beginObject(0, 2, nullptr, expectedExtensions)
+                      .hasValue());
+      EXPECT_TRUE(subgroup.value()
+                      ->objectPayload(folly::IOBuf::copyBuffer("ab"), false)
+                      .hasValue());
+    }
+    EXPECT_TRUE(
+        subgroup.value()
+            ->object(1, folly::IOBuf::copyBuffer("c"), expectedExtensions, true)
+            .hasValue());
 
-  EXPECT_EQ(inits, (std::vector<std::string>{"v0", ""}));
+    EXPECT_EQ(
+        payloads, (std::vector<std::string>{group == 6 ? "v0a" : "v0", "c"}));
+  }
+}
+
+TEST_F(LaneManagerTest, EmptyObjectsReceiveInitButStatusesRemainUnchanged) {
+  auto video = subscribe(Role::Video);
+  ASSERT_TRUE(video.hasValue());
+  auto empty = lanes_.at("video0")->beginSubgroup(6, 0, kDefaultPriority, {});
+  ASSERT_TRUE(empty.hasValue());
+  EXPECT_TRUE(empty.value()->object(0, nullptr).hasValue());
+  EXPECT_TRUE(
+      empty.value()
+          ->object(1, folly::IOBuf::copyBuffer("tail"), noExtensions(), true)
+          .hasValue());
+  EXPECT_EQ(sent_, (std::vector<Sent>{{6, "", "v0"}, {6, "tail"}}));
+
+  auto status = std::make_shared<testing::StrictMock<MockSubgroupConsumer>>();
+  EXPECT_CALL(*client_, beginSubgroup(7, 0, _, _)).WillOnce(Return(status));
+  EXPECT_CALL(*status, endOfGroup(0)).WillOnce(Return(folly::unit));
+  auto stream = lanes_.at("video0")->beginSubgroup(7, 0, kDefaultPriority, {});
+  ASSERT_TRUE(stream.hasValue());
+  EXPECT_TRUE(stream.value()->endOfGroup(0).hasValue());
+}
+
+TEST_F(LaneManagerTest, ReorderedFirstObjectsKeepTheirOwnLanesInit) {
+  auto video = subscribe(Role::Video);
+  ASSERT_TRUE(video.hasValue());
+  ON_CALL(*policy_, select(_, "video0", 6, _, CurrentLaneState::Available))
+      .WillByDefault(Return(planTo("video1", 10s)));
+  auto oldGroup =
+      lanes_.at("video0")->beginSubgroup(6, 0, kDefaultPriority, {});
+  ASSERT_TRUE(oldGroup.hasValue());
+  auto targetGroup =
+      lanes_.at("video1")->beginSubgroup(7, 0, kDefaultPriority, {});
+  ASSERT_TRUE(targetGroup.hasValue());
+  EXPECT_TRUE(sent_.empty());
+
+  publish("video1", 8);
+  EXPECT_TRUE(
+      targetGroup.value()
+          ->object(0, folly::IOBuf::copyBuffer("video1"), noExtensions(), true)
+          .hasValue());
+  EXPECT_TRUE(
+      oldGroup.value()
+          ->object(0, folly::IOBuf::copyBuffer("video0"), noExtensions(), true)
+          .hasValue());
+
+  EXPECT_EQ(
+      sent_,
+      (std::vector<Sent>{
+          {8, "video1", "v1"}, {7, "video1", "v1"}, {6, "video0", "v0"}}));
+  EXPECT_EQ(outcomes_, (std::vector<Kind>{Kind::Prepared, Kind::Committed}));
 }
 
 TEST_F(LaneManagerTest, JoiningFetchGoesToTheInitialLaneWithItsInit) {
   auto video = subscribe(Role::Video);
   ASSERT_TRUE(video.hasValue());
-  Fetch fetch(RequestID(3), RequestID(1), 0, FetchType::RELATIVE_JOINING);
+  Fetch fetch(RequestID(3), RequestID(1), 1, FetchType::RELATIVE_JOINING);
   fetch.fullTrackName = FullTrackName{kBroadcast, "r--abr"};
   auto client = std::make_shared<NiceMock<MockFetchConsumer>>();
   ASSERT_TRUE(
@@ -1156,22 +2023,47 @@ TEST_F(LaneManagerTest, JoiningFetchGoesToTheInitialLaneWithItsInit) {
   EXPECT_EQ(laneFetch_->fullTrackName.trackName, "video0");
   EXPECT_EQ(
       std::get<JoiningFetch>(laneFetch_->args).joiningRequestID, RequestID(1));
-  std::vector<std::string> inits;
-  EXPECT_CALL(*client, object(_, _, _, _, _, _, _))
-      .Times(2)
-      .WillRepeatedly([&](uint64_t,
-                          uint64_t,
-                          uint64_t,
-                          Payload,
-                          const Extensions& extensions,
-                          bool,
-                          bool) {
-        inits.push_back(initOf(extensions));
+  std::vector<std::string> payloads;
+  EXPECT_CALL(*client, endOfGroup(4, 0, 0, false))
+      .WillOnce(Return(folly::unit));
+  EXPECT_CALL(*client, beginObject(5, 0, 0, 4, _, _))
+      .WillOnce([&](uint64_t,
+                    uint64_t,
+                    uint64_t,
+                    uint64_t,
+                    Payload payload,
+                    const Extensions& extensions) {
+        payloads.push_back(payload->to<std::string>());
+        EXPECT_TRUE(extensions.empty());
         return folly::unit;
       });
-  laneFetchConsumer_->object(5, 0, 0, folly::IOBuf::copyBuffer("a"));
-  laneFetchConsumer_->object(5, 0, 1, folly::IOBuf::copyBuffer("b"));
-  EXPECT_EQ(inits, (std::vector<std::string>{"v0", ""}));
+  EXPECT_CALL(*client, objectPayload(_, false))
+      .WillOnce([&](Payload payload, bool) {
+        payloads.push_back(payload->to<std::string>());
+        return ObjectPublishStatus::DONE;
+      });
+  EXPECT_CALL(*client, object(_, _, _, _, _, _, _))
+      .WillOnce([&](uint64_t,
+                    uint64_t,
+                    uint64_t,
+                    Payload payload,
+                    const Extensions& extensions,
+                    bool,
+                    bool) {
+        payloads.push_back(payload->to<std::string>());
+        EXPECT_TRUE(extensions.empty());
+        return folly::unit;
+      });
+  EXPECT_TRUE(laneFetchConsumer_->endOfGroup(4, 0, 0, false).hasValue());
+  EXPECT_TRUE(
+      laneFetchConsumer_->beginObject(5, 0, 0, 2, folly::IOBuf::copyBuffer("a"))
+          .hasValue());
+  EXPECT_TRUE(
+      laneFetchConsumer_->objectPayload(folly::IOBuf::copyBuffer("b"), false)
+          .hasValue());
+  EXPECT_TRUE(laneFetchConsumer_->object(5, 0, 1, folly::IOBuf::copyBuffer("c"))
+                  .hasValue());
+  EXPECT_EQ(payloads, (std::vector<std::string>{"v0a", "b", "c"}));
   EXPECT_EQ(subscribeAttempts_.at("video0"), 1);
 }
 
@@ -1288,7 +2180,7 @@ TEST_F(LaneManagerTest, InitialTransientFailureDoesNotBlockAHealthyLane) {
   ASSERT_TRUE(lanes_.contains("video1"));
   publish("video1", 6);
 
-  EXPECT_EQ(sent_.back().payload, "video1");
+  EXPECT_EQ(sent_.back().payload, "v1video1");
 }
 
 TEST_F(LaneManagerTest, AdoptsAHealthyLaneBeforeTheFirstLiveGroup) {
@@ -1300,7 +2192,29 @@ TEST_F(LaneManagerTest, AdoptsAHealthyLaneBeforeTheFirstLiveGroup) {
       PublishDone{RequestID(1), PublishDoneStatusCode::GOING_AWAY, 0, ""});
   publish("video1", 6);
 
-  EXPECT_EQ(sent_.back().payload, "video1");
+  EXPECT_EQ(sent_.back().payload, "v1video1");
+}
+
+TEST_F(LaneManagerTest, SkipsADroppedGroupWhenAdoptingTheFirstLiveLane) {
+  auto video = subscribe(Role::Video);
+  ASSERT_TRUE(video.hasValue());
+  EXPECT_CALL(*client_, publishDone(_)).Times(0);
+  publish("video1", 11);
+  ASSERT_TRUE(sent_.empty());
+
+  ASSERT_TRUE(
+      lanes_.at("video0")
+          ->publishDone(
+              PublishDone{
+                  RequestID(1), PublishDoneStatusCode::GOING_AWAY, 0, ""})
+          .hasValue());
+  publish("video1", 11, 1);
+  EXPECT_TRUE(sent_.empty());
+  publish("video1", 12);
+  publish("video1", 12, 1);
+
+  EXPECT_EQ(
+      sent_, (std::vector<Sent>{{12, "video1", "v1"}, {12, "video1", "v1"}}));
 }
 
 class LaneManagerEarlyDataTest : public LaneManagerTest {
@@ -1382,7 +2296,122 @@ TEST_F(LaneManagerEarlyDataTest, ReadyEarlyLaneRemainsTheInitialLane) {
   publish("video0", 6);
   publish("video1", 7);
 
-  EXPECT_EQ(sent_, (std::vector<Sent>{{6, "video1", "v1"}, {7, "video1", ""}}));
+  EXPECT_EQ(
+      sent_, (std::vector<Sent>{{6, "video1", "v1"}, {7, "video1", "v1"}}));
+  EXPECT_TRUE(outcomes_.empty());
+}
+
+TEST_F(LaneManagerEarlyDataTest, EarlyFailureSurvivesReplacementRetry) {
+  std::vector<std::string> initialChoices;
+  ON_CALL(*policy_, initialLane(_))
+      .WillByDefault([&](const SwitchingSet& lanes) {
+        const std::string chosen = lanes.find("video1") ? "video1" : "video0";
+        initialChoices.push_back(chosen);
+        return chosen;
+      });
+  EXPECT_CALL(*policy_, select(_, "video1", 6, _, _))
+      .Times(testing::AtLeast(1))
+      .WillRepeatedly(
+          [](const SwitchingSet& lanes,
+             std::string_view live,
+             uint64_t,
+             Clock::time_point,
+             CurrentLaneState state) -> std::optional<SwitchPlan> {
+            EXPECT_EQ(state, CurrentLaneState::Unavailable);
+            if (state == CurrentLaneState::Available && !lanes.find(live)) {
+              return std::nullopt;
+            }
+            return lanes.find("video0") ? std::optional(planTo("video0", 10s))
+                                        : std::nullopt;
+          });
+  auto endEarly = [this]() -> folly::coro::Task<void> {
+    co_await earlyData_;
+    EXPECT_TRUE(
+        lanes_.at("video1")
+            ->publishDone(
+                PublishDone{
+                    RequestID(1), PublishDoneStatusCode::UNAUTHORIZED, 0, ""})
+            .hasValue());
+    acceptEarly_.post();
+    acceptPreferred_.post();
+  };
+  auto request = SubscribeRequest::make(FullTrackName{kBroadcast, "r--abr"});
+  request.requestID = 1;
+  auto results =
+      run(folly::coro::timeout(
+          folly::coro::collectAll(
+              manager_->subscribe(request, client_, Role::Video, policy_),
+              endEarly()),
+          5s));
+  auto video = std::move(std::get<0>(results));
+  ASSERT_TRUE(video.hasValue());
+  ASSERT_FALSE(initialChoices.empty());
+  EXPECT_EQ(initialChoices.front(), "video1");
+  EXPECT_EQ(initialChoices.back(), "video0");
+  ASSERT_EQ(sent_, (std::vector<Sent>{{6, "video1", "v1"}}));
+  ASSERT_EQ(outcomes_, (std::vector<Kind>{Kind::Prepared}));
+  auto target =
+      std::dynamic_pointer_cast<ManagedSubscription>(lanes_.at("video0"));
+  ASSERT_TRUE(target);
+  ASSERT_TRUE(
+      target
+          ->publishDone(
+              PublishDone{
+                  RequestID(1), PublishDoneStatusCode::GOING_AWAY, 0, ""})
+          .hasValue());
+  ASSERT_TRUE(run(folly::coro::timeout(target->subscribe(), 5s)).hasValue());
+
+  EXPECT_CALL(*policy_, select(_, "video0", _, _, CurrentLaneState::Available))
+      .Times(2)
+      .WillRepeatedly(Return(std::nullopt));
+  publish("video0", 7);
+  publish("video0", 8);
+
+  EXPECT_EQ(
+      sent_,
+      (std::vector<Sent>{
+          {6, "video1", "v1"}, {7, "video0", "v0"}, {8, "video0", "v0"}}));
+  EXPECT_EQ(
+      outcomes_,
+      (std::vector<Kind>{
+          Kind::Prepared, Kind::Cancelled, Kind::Prepared, Kind::Committed}));
+}
+
+TEST_F(LaneManagerEarlyDataTest, EarlyRecoveryRestoresTheLiveLaneState) {
+  ON_CALL(*policy_, initialLane(_)).WillByDefault(Return("video1"));
+  EXPECT_CALL(*policy_, select(_, _, _, _, _)).Times(0);
+  auto recoverEarly = [this]() -> folly::coro::Task<void> {
+    co_await earlyData_;
+    auto source =
+        std::dynamic_pointer_cast<ManagedSubscription>(lanes_.at("video1"));
+    EXPECT_TRUE(source);
+    EXPECT_TRUE(
+        source
+            ->publishDone(
+                PublishDone{
+                    RequestID(1), PublishDoneStatusCode::GOING_AWAY, 0, ""})
+            .hasValue());
+    acceptEarly_.post();
+    EXPECT_TRUE((co_await source->subscribe()).hasValue());
+    acceptPreferred_.post();
+  };
+  auto request = SubscribeRequest::make(FullTrackName{kBroadcast, "r--abr"});
+  request.requestID = 1;
+  auto results =
+      run(folly::coro::timeout(
+          folly::coro::collectAll(
+              manager_->subscribe(request, client_, Role::Video, policy_),
+              recoverEarly()),
+          5s));
+  auto video = std::move(std::get<0>(results));
+  ASSERT_TRUE(video.hasValue());
+  ASSERT_TRUE(testing::Mock::VerifyAndClearExpectations(policy_.get()));
+  EXPECT_CALL(*policy_, select(_, "video1", 7, _, CurrentLaneState::Available))
+      .WillOnce(Return(std::nullopt));
+
+  publish("video1", 7);
+
+  EXPECT_EQ(sent_.back(), (Sent{7, "video1", "v1"}));
   EXPECT_TRUE(outcomes_.empty());
 }
 
@@ -1456,7 +2485,7 @@ TEST_F(LaneManagerTest, KnownLiveFailureSelectsACompatibleReplacement) {
   EXPECT_EQ(
       sent_,
       (std::vector<Sent>{
-          {6, "video0", "v0"}, {7, "video1", "v1"}, {8, "video1", ""}}));
+          {6, "video0", "v0"}, {7, "video1", "v1"}, {8, "video1", "v1"}}));
 }
 
 TEST_F(LaneManagerTest, ARecoveredCandidateRetriggersUnavailableSelection) {
@@ -1505,7 +2534,7 @@ TEST_F(LaneManagerTest, ARecoveredCandidateRetriggersUnavailableSelection) {
       run(folly::coro::timeout(recovering0->subscribe(), 5s)).hasValue());
 }
 
-TEST_F(LaneManagerTest, CatalogRemovalDoesNotReportAPhysicalLaneFailure) {
+TEST_F(LaneManagerTest, CatalogRemovalRequestsARetiredLaneReplacement) {
   auto video = subscribe(Role::Video);
   ASSERT_TRUE(video.hasValue());
   publish("video0", 6);
@@ -1515,12 +2544,13 @@ TEST_F(LaneManagerTest, CatalogRemovalDoesNotReportAPhysicalLaneFailure) {
       .Times(0);
   EXPECT_CALL(*policy_, select(_, _, _, _, CurrentLaneState::Available))
       .WillRepeatedly(Return(std::nullopt));
-  EXPECT_CALL(*policy_, select(_, "video0", 7, _, CurrentLaneState::Available))
-      .WillOnce([](const SwitchingSet& set, auto, auto, auto, auto) {
-        EXPECT_EQ(set.find("video0"), nullptr);
-        EXPECT_NE(set.find("video1"), nullptr);
-        return std::nullopt;
-      });
+  SwitchingSet replacements;
+  EXPECT_CALL(*policy_, select(_, "video0", 6, _, CurrentLaneState::Retired))
+      .WillOnce(
+          testing::DoAll(
+              testing::SaveArg<0>(&replacements),
+              Return(planTo("video1", 10s))));
+  EXPECT_CALL(*handles_.at("video0"), unsubscribe()).Times(1);
   auto update = lanes_.at("catalog")->beginSubgroup(7, 0, kDefaultPriority, {});
   ASSERT_TRUE(update.hasValue());
   ASSERT_TRUE(
@@ -1530,11 +2560,90 @@ TEST_F(LaneManagerTest, CatalogRemovalDoesNotReportAPhysicalLaneFailure) {
               folly::IOBuf::copyBuffer(
                   R"({"tracks":[{"name":"video1","role":"video","altGroup":0,"width":1920,"height":1080,"initRef":"v1"}],"initDataList":[{"id":"v1","data":"djE="}]})"))
           .hasValue());
+  EXPECT_EQ(replacements.find("video0"), nullptr);
+  EXPECT_NE(replacements.find("video1"), nullptr);
   publish("video0", 7);
+  publish("video1", 7);
 
-  EXPECT_EQ(sent_, (std::vector<Sent>{{6, "video0", "v0"}, {7, "video0", ""}}));
+  EXPECT_EQ(
+      sent_, (std::vector<Sent>{{6, "video0", "v0"}, {7, "video1", "v1"}}));
+  EXPECT_EQ(outcomes_, (std::vector<Kind>{Kind::Prepared, Kind::Committed}));
   EXPECT_EQ(subscribeAttempts_.at("video0"), 1);
   EXPECT_TRUE(testing::Mock::VerifyAndClearExpectations(policy_.get()));
+}
+
+TEST_F(
+    LaneManagerChurnTest,
+    RetryingBackgroundLaneReaddsOnceAndIgnoresTheOldHolder) {
+  ASSERT_TRUE(startChurn());
+  auto stale = subscriptions_[1];
+  pauseAndFail(1);
+  auto staleGate = paused_[1];
+  ASSERT_TRUE(staleGate);
+  ASSERT_TRUE(staleGate->handle);
+  EXPECT_CALL(*staleGate->handle, unsubscribe())
+      .WillOnce(
+          Invoke(this, &LaneManagerChurnTest::recordStaleAttemptUnsubscribed));
+
+  ASSERT_TRUE(publishCatalogUpdate(7, kVideo0And2Catalog));
+  EXPECT_EQ(stale->state(), ManagedSubscription::State::Stopped);
+  auto replacementGate = std::make_shared<SubscribeGate>();
+  cleanupGates_.push_back(replacementGate);
+  ASSERT_TRUE(nextGates_.emplace("video1", replacementGate).second);
+  ASSERT_TRUE(publishCatalogUpdate(8, servedCatalog_));
+  folly::coro::blockingWait(
+      folly::coro::timeout(replacementGate->started.getFuture(), 5s), &evb_);
+  auto replacement =
+      std::dynamic_pointer_cast<ManagedSubscription>(lanes_.at("video1"));
+  ASSERT_TRUE(replacement);
+  EXPECT_NE(replacement, stale);
+  subscriptions_[1] = replacement;
+  EXPECT_EQ(subscribeAttempts_.at("video1"), 3);
+  ready_[1] = true;
+  cleanupGates_.clear();
+  replacementGate->release.post();
+  ASSERT_TRUE(
+      run(folly::coro::timeout(replacement->subscribe(), 5s)).hasValue());
+
+  EXPECT_TRUE(stale->beginSubgroup(8, 0, kDefaultPriority, {}).hasError());
+  EXPECT_TRUE(
+      stale
+          ->publishDone(
+              PublishDone{
+                  RequestID(1), PublishDoneStatusCode::GOING_AWAY, 0, "stale"})
+          .hasValue());
+  staleGate = std::exchange(paused_[1], nullptr);
+  staleGate->release.post();
+  ASSERT_TRUE(
+      run(folly::coro::timeout(
+          waitUntil(
+              std::bind_front(
+                  &LaneManagerChurnTest::staleAttemptUnsubscribed, this)),
+          5s)));
+
+  EXPECT_TRUE(replacement->ready());
+  EXPECT_EQ(subscribeAttempts_.at("video1"), 3);
+}
+
+TEST_F(LaneManagerChurnTest, RemovingAHeldTargetReplaysTheCurrentGroupOnce) {
+  ASSERT_TRUE(startChurn());
+  EXPECT_CALL(*policy_, select(_, "video0", 6, _, CurrentLaneState::Available))
+      .WillOnce(Return(planTo("video1", 10s)))
+      .RetiresOnSaturation();
+  manager_->onPolicyChanged(Role::Video);
+  ASSERT_EQ(pending_, 1);
+  publish("video0", 7);
+  EXPECT_EQ(sent_, expected_);
+  EXPECT_CALL(*handles_.at("video1"), unsubscribe()).Times(1);
+  ready_[1] = false;
+
+  ASSERT_TRUE(publishCatalogUpdate(7, kVideo0And2Catalog));
+  expected_.push_back({7, "video0", "v0"});
+  EXPECT_EQ(sent_, expected_);
+  EXPECT_FALSE(pending_);
+  EXPECT_EQ(outcomes_, (std::vector<Kind>{Kind::Prepared, Kind::Cancelled}));
+  ASSERT_TRUE(publishCatalogUpdate(8, kVideo0And2Catalog));
+  EXPECT_EQ(sent_, expected_);
 }
 
 TEST_F(LaneManagerChurnTest, FailedPendingTargetReleasesHeldGroupAndReplans) {
@@ -1556,7 +2665,7 @@ TEST_F(LaneManagerChurnTest, FailedPendingTargetReleasesHeldGroupAndReplans) {
       .RetiresOnSaturation();
 
   pauseAndFail(1);
-  expected_.push_back({7, "video0", ""});
+  expected_.push_back({7, "video0", "v0"});
   EXPECT_EQ(sent_, expected_);
   ASSERT_EQ(pending_, 2);
   emitDropped(2, 7);
@@ -1569,7 +2678,7 @@ TEST_F(LaneManagerChurnTest, FailedPendingTargetReleasesHeldGroupAndReplans) {
   resumeLane(1);
   EXPECT_EQ(live_, 2);
   emitDropped(1, 9);
-  emitExpected(2, 9, "");
+  emitExpected(2, 9, "v2");
 }
 
 TEST_F(LaneManagerChurnTest, SeededMultiLaneChurnPreservesGroupOwnership) {
@@ -1621,7 +2730,7 @@ TEST_F(LaneManagerChurnTest, SeededMultiLaneChurnPreservesGroupOwnership) {
     EXPECT_EQ(live_, target);
     const auto next = lastGroup_ + 1;
     emitDropped(oldLive, next);
-    emitExpected(live_, next, "");
+    emitExpected(live_, next, "v" + std::to_string(live_));
   }
 
   const auto ended = (live_ + 1 + random_() % 2) % kChurnLanes.size();
@@ -1641,7 +2750,9 @@ TEST_F(LaneManagerChurnTest, SeededMultiLaneChurnPreservesGroupOwnership) {
               PublishDone{
                   RequestID(1), PublishDoneStatusCode::TRACK_ENDED, 0, "ended"})
           .hasValue());
-  EXPECT_TRUE(subscriptions_[ended]->ended());
+  EXPECT_TRUE(subscriptions_[ended]->trackEnded());
+  EXPECT_EQ(
+      subscriptions_[ended]->state(), ManagedSubscription::State::Stopped);
 
   pauseAndFail(live_);
   ASSERT_TRUE(pending_);
@@ -1705,7 +2816,187 @@ TEST_F(LaneManagerTest, TrackEndBeforeSubscribeOkUsesAHealthyLane) {
   publish("video1", 6);
 
   EXPECT_EQ(subscribeAttempts_.at("video0"), 1);
-  EXPECT_EQ(sent_.back().payload, "video1");
+  EXPECT_EQ(sent_.back().payload, "v1video1");
+}
+
+class ManagedSubscriptionRetirementTest : public LaneManagerTest {
+ public:
+  folly::Expected<folly::Unit, MoQPublishError> stopOnTrackEnd(
+      const PublishDone& done) {
+    EXPECT_EQ(done.statusCode, PublishDoneStatusCode::TRACK_ENDED);
+    EXPECT_TRUE(managed_->trackEnded());
+    managed_->unsubscribe();
+    return folly::unit;
+  }
+
+ protected:
+  void TearDown() override {
+    if (managed_) {
+      managed_->unsubscribe();
+    }
+    evb_.loop();
+  }
+
+  folly::coro::Task<ManagedSubscription::SubscribeResult> startManaged() {
+    auto request = SubscribeRequest::make(FullTrackName{kBroadcast, "audio0"});
+    request.requestID = 1;
+    managed_ = std::make_shared<ManagedSubscription>(
+        proxy_, std::move(request), client_, *executor_);
+    co_return co_await managed_->subscribe();
+  }
+
+  ManagedSubscription::SubscribeResult subscribeManaged() {
+    if (!managed_) {
+      return run(folly::coro::timeout(startManaged(), 5s));
+    }
+    return run(folly::coro::timeout(managed_->subscribe(), 5s));
+  }
+
+  bool endManaged(PublishDoneStatusCode status) {
+    return managed_->publishDone(PublishDone{RequestID(1), status, 0, "test"})
+        .hasValue();
+  }
+
+  void failFirstWithDuplicate(
+      std::optional<std::chrono::milliseconds> retryInterval) {
+    subscribeFailures_["audio0"] = 1;
+    duplicateRetryInterval_ = retryInterval;
+    ON_CALL(*proxy_, subscribe(_, _))
+        .WillByDefault(
+            Invoke(this, &ManagedSubscriptionRetirementTest::answerDuplicate));
+  }
+
+  folly::coro::Task<Publisher::SubscribeResult> answerDuplicate(
+      SubscribeRequest request,
+      std::shared_ptr<TrackConsumer> consumer) {
+    auto result =
+        co_await answerSubscribe(std::move(request), std::move(consumer));
+    if (result.hasError()) {
+      result.error().errorCode = RequestErrorCode::DUPLICATE_SUBSCRIPTION;
+      result.error().retryInterval = duplicateRetryInterval_;
+    }
+    co_return result;
+  }
+
+  std::shared_ptr<ManagedSubscription> managed_;
+  std::optional<std::chrono::milliseconds> duplicateRetryInterval_;
+};
+
+TEST_F(ManagedSubscriptionRetirementTest, ActiveRetirementCanRestoreRetries) {
+  EXPECT_CALL(*proxy_, subscribe(_, _)).Times(2);
+  ASSERT_TRUE(subscribeManaged().hasValue());
+  auto original = handles_.at("audio0");
+  EXPECT_CALL(*original, unsubscribe()).Times(0);
+  EXPECT_CALL(
+      *client_,
+      publishDone(
+          testing::Field(
+              &PublishDone::statusCode, PublishDoneStatusCode::GOING_AWAY)))
+      .WillOnce(Return(folly::unit));
+
+  managed_->setRetryEnabled(false);
+  ASSERT_TRUE(subscribeManaged().hasValue());
+  publish("audio0", 6);
+  EXPECT_EQ(subscribeAttempts_.at("audio0"), 1);
+  managed_->setRetryEnabled(true);
+  EXPECT_TRUE(managed_->ready());
+  EXPECT_TRUE(testing::Mock::VerifyAndClearExpectations(original.get()));
+
+  ASSERT_TRUE(endManaged(PublishDoneStatusCode::GOING_AWAY));
+  ASSERT_TRUE(subscribeManaged().hasValue());
+  publish("audio0", 7);
+
+  EXPECT_EQ(subscribeAttempts_.at("audio0"), 2);
+  EXPECT_FALSE(managed_->trackEnded());
+  EXPECT_EQ(sent_, (std::vector<Sent>{{6, "audio0", ""}, {7, "audio0", ""}}));
+}
+
+TEST_F(ManagedSubscriptionRetirementTest, RetiredPhysicalEndStopsWithoutRetry) {
+  EXPECT_CALL(*proxy_, subscribe(_, _)).Times(1);
+  ASSERT_TRUE(subscribeManaged().hasValue());
+  EXPECT_CALL(
+      *client_,
+      publishDone(
+          testing::Field(
+              &PublishDone::statusCode, PublishDoneStatusCode::GOING_AWAY)))
+      .WillOnce(Return(folly::unit));
+
+  managed_->setRetryEnabled(false);
+  ASSERT_TRUE(endManaged(PublishDoneStatusCode::GOING_AWAY));
+  EXPECT_EQ(managed_->state(), ManagedSubscription::State::Stopped);
+  EXPECT_FALSE(managed_->trackEnded());
+  managed_->setRetryEnabled(true);
+
+  auto stopped = subscribeManaged();
+  ASSERT_TRUE(stopped.hasError());
+  EXPECT_EQ(stopped.error().errorCode, RequestErrorCode::CANCELLED);
+  EXPECT_EQ(subscribeAttempts_.at("audio0"), 1);
+}
+
+TEST_F(
+    ManagedSubscriptionRetirementTest,
+    TrackEndedRemainsFinalAfterReentrantStop) {
+  EXPECT_CALL(*proxy_, subscribe(_, _)).Times(1);
+  ASSERT_TRUE(subscribeManaged().hasValue());
+  EXPECT_CALL(
+      *client_,
+      publishDone(
+          testing::Field(
+              &PublishDone::statusCode, PublishDoneStatusCode::TRACK_ENDED)))
+      .WillOnce(
+          Invoke(this, &ManagedSubscriptionRetirementTest::stopOnTrackEnd));
+
+  ASSERT_TRUE(endManaged(PublishDoneStatusCode::TRACK_ENDED));
+  EXPECT_TRUE(managed_->trackEnded());
+  EXPECT_EQ(managed_->state(), ManagedSubscription::State::Stopped);
+  managed_->setRetryEnabled(true);
+
+  auto stopped = subscribeManaged();
+  ASSERT_TRUE(stopped.hasError());
+  EXPECT_EQ(stopped.error().errorCode, RequestErrorCode::CANCELLED);
+  EXPECT_TRUE(managed_->trackEnded());
+  EXPECT_EQ(subscribeAttempts_.at("audio0"), 1);
+}
+
+TEST_F(
+    ManagedSubscriptionRetirementTest,
+    DuplicateSubscriptionRetriesUntilSuccess) {
+  failFirstWithDuplicate(std::nullopt);
+  EXPECT_CALL(*proxy_, subscribe(_, _)).Times(2);
+  EXPECT_CALL(*client_, publishDone(_)).Times(0);
+
+  auto subscribed = subscribeManaged();
+
+  ASSERT_TRUE(subscribed.hasValue());
+  EXPECT_TRUE(managed_->ready());
+  EXPECT_FALSE(managed_->trackEnded());
+  EXPECT_EQ(subscribeAttempts_.at("audio0"), 2);
+}
+
+TEST_F(
+    ManagedSubscriptionRetirementTest,
+    ExplicitZeroDuplicateRetryIntervalIsTerminal) {
+  failFirstWithDuplicate(0ms);
+  EXPECT_CALL(*proxy_, subscribe(_, _)).Times(1);
+  EXPECT_CALL(
+      *client_,
+      publishDone(
+          testing::Field(
+              &PublishDone::statusCode, PublishDoneStatusCode::INTERNAL_ERROR)))
+      .WillOnce(Return(folly::unit));
+
+  auto subscribed = subscribeManaged();
+
+  ASSERT_TRUE(subscribed.hasError());
+  EXPECT_EQ(
+      subscribed.error().errorCode, RequestErrorCode::DUPLICATE_SUBSCRIPTION);
+  EXPECT_TRUE(managed_->ended());
+  EXPECT_FALSE(managed_->trackEnded());
+  managed_->setRetryEnabled(true);
+  auto ended = subscribeManaged();
+  ASSERT_TRUE(ended.hasError());
+  EXPECT_EQ(ended.error().errorCode, RequestErrorCode::DUPLICATE_SUBSCRIPTION);
+  EXPECT_EQ(subscribeAttempts_.at("audio0"), 1);
 }
 
 TEST_F(
@@ -1732,7 +3023,7 @@ TEST_F(
       subscribeSessions_.at("audio0"),
       (std::vector<SessionId>{session_->sessionId(), session_->sessionId()}));
   publish("audio0", 7);
-  EXPECT_EQ(sent_.back().payload, "audio0");
+  EXPECT_EQ(sent_.back().payload, "a0audio0");
 }
 
 TEST_F(LaneManagerTest, ImmediateActiveFailuresKeepTheVirtualTrackRecoverable) {
@@ -1929,7 +3220,7 @@ TEST_F(LaneManagerTest, JoiningFetchFailureDoesNotEndTheSubscription) {
 
   EXPECT_TRUE(subscribe(Role::Video, 2).hasError());
   publish("video0", 6);
-  EXPECT_EQ(sent_.back().payload, "video0");
+  EXPECT_EQ(sent_.back().payload, "v0video0");
 }
 
 TEST_F(LaneManagerTest, RejectsAbsoluteJoiningFetch) {
@@ -1957,6 +3248,102 @@ TEST_F(LaneManagerTest, PicksAnotherLaneWhenTheLaneSubscribeFails) {
 
   EXPECT_TRUE(subscribe(Role::Video).hasValue());
   EXPECT_TRUE(lanes_.contains("video1"));
+}
+
+TEST_F(LaneManagerTest, InitialLaneTimeoutReleasesTheRoleAndStopsRetries) {
+  LaneManagerAbrOptions abr;
+  abr.initialLaneWait = 10ms;
+  manager_ =
+      std::make_shared<MoQLaneManager>(proxy_, kBroadcast, kMaxWait, abr);
+  std::weak_ptr<TrackConsumer> timedOut;
+  EXPECT_CALL(
+      *proxy_,
+      subscribe(
+          testing::Field(
+              &SubscribeRequest::fullTrackName,
+              FullTrackName{kBroadcast, "catalog"}),
+          _))
+      .WillOnce(testing::DoDefault());
+  EXPECT_CALL(
+      *proxy_,
+      subscribe(
+          testing::Field(
+              &SubscribeRequest::fullTrackName,
+              FullTrackName{kBroadcast, "audio0"}),
+          _))
+      .WillOnce([&timedOut](
+                    const SubscribeRequest& request,
+                    const std::shared_ptr<TrackConsumer>& consumer) {
+        timedOut = consumer;
+        SubscribeError error{
+            request.requestID, RequestErrorCode::DOES_NOT_EXIST, "offline"};
+        error.retryInterval = 1h;
+        return folly::coro::makeTask<Publisher::SubscribeResult>(
+            folly::makeUnexpected(std::move(error)));
+      })
+      .WillOnce(testing::DoDefault());
+  auto request = SubscribeRequest::make(FullTrackName{kBroadcast, "r--abr"});
+  request.requestID = 47;
+
+  auto expired =
+      run(folly::coro::timeout(
+          manager_->subscribe(request, client_, Role::Audio, policy_), 5s));
+
+  ASSERT_TRUE(expired.hasError());
+  EXPECT_EQ(expired.error().requestID, RequestID(47));
+  EXPECT_EQ(expired.error().errorCode, RequestErrorCode::TIMEOUT);
+  EXPECT_TRUE(
+      run(folly::coro::timeout(
+          waitUntil([timedOut] { return timedOut.expired(); }), 5s)));
+  auto retried = subscribe(Role::Audio, 48);
+  ASSERT_TRUE(retried.hasValue());
+  publish("audio0", 6);
+  EXPECT_EQ(sent_, (std::vector<Sent>{{6, "audio0", "a0"}}));
+}
+
+TEST_F(LaneManagerTest, InitialLaneTimeoutDoesNotLimitEstablishedRecovery) {
+  LaneManagerAbrOptions abr;
+  abr.initialLaneWait = 250ms;
+  manager_ =
+      std::make_shared<MoQLaneManager>(proxy_, kBroadcast, kMaxWait, abr);
+  EXPECT_CALL(
+      *proxy_,
+      subscribe(
+          testing::Field(
+              &SubscribeRequest::fullTrackName,
+              FullTrackName{kBroadcast, "catalog"}),
+          _))
+      .WillOnce(testing::DoDefault());
+  EXPECT_CALL(
+      *proxy_,
+      subscribe(
+          testing::Field(
+              &SubscribeRequest::fullTrackName,
+              FullTrackName{kBroadcast, "audio0"}),
+          _))
+      .WillOnce(testing::DoDefault())
+      .WillOnce([](const SubscribeRequest& request, auto) {
+        SubscribeError error{
+            request.requestID, RequestErrorCode::EXCESSIVE_LOAD, "retry"};
+        error.retryInterval = 1s;
+        return folly::coro::makeTask<Publisher::SubscribeResult>(
+            folly::makeUnexpected(std::move(error)));
+      })
+      .WillOnce(testing::DoDefault());
+  auto audio = subscribe(Role::Audio);
+  ASSERT_TRUE(audio.hasValue());
+  auto managed =
+      std::dynamic_pointer_cast<ManagedSubscription>(lanes_.at("audio0"));
+  ASSERT_TRUE(managed);
+  EXPECT_CALL(*client_, publishDone(_)).Times(0);
+
+  managed->publishDone(
+      PublishDone{RequestID(1), PublishDoneStatusCode::GOING_AWAY, 0, ""});
+  auto recovered = run(folly::coro::timeout(managed->subscribe(), 5s));
+
+  ASSERT_TRUE(recovered.hasValue());
+  publish("audio0", 6);
+  EXPECT_EQ(sent_, (std::vector<Sent>{{6, "audio0", "a0"}}));
 }
 
 TEST_F(LaneManagerTest, ACancelledSubscribeFreesTheRole) {
@@ -2052,6 +3439,123 @@ TEST_F(LaneManagerTest, LanePublishDoneEndsTheVirtualTrack) {
   EXPECT_TRUE(subscribe(Role::Video, 2).hasValue());
 }
 
+const std::string kReentrantOutcomeCatalog = R"({"tracks":[
+{"name":"video0","role":"video","altGroup":0,"codec":"avc1","bitrate":300000,"initRef":"v0"},
+{"name":"video2","role":"video","altGroup":0,"codec":"avc1","bitrate":900000,"initRef":"v2"},
+{"name":"audio0","role":"audio","bitrate":160000,"initRef":"a0"}],
+"initDataList":[{"id":"v0","type":"inline","data":"djA="},
+{"id":"v2","type":"inline","data":"djI="},{"id":"a0","type":"inline","data":"YTA="}]})";
+
+class LaneManagerReentrantOutcomeTest : public LaneManagerCatalogAdditionsTest {
+ protected:
+  using Commit = std::pair<std::string, uint64_t>;
+
+  void SetUp() override {
+    LaneManagerCatalogAdditionsTest::SetUp();
+    servedCatalog_ = kAddedLaneCatalog;
+    ON_CALL(*policy_, select(_, _, _, _, _))
+        .WillByDefault(
+            Invoke(this, &LaneManagerReentrantOutcomeTest::selectForOutcome));
+    ON_CALL(*policy_, onSwitchOutcome(_))
+        .WillByDefault(
+            Invoke(this, &LaneManagerReentrantOutcomeTest::recordOutcome));
+  }
+
+  std::optional<SwitchPlan> selectForOutcome(
+      const SwitchingSet& set,
+      std::string_view live,
+      uint64_t group,
+      Clock::time_point /*now*/,
+      CurrentLaneState state) {
+    if (live == "video0" && (group == 6 || group == 7) &&
+        state == CurrentLaneState::Available) {
+      return planTo("video1", 10s);
+    }
+    if (state == CurrentLaneState::Retired) {
+      EXPECT_EQ(live, "video1");
+      EXPECT_EQ(set.find("video1"), nullptr);
+      EXPECT_NE(set.find("video2"), nullptr);
+      retiredGroups_.push_back(group);
+      return planTo("video2", 10s);
+    }
+    return std::nullopt;
+  }
+
+  void recordOutcome(const SwitchOutcome& outcome) {
+    outcomes_.push_back(outcome.kind);
+    if (outcome.kind == Kind::Committed) {
+      commits_.emplace_back(outcome.targetLane, outcome.group);
+    }
+    if (outcome.kind == Kind::Cancelled && outcome.fromLane == "video0") {
+      EXPECT_EQ(outcome.targetLane, "video1");
+      EXPECT_EQ(outcome.group, 7);
+      EXPECT_FALSE(replanned_);
+      replanned_ = true;
+      manager_->onPolicyChanged(Role::Video);
+      publish("video1", 8);
+    }
+    if (outcome.kind == Kind::Committed && outcome.targetLane == "video1") {
+      EXPECT_EQ(outcome.fromLane, "video0");
+      EXPECT_EQ(outcome.group, 8);
+      EXPECT_FALSE(removedTarget_);
+      removedTarget_ = true;
+      EXPECT_TRUE(publishCatalogUpdate(10, kReentrantOutcomeCatalog));
+      publish("video1", 9);
+    }
+  }
+
+  std::vector<Commit> commits_;
+  std::vector<uint64_t> retiredGroups_;
+  bool replanned_{false};
+  bool removedTarget_{false};
+};
+
+TEST_F(
+    LaneManagerReentrantOutcomeTest,
+    CancelledSwitchCanReplanWithRetiredSourceAndNestedHold) {
+  auto video = subscribe(Role::Video);
+  ASSERT_TRUE(video.hasValue());
+  ASSERT_TRUE(awaitReadyLane("video1"));
+  ASSERT_TRUE(awaitReadyLane("video2"));
+  publish("video0", 6);
+  publish("video0", 7);
+  ASSERT_EQ(sent_, (std::vector<Sent>{{6, "video0", "v0"}}));
+
+  manager_->onPolicyChanged(Role::Video);
+
+  ASSERT_TRUE(replanned_);
+  ASSERT_TRUE(removedTarget_);
+  EXPECT_EQ(
+      sent_,
+      (std::vector<Sent>{
+          {6, "video0", "v0"}, {7, "video0", "v0"}, {8, "video1", "v1"}}));
+  manager_->onPolicyChanged(Role::Video);
+  EXPECT_CALL(*handles_.at("video1"), unsubscribe()).Times(1);
+  publish("video2", 10);
+
+  EXPECT_EQ(retiredGroups_, (std::vector<uint64_t>{8, 9}));
+  EXPECT_EQ(commits_, (std::vector<Commit>{{"video1", 8}, {"video2", 10}}));
+  EXPECT_EQ(
+      outcomes_,
+      (std::vector<Kind>{
+          Kind::Prepared,
+          Kind::Cancelled,
+          Kind::Prepared,
+          Kind::Committed,
+          Kind::Prepared,
+          Kind::Cancelled,
+          Kind::Prepared,
+          Kind::Committed}));
+  EXPECT_EQ(
+      sent_,
+      (std::vector<Sent>{
+          {6, "video0", "v0"},
+          {7, "video0", "v0"},
+          {8, "video1", "v1"},
+          {9, "video1", "v1"},
+          {10, "video2", "v2"}}));
+}
+
 TEST_F(LaneManagerTest, SwitchesAtTheNextGroupWithTheTargetsInit) {
   auto video = subscribe(Role::Video);
   ASSERT_TRUE(video.hasValue());
@@ -2062,10 +3566,128 @@ TEST_F(LaneManagerTest, SwitchesAtTheNextGroupWithTheTargetsInit) {
   publish("video0", 7); // held for video1's group 7
   publish("video1", 7);
   publish("video0", 8);
+  publish("video1", 8);
 
   EXPECT_EQ(
-      sent_, (std::vector<Sent>{{6, "video0", "v0"}, {7, "video1", "v1"}}));
+      sent_,
+      (std::vector<Sent>{
+          {6, "video0", "v0"}, {7, "video1", "v1"}, {8, "video1", "v1"}}));
   EXPECT_EQ(outcomes_, (std::vector<Kind>{Kind::Prepared, Kind::Committed}));
+}
+
+TEST_F(LaneManagerTest, DoesNotSwitchIntoAGroupWithADroppedSubgroup) {
+  auto video = subscribe(Role::Video);
+  ASSERT_TRUE(video.hasValue());
+  ON_CALL(*policy_, select(_, "video0", 10, _, CurrentLaneState::Available))
+      .WillByDefault(Return(planTo("video1", 10s)));
+  ON_CALL(*policy_, select(_, "video0", 12, _, CurrentLaneState::Available))
+      .WillByDefault(Return(planTo("video1", 10s)));
+  publish("video1", 11);
+  publish("video1", 12);
+  publish("video0", 10);
+  publish("video0", 11);
+  ASSERT_EQ(sent_, (std::vector<Sent>{{10, "video0", "v0"}}));
+
+  publish("video1", 11, 1);
+
+  EXPECT_EQ(
+      sent_, (std::vector<Sent>{{10, "video0", "v0"}, {11, "video0", "v0"}}));
+  EXPECT_EQ(outcomes_, (std::vector<Kind>{Kind::Prepared, Kind::Cancelled}));
+  publish("video0", 12);
+  publish("video1", 13);
+  publish("video1", 13, 1);
+  publish("video0", 13);
+  EXPECT_EQ(
+      sent_,
+      (std::vector<Sent>{
+          {10, "video0", "v0"},
+          {11, "video0", "v0"},
+          {12, "video0", "v0"},
+          {13, "video1", "v1"},
+          {13, "video1", "v1"}}));
+  EXPECT_EQ(
+      outcomes_,
+      (std::vector<Kind>{
+          Kind::Prepared, Kind::Cancelled, Kind::Prepared, Kind::Committed}));
+}
+
+TEST_F(LaneManagerTest, RejectsAPartialTargetBeforeHoldingTheCurrentLane) {
+  auto video = subscribe(Role::Video);
+  ASSERT_TRUE(video.hasValue());
+  ON_CALL(*policy_, select(_, "video0", 10, _, CurrentLaneState::Available))
+      .WillByDefault(Return(planTo("video1", 10s)));
+  publish("video1", 11, 1);
+  publish("video0", 10);
+
+  publish("video1", 11);
+
+  EXPECT_EQ(outcomes_, (std::vector<Kind>{Kind::Prepared, Kind::Cancelled}));
+  publish("video0", 11);
+  EXPECT_EQ(
+      sent_, (std::vector<Sent>{{10, "video0", "v0"}, {11, "video0", "v0"}}));
+}
+
+TEST_F(LaneManagerTest, DoesNotSwitchBehindTheTargetsDroppedGroup) {
+  auto video = subscribe(Role::Video);
+  ASSERT_TRUE(video.hasValue());
+  ON_CALL(*policy_, select(_, "video0", 10, _, CurrentLaneState::Available))
+      .WillByDefault(Return(planTo("video1", 10s)));
+  publish("video1", 12);
+  publish("video0", 10);
+
+  publish("video1", 11);
+
+  EXPECT_EQ(outcomes_, (std::vector<Kind>{Kind::Prepared, Kind::Cancelled}));
+  publish("video0", 11);
+  EXPECT_EQ(
+      sent_, (std::vector<Sent>{{10, "video0", "v0"}, {11, "video0", "v0"}}));
+}
+
+TEST_F(LaneManagerTest, OlderTargetSubgroupsDoNotCancelAPendingSwitch) {
+  auto video = subscribe(Role::Video);
+  ASSERT_TRUE(video.hasValue());
+  ON_CALL(*policy_, select(_, "video0", 10, _, CurrentLaneState::Available))
+      .WillByDefault(Return(planTo("video1", 10s)));
+  publish("video1", 11);
+  publish("video1", 10);
+  publish("video0", 10);
+  publish("video0", 12);
+
+  publish("video1", 10, 1);
+  publish("video1", 11, 1);
+
+  EXPECT_EQ(outcomes_, (std::vector<Kind>{Kind::Prepared}));
+  EXPECT_EQ(sent_, (std::vector<Sent>{{10, "video0", "v0"}}));
+  publish("video1", 12);
+  EXPECT_EQ(outcomes_, (std::vector<Kind>{Kind::Prepared, Kind::Committed}));
+  EXPECT_EQ(
+      sent_, (std::vector<Sent>{{10, "video0", "v0"}, {12, "video1", "v1"}}));
+}
+
+TEST_F(LaneManagerTest, RetryingALaneDoesNotForgetItsDroppedSubgroups) {
+  auto video = subscribe(Role::Video);
+  ASSERT_TRUE(video.hasValue());
+  auto candidate =
+      std::dynamic_pointer_cast<ManagedSubscription>(lanes_.at("video1"));
+  ASSERT_TRUE(candidate);
+  publish("video1", 11);
+  ASSERT_TRUE(
+      candidate
+          ->publishDone(
+              PublishDone{
+                  RequestID(1), PublishDoneStatusCode::GOING_AWAY, 0, ""})
+          .hasValue());
+  ASSERT_TRUE(run(folly::coro::timeout(candidate->subscribe(), 5s)).hasValue());
+  ON_CALL(*policy_, select(_, "video0", 10, _, CurrentLaneState::Available))
+      .WillByDefault(Return(planTo("video1", 10s)));
+  publish("video0", 10);
+
+  publish("video1", 11, 1);
+
+  EXPECT_EQ(outcomes_, (std::vector<Kind>{Kind::Prepared, Kind::Cancelled}));
+  publish("video0", 11);
+  EXPECT_EQ(
+      sent_, (std::vector<Sent>{{10, "video0", "v0"}, {11, "video0", "v0"}}));
 }
 
 TEST_F(LaneManagerTest, SendsTheHeldGroupWhenTheTargetMissesTheWait) {
@@ -2078,8 +3700,12 @@ TEST_F(LaneManagerTest, SendsTheHeldGroupWhenTheTargetMissesTheWait) {
   publish("video0", 7);
   evb_.loop(); // until the wait runs out
   publish("video1", 7);
+  publish("video0", 8);
 
-  EXPECT_EQ(sent_, (std::vector<Sent>{{6, "video0", "v0"}, {7, "video0", ""}}));
+  EXPECT_EQ(
+      sent_,
+      (std::vector<Sent>{
+          {6, "video0", "v0"}, {7, "video0", "v0"}, {8, "video0", "v0"}}));
   EXPECT_EQ(outcomes_, (std::vector<Kind>{Kind::Prepared, Kind::Cancelled}));
 }
 
@@ -2092,6 +3718,7 @@ TEST_F(LaneManagerTest, UnsubscribeDuringHeldGroupOpenDropsBufferedObjects) {
   publish("video0", 7);
   auto subgroup = std::make_shared<testing::StrictMock<MockSubgroupConsumer>>();
   EXPECT_CALL(*subgroup, object(_, _, _, _)).Times(0);
+  EXPECT_CALL(*subgroup, reset(ResetStreamErrorCode::CANCELLED)).Times(1);
   EXPECT_CALL(*client_, beginSubgroup(7, 0, _, _))
       .WillOnce(
           [&video, subgroup](uint64_t, uint64_t, Priority, BeginSubgroupOptions)
@@ -2125,6 +3752,7 @@ TEST_F(LaneManagerTest, UnsubscribeDuringHeldReplayDropsRemainingObjects) {
     return folly::unit;
   });
   EXPECT_CALL(*subgroup, object(1, _, _, _)).Times(0);
+  EXPECT_CALL(*subgroup, reset(ResetStreamErrorCode::CANCELLED)).Times(1);
 
   evb_.loop();
 
@@ -2211,14 +3839,362 @@ TEST_F(LaneManagerTest, TrackEndSendsTheHeldGroupFirst) {
   EXPECT_EQ(sent_, (std::vector<Sent>{{6, "video0", "v0"}}));
   EXPECT_CALL(*client_, publishDone(_)).WillOnce([this](const PublishDone&) {
     EXPECT_EQ(
-        sent_, (std::vector<Sent>{{6, "video0", "v0"}, {7, "video0", ""}}));
+        sent_, (std::vector<Sent>{{6, "video0", "v0"}, {7, "video0", "v0"}}));
     return folly::unit;
   });
   lanes_.at("video0")->publishDone(
       PublishDone{RequestID(1), PublishDoneStatusCode::TRACK_ENDED, 0, ""});
 
-  EXPECT_EQ(sent_, (std::vector<Sent>{{6, "video0", "v0"}, {7, "video0", ""}}));
+  EXPECT_EQ(
+      sent_, (std::vector<Sent>{{6, "video0", "v0"}, {7, "video0", "v0"}}));
   EXPECT_EQ(outcomes_, (std::vector<Kind>{Kind::Prepared, Kind::Cancelled}));
+}
+
+TEST_F(LaneManagerTest, TrackEndDrainsTheHeldObjectBeforeUnsubscribing) {
+  auto video = subscribe(Role::Video);
+  ASSERT_TRUE(video.hasValue());
+  ON_CALL(*policy_, select(_, "video0", 6, _, CurrentLaneState::Available))
+      .WillByDefault(Return(planTo("video1", 10s)));
+  publish("video0", 6);
+  auto held = lanes_.at("video0")->beginSubgroup(7, 0, kDefaultPriority, {});
+  ASSERT_TRUE(held.hasValue());
+  ASSERT_TRUE(held.value()
+                  ->beginObject(0, 6, folly::IOBuf::copyBuffer("abcd"))
+                  .hasValue());
+
+  auto subgroup = std::make_shared<testing::StrictMock<MockSubgroupConsumer>>();
+  {
+    testing::InSequence sequence;
+    EXPECT_CALL(*client_, beginSubgroup(7, 0, _, _)).WillOnce(Return(subgroup));
+    EXPECT_CALL(*subgroup, beginObject(0, 8, _, _))
+        .WillOnce([](uint64_t,
+                     uint64_t,
+                     Payload payload,
+                     const Extensions& extensions) {
+          EXPECT_EQ(payload->to<std::string>(), "v0abcd");
+          EXPECT_TRUE(extensions.empty());
+          return folly::unit;
+        });
+    EXPECT_CALL(*client_, publishDone(_)).WillOnce([](const PublishDone& done) {
+      EXPECT_EQ(done.statusCode, PublishDoneStatusCode::TRACK_ENDED);
+      return folly::unit;
+    });
+    EXPECT_CALL(*subgroup, objectPayload(_, true))
+        .WillOnce([](Payload payload, bool) {
+          EXPECT_EQ(payload->to<std::string>(), "ef");
+          return ObjectPublishStatus::DONE;
+        });
+  }
+  EXPECT_CALL(*subgroup, reset(_)).Times(0);
+  EXPECT_CALL(*handles_.at("video0"), unsubscribe()).Times(0);
+
+  ASSERT_TRUE(
+      lanes_.at("video0")
+          ->publishDone(
+              PublishDone{
+                  RequestID(1), PublishDoneStatusCode::TRACK_ENDED, 0, ""})
+          .hasValue());
+  evb_.loopOnce(EVLOOP_NONBLOCK);
+  EXPECT_TRUE(
+      testing::Mock::VerifyAndClearExpectations(handles_.at("video0").get()));
+  EXPECT_CALL(*handles_.at("video0"), unsubscribe()).Times(1);
+
+  ASSERT_TRUE(held.value()
+                  ->objectPayload(folly::IOBuf::copyBuffer("ef"), true)
+                  .hasValue());
+  evb_.loop();
+  EXPECT_EQ(outcomes_, (std::vector<Kind>{Kind::Prepared, Kind::Cancelled}));
+}
+
+TEST_F(LaneManagerTest, TrackEndWaitsForEveryForwardedSubgroup) {
+  auto video = subscribe(Role::Video);
+  ASSERT_TRUE(video.hasValue());
+  auto first = std::make_shared<testing::StrictMock<MockSubgroupConsumer>>();
+  auto second = std::make_shared<testing::StrictMock<MockSubgroupConsumer>>();
+  EXPECT_CALL(*client_, beginSubgroup(6, 0, _, _)).WillOnce(Return(first));
+  EXPECT_CALL(*client_, beginSubgroup(6, 1, _, _)).WillOnce(Return(second));
+  EXPECT_CALL(*first, endOfSubgroup()).WillOnce(Return(folly::unit));
+  EXPECT_CALL(*second, endOfSubgroup()).WillOnce(Return(folly::unit));
+  EXPECT_CALL(*first, reset(_)).Times(0);
+  EXPECT_CALL(*second, reset(_)).Times(0);
+  auto firstStream =
+      lanes_.at("video0")->beginSubgroup(6, 0, kDefaultPriority, {});
+  auto secondStream =
+      lanes_.at("video0")->beginSubgroup(6, 1, kDefaultPriority, {});
+  ASSERT_TRUE(firstStream.hasValue());
+  ASSERT_TRUE(secondStream.hasValue());
+  EXPECT_CALL(*client_, publishDone(_)).WillOnce(Return(folly::unit));
+  EXPECT_CALL(*handles_.at("video0"), unsubscribe()).Times(0);
+
+  ASSERT_TRUE(
+      lanes_.at("video0")
+          ->publishDone(
+              PublishDone{
+                  RequestID(1), PublishDoneStatusCode::TRACK_ENDED, 0, ""})
+          .hasValue());
+  EXPECT_CALL(*client_, beginSubgroup(7, _, _, _)).Times(0);
+  auto background =
+      lanes_.at("video1")->beginSubgroup(7, 0, kDefaultPriority, {});
+  ASSERT_TRUE(background.hasValue());
+  EXPECT_TRUE(
+      background.value()
+          ->object(0, folly::IOBuf::copyBuffer("ignored"), noExtensions(), true)
+          .hasValue());
+  ASSERT_TRUE(secondStream.value()->endOfSubgroup().hasValue());
+  evb_.loopOnce(EVLOOP_NONBLOCK);
+  EXPECT_TRUE(
+      testing::Mock::VerifyAndClearExpectations(handles_.at("video0").get()));
+  EXPECT_CALL(*handles_.at("video0"), unsubscribe()).Times(1);
+
+  ASSERT_TRUE(firstStream.value()->endOfSubgroup().hasValue());
+  evb_.loop();
+}
+
+TEST_F(LaneManagerCatalogTerminalTest, CatalogEndPreservesTheDrainingLane) {
+  auto video = subscribe(Role::Video);
+  ASSERT_TRUE(video.hasValue());
+  auto subgroup = std::make_shared<testing::StrictMock<MockSubgroupConsumer>>();
+  EXPECT_CALL(*client_, beginSubgroup(6, 0, _, _)).WillOnce(Return(subgroup));
+  EXPECT_CALL(*subgroup, beginObject(0, 8, _, _)).WillOnce(Return(folly::unit));
+  EXPECT_CALL(*subgroup, objectPayload(_, true))
+      .WillOnce([](Payload payload, bool) {
+        EXPECT_EQ(payload->to<std::string>(), "ef");
+        return ObjectPublishStatus::DONE;
+      });
+  EXPECT_CALL(*subgroup, reset(_)).Times(0);
+  auto stream = lanes_.at("video0")->beginSubgroup(6, 0, kDefaultPriority, {});
+  ASSERT_TRUE(stream.hasValue());
+  ASSERT_TRUE(stream.value()
+                  ->beginObject(0, 6, folly::IOBuf::copyBuffer("abcd"))
+                  .hasValue());
+  EXPECT_CALL(*client_, publishDone(_)).WillOnce(Return(folly::unit));
+  EXPECT_CALL(*handles_.at("video0"), unsubscribe()).Times(0);
+
+  ASSERT_TRUE(
+      lanes_.at("video0")
+          ->publishDone(
+              PublishDone{
+                  RequestID(1), PublishDoneStatusCode::TRACK_ENDED, 0, ""})
+          .hasValue());
+  ASSERT_TRUE(
+      publishCatalogDone(PublishDoneStatusCode::TRACK_ENDED).hasValue());
+  evb_.loopOnce(EVLOOP_NONBLOCK);
+  EXPECT_TRUE(
+      testing::Mock::VerifyAndClearExpectations(handles_.at("video0").get()));
+  EXPECT_CALL(*handles_.at("video0"), unsubscribe()).Times(1);
+
+  ASSERT_TRUE(stream.value()
+                  ->objectPayload(folly::IOBuf::copyBuffer("ef"), true)
+                  .hasValue());
+  evb_.loop();
+}
+
+class LaneManagerCatalogDrainTest : public LaneManagerCatalogTerminalTest,
+                                    public testing::WithParamInterface<bool> {};
+
+TEST_P(LaneManagerCatalogDrainTest, CatalogEndDrainsBeforeUnsubscribing) {
+  const bool held = GetParam();
+  auto video = subscribe(Role::Video);
+  ASSERT_TRUE(video.hasValue());
+  if (held) {
+    ON_CALL(*policy_, select(_, "video0", 6, _, CurrentLaneState::Available))
+        .WillByDefault(Return(planTo("video1", 10s)));
+    publish("video0", 6);
+  }
+  const uint64_t group = held ? 7 : 6;
+  auto subgroup = std::make_shared<testing::StrictMock<MockSubgroupConsumer>>();
+  ON_CALL(*client_, publishDone(_)).WillByDefault(Return(folly::unit));
+  {
+    testing::InSequence sequence;
+    EXPECT_CALL(*client_, beginSubgroup(group, 0, _, _))
+        .WillOnce(Return(subgroup));
+    EXPECT_CALL(*subgroup, beginObject(0, 8, _, _))
+        .WillOnce([](uint64_t,
+                     uint64_t,
+                     Payload payload,
+                     const Extensions& extensions) {
+          EXPECT_EQ(payload->to<std::string>(), "v0abcd");
+          EXPECT_TRUE(extensions.empty());
+          return folly::unit;
+        });
+    EXPECT_CALL(*client_, publishDone(_)).WillOnce([](const PublishDone& done) {
+      EXPECT_EQ(done.requestID, RequestID(1));
+      EXPECT_EQ(done.statusCode, PublishDoneStatusCode::TRACK_ENDED);
+      return folly::unit;
+    });
+    EXPECT_CALL(*subgroup, objectPayload(_, true))
+        .WillOnce([](Payload payload, bool) {
+          EXPECT_EQ(payload->to<std::string>(), "ef");
+          return ObjectPublishStatus::DONE;
+        });
+  }
+  auto stream =
+      lanes_.at("video0")->beginSubgroup(group, 0, kDefaultPriority, {});
+  ASSERT_TRUE(stream.hasValue());
+  ASSERT_TRUE(stream.value()
+                  ->beginObject(0, 6, folly::IOBuf::copyBuffer("abcd"))
+                  .hasValue());
+  EXPECT_CALL(*handles_.at("video0"), unsubscribe()).Times(0);
+  EXPECT_CALL(*policy_, select(_, _, _, _, _)).Times(0);
+
+  ASSERT_TRUE(
+      publishCatalogDone(PublishDoneStatusCode::TRACK_ENDED).hasValue());
+  ASSERT_TRUE(
+      publishCatalogDone(PublishDoneStatusCode::TRACK_ENDED).hasValue());
+  ASSERT_TRUE(
+      lanes_.at("video0")
+          ->publishDone(
+              PublishDone{
+                  RequestID(1), PublishDoneStatusCode::TRACK_ENDED, 0, ""})
+          .hasValue());
+  manager_->onPolicyChanged(Role::Video);
+  publish("video1", group + 1);
+  evb_.loopOnce(EVLOOP_NONBLOCK);
+  EXPECT_TRUE(
+      testing::Mock::VerifyAndClearExpectations(handles_.at("video0").get()));
+  EXPECT_CALL(*handles_.at("video0"), unsubscribe()).Times(1);
+
+  ASSERT_TRUE(stream.value()
+                  ->objectPayload(folly::IOBuf::copyBuffer("ef"), true)
+                  .hasValue());
+  evb_.loop();
+  EXPECT_EQ(
+      outcomes_,
+      held ? (std::vector<Kind>{Kind::Prepared, Kind::Cancelled})
+           : std::vector<Kind>{});
+  EXPECT_TRUE(
+      testing::Mock::VerifyAndClearExpectations(handles_.at("video0").get()));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    OpenStream,
+    LaneManagerCatalogDrainTest,
+    testing::Values(false, true),
+    [](const testing::TestParamInfo<bool>& info) {
+      return info.param ? "Held" : "Forwarding";
+    });
+
+TEST_F(LaneManagerCatalogTerminalTest, PermanentCatalogErrorAbortsOpenStream) {
+  auto video = subscribe(Role::Video);
+  ASSERT_TRUE(video.hasValue());
+  auto subgroup = std::make_shared<testing::StrictMock<MockSubgroupConsumer>>();
+  EXPECT_CALL(*client_, beginSubgroup(6, 0, _, _)).WillOnce(Return(subgroup));
+  auto stream = lanes_.at("video0")->beginSubgroup(6, 0, kDefaultPriority, {});
+  ASSERT_TRUE(stream.hasValue());
+  EXPECT_CALL(*subgroup, reset(ResetStreamErrorCode::CANCELLED)).Times(1);
+  EXPECT_CALL(*handles_.at("video0"), unsubscribe()).WillOnce([&] {
+    stream.value()->reset(ResetStreamErrorCode::CANCELLED);
+  });
+  EXPECT_CALL(*client_, publishDone(_)).WillOnce([](const PublishDone& done) {
+    EXPECT_EQ(done.statusCode, PublishDoneStatusCode::UNAUTHORIZED);
+    return folly::unit;
+  });
+
+  ASSERT_TRUE(
+      publishCatalogDone(PublishDoneStatusCode::UNAUTHORIZED).hasValue());
+  evb_.loop();
+}
+
+TEST_F(LaneManagerTest, ExplicitUnsubscribeAbortsTheDrainingHeldStream) {
+  auto video = subscribe(Role::Video);
+  ASSERT_TRUE(video.hasValue());
+  ON_CALL(*policy_, select(_, "video0", 6, _, CurrentLaneState::Available))
+      .WillByDefault(Return(planTo("video1", 10s)));
+  publish("video0", 6);
+  auto held = lanes_.at("video0")->beginSubgroup(7, 0, kDefaultPriority, {});
+  ASSERT_TRUE(held.hasValue());
+  ASSERT_TRUE(held.value()
+                  ->beginObject(0, 6, folly::IOBuf::copyBuffer("abcd"))
+                  .hasValue());
+  auto subgroup = std::make_shared<testing::StrictMock<MockSubgroupConsumer>>();
+  EXPECT_CALL(*client_, beginSubgroup(7, 0, _, _)).WillOnce(Return(subgroup));
+  EXPECT_CALL(*subgroup, beginObject(0, 8, _, _)).WillOnce(Return(folly::unit));
+  EXPECT_CALL(*client_, publishDone(_)).WillOnce(Return(folly::unit));
+  EXPECT_CALL(*handles_.at("video0"), unsubscribe()).Times(0);
+
+  ASSERT_TRUE(
+      lanes_.at("video0")
+          ->publishDone(
+              PublishDone{
+                  RequestID(1), PublishDoneStatusCode::TRACK_ENDED, 0, ""})
+          .hasValue());
+  evb_.loopOnce(EVLOOP_NONBLOCK);
+  EXPECT_TRUE(
+      testing::Mock::VerifyAndClearExpectations(handles_.at("video0").get()));
+  EXPECT_CALL(*subgroup, reset(ResetStreamErrorCode::CANCELLED)).Times(1);
+  EXPECT_CALL(*handles_.at("video0"), unsubscribe())
+      .WillOnce([weak = std::weak_ptr<SubgroupConsumer>(held.value())] {
+        if (auto stream = weak.lock()) {
+          stream->reset(ResetStreamErrorCode::CANCELLED);
+        }
+      });
+
+  video.value()->unsubscribe();
+  evb_.loop();
+}
+
+TEST_F(LaneManagerTest, TrackEndCancelsASwitchBeforeAnyGroupIsHeld) {
+  auto video = subscribe(Role::Video);
+  ASSERT_TRUE(video.hasValue());
+  ON_CALL(*policy_, select(_, "video0", 6, _, CurrentLaneState::Available))
+      .WillByDefault(Return(planTo("video1", 10s)));
+  publish("video0", 6);
+  ASSERT_EQ(outcomes_, (std::vector<Kind>{Kind::Prepared}));
+  EXPECT_CALL(*policy_, select(_, _, _, _, _)).Times(0);
+  EXPECT_CALL(*client_, publishDone(_)).WillOnce(Return(folly::unit));
+
+  ASSERT_TRUE(
+      lanes_.at("video0")
+          ->publishDone(
+              PublishDone{
+                  RequestID(1), PublishDoneStatusCode::TRACK_ENDED, 0, ""})
+          .hasValue());
+  manager_->onPolicyChanged(Role::Video);
+  evb_.loop();
+
+  EXPECT_EQ(outcomes_, (std::vector<Kind>{Kind::Prepared, Kind::Cancelled}));
+}
+
+TEST_F(LaneManagerTest, SessionDestructionAbortsTheDrainingStream) {
+  auto video = subscribe(Role::Video);
+  ASSERT_TRUE(video.hasValue());
+  auto subgroup = std::make_shared<testing::StrictMock<MockSubgroupConsumer>>();
+  EXPECT_CALL(*client_, beginSubgroup(6, 0, _, _)).WillOnce(Return(subgroup));
+  EXPECT_CALL(*subgroup, beginObject(0, 8, _, _)).WillOnce(Return(folly::unit));
+  auto stream = lanes_.at("video0")->beginSubgroup(6, 0, kDefaultPriority, {});
+  ASSERT_TRUE(stream.hasValue());
+  ASSERT_TRUE(stream.value()
+                  ->beginObject(0, 6, folly::IOBuf::copyBuffer("abcd"))
+                  .hasValue());
+  EXPECT_CALL(*client_, publishDone(_)).WillOnce(Return(folly::unit));
+  EXPECT_CALL(*handles_.at("video0"), unsubscribe()).Times(0);
+
+  ASSERT_TRUE(
+      lanes_.at("video0")
+          ->publishDone(
+              PublishDone{
+                  RequestID(1), PublishDoneStatusCode::TRACK_ENDED, 0, ""})
+          .hasValue());
+  evb_.loopOnce(EVLOOP_NONBLOCK);
+  EXPECT_TRUE(
+      testing::Mock::VerifyAndClearExpectations(handles_.at("video0").get()));
+  EXPECT_CALL(*subgroup, reset(ResetStreamErrorCode::CANCELLED)).Times(1);
+  EXPECT_CALL(*handles_.at("video0"), unsubscribe())
+      .WillOnce([weak = std::weak_ptr<SubgroupConsumer>(stream.value())] {
+        if (auto current = weak.lock()) {
+          current->reset(ResetStreamErrorCode::CANCELLED);
+        }
+      });
+
+  const auto sessionCancelled = session_->getCancelToken();
+  session_.reset();
+  evb_.loop();
+  EXPECT_TRUE(sessionCancelled.isCancellationRequested());
+  auto weakManager = std::weak_ptr(manager_);
+  video.value().reset();
+  manager_.reset();
+  evb_.loop();
+  EXPECT_TRUE(weakManager.expired());
 }
 
 TEST_F(LaneManagerTest, AnEndedTargetCancelsThePendingSwitch) {
@@ -2231,7 +4207,8 @@ TEST_F(LaneManagerTest, AnEndedTargetCancelsThePendingSwitch) {
 
   lanes_.at("video1")->publishDone(
       PublishDone{RequestID(1), PublishDoneStatusCode::TRACK_ENDED, 0, ""});
-  EXPECT_EQ(sent_, (std::vector<Sent>{{6, "video0", "v0"}, {7, "video0", ""}}));
+  EXPECT_EQ(
+      sent_, (std::vector<Sent>{{6, "video0", "v0"}, {7, "video0", "v0"}}));
   EXPECT_EQ(outcomes_, (std::vector<Kind>{Kind::Prepared, Kind::Cancelled}));
 }
 
@@ -2260,6 +4237,7 @@ TEST_F(LaneManagerTest, LastLaneEndCompletesThePendingSwitchFailure) {
   EXPECT_EQ(outcomes_, (std::vector<Kind>{Kind::Prepared, Kind::Cancelled}));
   EXPECT_EQ(subscribeAttempts_.at("video0"), 1);
   EXPECT_EQ(subscribeAttempts_.at("video1"), 1);
+  evb_.loop();
   EXPECT_TRUE(subscribe(Role::Video, 2).hasValue());
 }
 
@@ -2286,7 +4264,8 @@ TEST_F(LaneManagerTest, EndedSwitchTargetLeavesTheLiveLaneRecovering) {
   publish("video0", 7);
   EXPECT_EQ(subscribeAttempts_.at("video0"), 2);
   EXPECT_EQ(subscribeAttempts_.at("video1"), 1);
-  EXPECT_EQ(sent_, (std::vector<Sent>{{6, "video0", "v0"}, {7, "video0", ""}}));
+  EXPECT_EQ(
+      sent_, (std::vector<Sent>{{6, "video0", "v0"}, {7, "video0", "v0"}}));
 }
 
 TEST_F(LaneManagerTest, TerminalLiveLaneWaitsForTheRecoveringBackup) {
@@ -2315,7 +4294,7 @@ TEST_F(LaneManagerTest, TerminalLiveLaneWaitsForTheRecoveringBackup) {
   EXPECT_EQ(
       sent_,
       (std::vector<Sent>{
-          {6, "video0", "v0"}, {7, "video1", "v1"}, {8, "video1", ""}}));
+          {6, "video0", "v0"}, {7, "video1", "v1"}, {8, "video1", "v1"}}));
   EXPECT_EQ(outcomes_, (std::vector<Kind>{Kind::Prepared, Kind::Committed}));
 }
 

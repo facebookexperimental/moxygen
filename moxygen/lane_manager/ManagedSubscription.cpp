@@ -55,6 +55,8 @@ bool retryable(const SubscribeError& error) {
     case RequestErrorCode::EXCESSIVE_LOAD:
     case RequestErrorCode::DOES_NOT_EXIST:
     case RequestErrorCode::REDIRECT:
+    // A re-added lane may overlap cleanup of an earlier pending subscription.
+    case RequestErrorCode::DUPLICATE_SUBSCRIPTION:
       return true;
     case RequestErrorCode::INTERNAL_ERROR:
     case RequestErrorCode::UNAUTHORIZED:
@@ -63,7 +65,6 @@ bool retryable(const SubscribeError& error) {
     case RequestErrorCode::EXPIRED_AUTH_TOKEN:
     case RequestErrorCode::INVALID_RANGE:
     case RequestErrorCode::MALFORMED_TRACK:
-    case RequestErrorCode::DUPLICATE_SUBSCRIPTION:
     case RequestErrorCode::UNINTERESTED:
     case RequestErrorCode::PREFIX_OVERLAP:
     case RequestErrorCode::NAMESPACE_TOO_LARGE:
@@ -320,11 +321,31 @@ void ManagedSubscription::unsubscribe() {
   if (state_ == State::Stopped) {
     return;
   }
+  retryEnabled_ = false;
   setState(State::Stopped);
   stopSource_.requestCancellation();
   if (auto subscription = std::exchange(subscription_, nullptr)) {
     subscription->unsubscribe();
   }
+}
+
+void ManagedSubscription::setRetryEnabled(bool enabled) {
+  if (state_ == State::Ended || state_ == State::Stopped ||
+      retryEnabled_ == enabled) {
+    return;
+  }
+  retryEnabled_ = enabled;
+  XLOG(DBG1) << "[managed_subscription] track="
+             << requestTemplate_.fullTrackName
+             << " retryEnabled=" << retryEnabled_
+             << " state=" << stateName(state_);
+  if (!enabled && state_ != State::Active) {
+    unsubscribe();
+  }
+}
+
+void ManagedSubscription::setDrainOnTrackEnd(bool enabled) {
+  drainOnTrackEnd_ = enabled;
 }
 
 void ManagedSubscription::setReadyCallback(std::function<void()> callback) {
@@ -360,7 +381,8 @@ void ManagedSubscription::setState(State state) {
 }
 
 void ManagedSubscription::startAttempts(std::chrono::milliseconds delay) {
-  if (attemptInFlight_ || state_ == State::Ended || state_ == State::Stopped) {
+  if (!retryEnabled_ || attemptInFlight_ || state_ == State::Ended ||
+      state_ == State::Stopped) {
     return;
   }
   attemptInFlight_ = true;
@@ -379,9 +401,13 @@ folly::coro::Task<void> ManagedSubscription::runAttempts(
     std::chrono::milliseconds delay) {
   auto finished = folly::makeGuard([&] { self->attemptInFlight_ = false; });
   const auto token = self->stopSource_.getToken();
-  while (self->state_ != State::Ended && self->state_ != State::Stopped) {
+  while (self->retryEnabled_ && self->state_ != State::Ended &&
+         self->state_ != State::Stopped) {
     if (delay.count() > 0) {
       self->setState(State::RetryWaiting);
+      if (!self->retryEnabled_ || self->state_ != State::RetryWaiting) {
+        co_return;
+      }
       XLOG(DBG1) << "[managed_subscription] track="
                  << self->requestTemplate_.fullTrackName
                  << " retryDelayMs=" << delay.count()
@@ -393,7 +419,8 @@ folly::coro::Task<void> ManagedSubscription::runAttempts(
         co_return;
       }
     }
-    if (self->state_ == State::Stopped) {
+    if (!self->retryEnabled_ || self->state_ == State::Ended ||
+        self->state_ == State::Stopped) {
       co_return;
     }
 
@@ -401,6 +428,16 @@ folly::coro::Task<void> ManagedSubscription::runAttempts(
         std::make_shared<folly::coro::SharedPromise<bool>>();
     ++self->attemptNumber_;
     self->setState(State::Pending);
+    if (!self->retryEnabled_ || self->state_ != State::Pending) {
+      if (!registration->isFulfilled()) {
+        registration->setValue(false);
+      }
+      if (self->retryEnabled_ && self->state_ == State::RetryWaiting) {
+        delay = self->nextRetryDelay();
+        continue;
+      }
+      co_return;
+    }
     auto requestSession = self->requestSession_.lock();
     if (!requestSession) {
       self->setState(State::Stopped);
@@ -430,7 +467,14 @@ folly::coro::Task<void> ManagedSubscription::runAttempts(
     if (!registration->isFulfilled()) {
       registration->setValue(false);
     }
-    if (self->state_ == State::Stopped) {
+    if (self->state_ == State::Ended && self->trackEnded_ &&
+        self->drainOnTrackEnd_) {
+      if (attempted.hasValue() && attempted->hasValue()) {
+        self->subscription_ = std::move(attempted->value());
+      }
+      co_return;
+    }
+    if (!self->retryEnabled_ || self->state_ == State::Stopped) {
       if (attempted.hasValue() && attempted->hasValue()) {
         attempted->value()->unsubscribe();
       }
@@ -466,6 +510,9 @@ folly::coro::Task<void> ManagedSubscription::runAttempts(
           "subscription exception",
           0ms};
       self->setState(State::Ended);
+      if (self->state_ != State::Ended) {
+        co_return;
+      }
       std::ignore = self->downstreamLaneConsumer_->publishDone(
           PublishDone{
               self->requestTemplate_.requestID,
@@ -482,7 +529,7 @@ folly::coro::Task<void> ManagedSubscription::runAttempts(
       self->attemptException_ = {};
       self->wasActive_ = true;
       self->setState(State::Active);
-      if (self->state_ == State::RetryWaiting) {
+      if (self->retryEnabled_ && self->state_ == State::RetryWaiting) {
         delay = self->nextRetryDelay();
         continue;
       }
@@ -495,6 +542,9 @@ folly::coro::Task<void> ManagedSubscription::runAttempts(
                << " retryable=" << retryable(*self->lastError_);
     if (!retryable(*self->lastError_)) {
       self->setState(State::Ended);
+      if (self->state_ != State::Ended) {
+        co_return;
+      }
       std::ignore = self->downstreamLaneConsumer_->publishDone(
           PublishDone{
               self->requestTemplate_.requestID,
@@ -554,15 +604,26 @@ folly::Expected<folly::Unit, MoQPublishError> ManagedSubscription::publishDone(
              << requestTemplate_.fullTrackName
              << " publishDone=" << static_cast<uint64_t>(pubDone.statusCode)
              << " retryable=" << retryable(pubDone.statusCode)
+             << " retryEnabled=" << retryEnabled_
              << " state=" << stateName(state_) << " attempt=" << attemptNumber_;
   if (state_ != State::Active && state_ != State::Pending) {
     return folly::unit;
   }
-  auto subscription = std::exchange(subscription_, nullptr);
+  if (pubDone.statusCode == PublishDoneStatusCode::TRACK_ENDED) {
+    trackEnded_ = true;
+  }
+  auto subscription = trackEnded_ && drainOnTrackEnd_
+      ? nullptr
+      : std::exchange(subscription_, nullptr);
+  if (!retryEnabled_ &&
+      pubDone.statusCode != PublishDoneStatusCode::TRACK_ENDED) {
+    unsubscribe();
+    return downstreamLaneConsumer_->publishDone(std::move(pubDone));
+  }
   if (retryable(pubDone.statusCode)) {
     setState(State::RetryWaiting);
     auto result = downstreamLaneConsumer_->publishDone(std::move(pubDone));
-    if (!attemptInFlight_ && state_ == State::RetryWaiting) {
+    if (retryEnabled_ && !attemptInFlight_ && state_ == State::RetryWaiting) {
       startAttempts(nextRetryDelay());
     }
     return result;

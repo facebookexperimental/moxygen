@@ -28,6 +28,8 @@ class MoQLaneRouter : public Publisher {
   struct RoutingOptions {
     std::optional<FullTrackName> virtualVideoTrack;
     std::function<TrackNamespace(const TrackNamespace&)> originNamespace;
+    // Evaluated for the resolved origin when its manager is created.
+    std::function<InitializationMode(const TrackNamespace&)> initializationMode;
     std::function<std::shared_ptr<SwitchingPolicy>(const FullTrackName&, Role)>
         policyFactory;
   };

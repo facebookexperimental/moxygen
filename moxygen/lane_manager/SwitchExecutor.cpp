@@ -60,9 +60,10 @@ bool SwitchExecutor::plan(
 SwitchExecutor::Action SwitchExecutor::onGroup(
     std::string_view lane,
     uint64_t group,
-    Clock::time_point now) {
+    Clock::time_point now,
+    bool groupAvailable) {
   onDeadline(now);
-  if (lastSent_ && group < *lastSent_) {
+  if ((lastSent_ && group < *lastSent_) || (lane == live_ && !groupAvailable)) {
     return Action::Drop;
   }
   if (!pending_ || group <= pending_->after) {
@@ -75,7 +76,7 @@ SwitchExecutor::Action SwitchExecutor::onGroup(
     }
     if (pending.held) {
       expire(now);
-      return onGroup(lane, group, now);
+      return onGroup(lane, group, now, groupAvailable);
     }
     pending.held = group;
     const auto wait = pending.plan.maxWait.value_or(defaultMaxWait_);
@@ -90,9 +91,9 @@ SwitchExecutor::Action SwitchExecutor::onGroup(
       (pending.held && *pending.held > group)) {
     return Action::Drop;
   }
-  if (pending.held && *pending.held < group) {
+  if (!groupAvailable || (pending.held && *pending.held < group)) {
     expire(now);
-    return onGroup(lane, group, now);
+    return onGroup(lane, group, now, groupAvailable);
   }
   outcomes_.push_back(
       SwitchOutcome{

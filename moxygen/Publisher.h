@@ -84,9 +84,10 @@ class Publisher {
       const TrackStatus trackStatus) {
     return folly::coro::makeTask<TrackStatusResult>(
         folly::makeUnexpected<TrackStatusError>(TrackStatusError{
-            trackStatus.requestID,
-            TrackStatusErrorCode::NOT_SUPPORTED,
-            "Track status not implemented"}));
+            .requestID = trackStatus.requestID,
+            .errorCode = TrackStatusErrorCode::NOT_SUPPORTED,
+            .reasonPhrase = "Track status not implemented",
+        }));
   }
 
   // On successful SUBSCRIBE, a SubscriptionHandle is returned, which the
@@ -99,9 +100,10 @@ class Publisher {
       std::shared_ptr<TrackConsumer> callback) {
     return folly::coro::makeTask<SubscribeResult>(folly::makeUnexpected(
         SubscribeError{
-            sub.requestID,
-            SubscribeErrorCode::NOT_SUPPORTED,
-            "unimplemented"}));
+            .requestID = sub.requestID,
+            .errorCode = SubscribeErrorCode::NOT_SUPPORTED,
+            .reasonPhrase = "unimplemented",
+        }));
   }
 
   // On successful FETCH, a FetchHandle is returned, which the caller can use
@@ -137,7 +139,10 @@ class Publisher {
       std::shared_ptr<FetchConsumer> fetchCallback) {
     return folly::coro::makeTask<FetchResult>(folly::makeUnexpected(
         FetchError{
-            fetch.requestID, FetchErrorCode::NOT_SUPPORTED, "unimplemented"}));
+            .requestID = fetch.requestID,
+            .errorCode = FetchErrorCode::NOT_SUPPORTED,
+            .reasonPhrase = "unimplemented",
+        }));
   }
 
   // On successful SUBSCRIBE_NAMESPACE, a SubscribeNamespaceHandle is returned,
@@ -192,9 +197,10 @@ class Publisher {
     return folly::coro::makeTask<SubscribeNamespaceResult>(
         folly::makeUnexpected(
             SubscribeNamespaceError{
-                subNs.requestID,
-                SubscribeNamespaceErrorCode::NOT_SUPPORTED,
-                "unimplemented"}));
+                .requestID = subNs.requestID,
+                .errorCode = SubscribeNamespaceErrorCode::NOT_SUPPORTED,
+                .reasonPhrase = "unimplemented",
+            }));
   }
 
   // On successful SUBSCRIBE_TRACKS, a SubscribeTracksHandle is returned, which
@@ -244,9 +250,10 @@ class Publisher {
           nullptr) {
     return folly::coro::makeTask<SubscribeTracksResult>(folly::makeUnexpected(
         SubscribeTracksError{
-            subTracks.requestID,
-            SubscribeTracksErrorCode::NOT_SUPPORTED,
-            "unimplemented"}));
+            .requestID = subTracks.requestID,
+            .errorCode = SubscribeTracksErrorCode::NOT_SUPPORTED,
+            .reasonPhrase = "unimplemented",
+        }));
   }
 
   virtual void goaway(Goaway /*goaway*/) {}

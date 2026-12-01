@@ -12,9 +12,16 @@
 #include <folly/coro/Task.h>
 
 #include <chrono>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
+#include <string>
+#include <string_view>
+
+namespace moxygen {
+struct MediaCatalog;
+}
 
 namespace moxygen::lane_manager {
 
@@ -54,12 +61,28 @@ class CatalogReader {
   // The role's lanes that share its first track's altGroup.
   const SwitchingSet* switchingSet(Role role) const;
 
+  // Requires no established subscription or forwarded data for `role`.
+  void reselectMissingCohort(Role role);
+
  private:
   struct Acquisition;
   class Callback;
+  struct CohortSelection {
+    std::optional<int32_t> altGroup;
+    std::string ungroupedTrack;
+  };
 
+  static std::optional<SwitchingSet> makeSet(
+      const MediaCatalog& catalog,
+      std::string_view role,
+      std::optional<CohortSelection>& selection);
   void startSubscription(RequestID requestID);
   static folly::coro::Task<void> fetchInitialCatalog(
+      std::shared_ptr<Acquisition> acquisition,
+      std::shared_ptr<Callback> callback,
+      RequestID requestID);
+  static folly::coro::Task<folly::Expected<folly::Unit, FetchError>>
+  fetchInitialCatalogAttempt(
       std::shared_ptr<Acquisition> acquisition,
       std::shared_ptr<Callback> callback,
       RequestID requestID);
@@ -80,6 +103,9 @@ class CatalogReader {
   FullTrackName track_;
   std::shared_ptr<Callback> callback_;
   std::shared_ptr<Acquisition> acquisition_;
+  std::shared_ptr<const MediaCatalog> latestCatalog_;
+  std::optional<CohortSelection> videoCohort_;
+  std::optional<CohortSelection> audioCohort_;
   std::optional<SwitchingSet> video_;
   std::optional<SwitchingSet> audio_;
   std::chrono::milliseconds firstCatalogWait_;

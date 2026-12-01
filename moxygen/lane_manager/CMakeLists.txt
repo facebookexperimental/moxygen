@@ -27,6 +27,7 @@ moxygen_add_library(moxygen_lane_manager_catalog_reader
     Folly::folly_coro_shared_promise
     Folly::folly_coro_timeout
     Folly::folly_coro_with_cancellation
+    Folly::folly_io_iobuf
     Folly::folly_logging_logging
   EXPORTED_DEPS
     moxygen_lane_manager_switching_set
