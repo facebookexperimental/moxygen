@@ -353,6 +353,62 @@ CO_TEST_P_X(V16PlusSubscribeNamespaceTest, NamespaceCarriesExtensionParameter) {
 
 CO_TEST_P_X(
     V16PlusSubscribeNamespaceTest,
+    NamespaceDoesNotRunInTheCallersRequestContext) {
+  co_await setupMoQSession();
+
+  std::shared_ptr<Publisher::NamespacePublishHandle> serverPublishHandle;
+  EXPECT_CALL(*serverPublisher, subscribeNamespace(_, _))
+      .WillOnce(
+          [&serverPublishHandle](auto /*subNs*/, auto handler)
+              -> folly::coro::Task<Publisher::SubscribeNamespaceResult> {
+            serverPublishHandle = handler;
+            co_return std::make_shared<MockSubscribeNamespaceHandle>(
+                SubscribeNamespaceOk(
+                    {.requestID = RequestID(0), .requestSpecificParams = {}}));
+          });
+  EXPECT_CALL(*clientSubscriberStatsCallback_, onSubscribeNamespaceSuccess());
+  EXPECT_CALL(*serverPublisherStatsCallback_, onSubscribeNamespaceSuccess());
+
+  struct CallerData : folly::RequestData {
+    bool hasCallback() override {
+      return false;
+    }
+  };
+  static const folly::RequestToken token("moxygen::test::caller");
+  auto clientHandle = std::make_shared<MockNamespacePublishHandle>();
+  folly::coro::Baton baton;
+  bool sawCallerData = true;
+  EXPECT_CALL(*clientHandle, namespaceMsg(_))
+      .WillOnce([&](const TrackNamespace&) {
+        sawCallerData =
+            folly::RequestContext::get()->getContextData(token) != nullptr;
+        baton.post();
+      });
+
+  auto subNs =
+      folly::SemiFuture<Publisher::SubscribeNamespaceResult>::makeEmpty();
+  {
+    folly::RequestContextScopeGuard guard;
+    folly::RequestContext::get()->setContextData(
+        token, std::make_unique<CallerData>());
+    subNs = folly::coro::co_withExecutor(
+                &eventBase_,
+                clientSession_->subscribeNamespace(
+                    getSubscribeNamespace(), clientHandle))
+                .start();
+  }
+  auto subNsResult = co_await std::move(subNs);
+  CO_ASSERT_FALSE(subNsResult.hasError());
+  CO_ASSERT_TRUE(serverPublishHandle);
+
+  serverPublishHandle->namespaceMsg(TrackNamespace({"bar"}));
+  co_await baton;
+  EXPECT_FALSE(sawCallerData);
+  clientSession_->close(SessionCloseErrorCode::NO_ERROR);
+}
+
+CO_TEST_P_X(
+    V16PlusSubscribeNamespaceTest,
     UnnegotiatedNamespaceParameterDropped) {
   co_await setupMoQSession();
 
