@@ -85,7 +85,10 @@ MoQServer::MoQServer(
       fizzContext_(std::move(fizzContext)),
       useHqWtSession_(std::move(options.useHqWtSession)) {
   params_.serverThreads = 1;
-  params_.txnTimeout = options.txnTimeout;
+  // Wangle skips scheduling a non-positive timeout, which would disable it.
+  if (options.txnTimeout.count() > 0) {
+    params_.txnTimeout = options.txnTimeout;
+  }
   params_.transportSettings = options.transportSettings
       ? *options.transportSettings
       : defaultTransportSettings();
