@@ -191,6 +191,9 @@ ManagedSubscription::subscribeWithJoiningFetch(
       0,
       fetchType,
       requestTemplate_.priority);
+  for (const auto& param : requestTemplate_.params) {
+    (void)fetch.params.insertParam(param);
+  }
   co_return co_await fetchWhenReady(
       std::move(fetch), std::move(consumer), true);
 }

@@ -1416,8 +1416,8 @@ folly::coro::Task<Publisher::SubscribeResult> MoQLaneManager::subscribe(
         RequestErrorCode::NOT_SUPPORTED,
         "no switching policy");
   }
-  auto catalog =
-      co_await folly::coro::co_awaitTry(catalog_.subscribe(request.requestID));
+  auto catalog = co_await folly::coro::co_awaitTry(
+      catalog_.subscribe(request.requestID, request.params));
   if (catalog.hasException<folly::FutureTimeout>()) {
     SubscribeError error{
         request.requestID, RequestErrorCode::TIMEOUT, "no catalog yet"};
