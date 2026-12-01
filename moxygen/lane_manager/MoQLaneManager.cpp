@@ -34,14 +34,19 @@ namespace moxygen::lane_manager {
 
 namespace {
 
-void addInit(
-    Extensions& extensions,
+uint64_t prependInit(
+    Payload& payload,
     std::shared_ptr<const folly::IOBuf>& init) {
-  if (init) {
-    extensions.insertMutableExtension(
-        Extension{kInitPropertyType, init->clone()});
-    init.reset();
+  if (!init) {
+    return 0;
   }
+  auto prefix = std::exchange(init, nullptr)->clone();
+  const auto length = prefix->computeChainDataLength();
+  if (payload) {
+    prefix->appendToChain(std::move(payload));
+  }
+  payload = std::move(prefix);
+  return length;
 }
 
 const folly::RequestToken kMoQSessionToken{"moq_session"};
@@ -60,7 +65,7 @@ class InitSubgroupConsumer : public SubgroupConsumerFilter {
       Payload payload,
       Extensions extensions,
       bool finSubgroup) override {
-    addInit(extensions, init_);
+    prependInit(payload, init_);
     return downstream_->object(
         objectID, std::move(payload), std::move(extensions), finSubgroup);
   }
@@ -70,9 +75,18 @@ class InitSubgroupConsumer : public SubgroupConsumerFilter {
       uint64_t length,
       Payload initialPayload,
       Extensions extensions) override {
-    addInit(extensions, init_);
+    const auto prefixedLength = length + prependInit(initialPayload, init_);
+    if (prefixedLength < length) {
+      return folly::makeUnexpected(
+          MoQPublishError{
+              MoQPublishError::MALFORMED_TRACK,
+              "object length overflows with init"});
+    }
     return downstream_->beginObject(
-        objectID, length, std::move(initialPayload), std::move(extensions));
+        objectID,
+        prefixedLength,
+        std::move(initialPayload),
+        std::move(extensions));
   }
 
  private:
@@ -160,18 +174,17 @@ class ForwardedSubgroup : public SubgroupConsumerFilter {
 folly::Expected<std::shared_ptr<SubgroupConsumer>, MoQPublishError>
 openSubgroup(
     TrackConsumer& client,
-    std::shared_ptr<const folly::IOBuf>& init,
+    std::shared_ptr<const folly::IOBuf> init,
     uint64_t group,
     uint64_t subgroup,
     Priority priority,
     BeginSubgroupOptions options) {
-  options.includeExtensions = true;
   auto consumer = client.beginSubgroup(group, subgroup, priority, options);
   if (consumer.hasError() || !init) {
     return consumer;
   }
   return std::make_shared<InitSubgroupConsumer>(
-      std::move(consumer.value()), std::exchange(init, nullptr));
+      std::move(consumer.value()), std::move(init));
 }
 
 // Keeps a subgroup's calls until release() sends them on or drops them. What
@@ -437,7 +450,7 @@ class InitFetchConsumer : public FetchConsumer {
       Extensions extensions,
       bool finFetch,
       bool forwardingPreferenceIsDatagram) override {
-    addInit(extensions, init_);
+    prependInit(payload, init_);
     return downstream_->object(
         groupID,
         subgroupID,
@@ -457,12 +470,18 @@ class InitFetchConsumer : public FetchConsumer {
       uint64_t length,
       Payload initialPayload,
       Extensions extensions) override {
-    addInit(extensions, init_);
+    const auto prefixedLength = length + prependInit(initialPayload, init_);
+    if (prefixedLength < length) {
+      return folly::makeUnexpected(
+          MoQPublishError{
+              MoQPublishError::MALFORMED_TRACK,
+              "object length overflows with init"});
+    }
     return downstream_->beginObject(
         groupID,
         subgroupID,
         objectID,
-        length,
+        prefixedLength,
         std::move(initialPayload),
         std::move(extensions));
   }
@@ -656,7 +675,7 @@ struct MoQLaneManager::SubscriptionSet
   std::optional<SwitchExecutor> switcher;
   std::optional<LaneInfo> committedLiveInfo;
   std::optional<int32_t> committedSetId;
-  // Goes on the live lane's next object.
+  // Goes on the first object of each forwarded subgroup from the live lane.
   std::shared_ptr<const folly::IOBuf> init;
   std::vector<Held> held; // the held group's subgroups
   Timer holdTimer;
@@ -693,7 +712,8 @@ class MoQLaneManager::PendingSubscription {
       std::shared_ptr<const folly::IOBuf> initialInit) {
     set_->lane = lane->name;
     set_->joiningLane = std::move(lane);
-    if (!manager_.abr_.initializationFromCatalog) {
+    if (manager_.abr_.initializationMode ==
+        InitializationMode::PrependCatalogInit) {
       set_->initialInit = std::move(initialInit);
     }
     set_->track = set_->request.fullTrackName;
@@ -1698,7 +1718,7 @@ void MoQLaneManager::adoptBeforeData(
   set.switcher.emplace(name, defaultMaxWait_);
   set.rememberLiveLane(lanes, lane);
   set.currentLaneState = CurrentLaneState::Available;
-  if (abr_.initializationFromCatalog) {
+  if (abr_.initializationMode == InitializationMode::PassThrough) {
     set.init.reset();
   } else {
     set.init = lane.init;
@@ -1913,13 +1933,13 @@ MoQLaneManager::beginSubgroup(
 folly::Expected<std::shared_ptr<SubgroupConsumer>, MoQPublishError>
 MoQLaneManager::forwardSubgroup(
     SubscriptionSet& set,
-    std::shared_ptr<const folly::IOBuf>& init,
+    std::shared_ptr<const folly::IOBuf> init,
     uint64_t group,
     uint64_t subgroup,
     Priority priority,
     BeginSubgroupOptions options) {
-  auto opened =
-      openSubgroup(*set.client, init, group, subgroup, priority, options);
+  auto opened = openSubgroup(
+      *set.client, std::move(init), group, subgroup, priority, options);
   if (opened.hasError()) {
     return opened;
   }
@@ -2198,8 +2218,7 @@ void MoQLaneManager::applyOutcomes(SubscriptionSet& set) {
     return;
   }
   auto heldSubgroups = std::exchange(set.held, {});
-  auto replayInit = set.init;
-  bool replayPreviousInit = false;
+  const auto replayInit = set.init;
   for (const auto& outcome : outcomes) {
     if (outcome.kind != SwitchOutcome::Kind::Committed ||
         outcome.targetLane != set.switcher->liveLane()) {
@@ -2209,12 +2228,11 @@ void MoQLaneManager::applyOutcomes(SubscriptionSet& set) {
     const auto* target = lanes ? lanes->find(outcome.targetLane) : nullptr;
     if (target) {
       set.rememberLiveLane(*lanes, *target);
-      if (abr_.initializationFromCatalog) {
+      if (abr_.initializationMode == InitializationMode::PassThrough) {
         set.init.reset();
       } else {
         set.init = target->init;
       }
-      replayPreviousInit = true;
       if (liveLaneReady(set)) {
         set.currentLaneState = CurrentLaneState::Available;
       }
@@ -2234,10 +2252,6 @@ void MoQLaneManager::applyOutcomes(SubscriptionSet& set) {
       auto lane = held.lane.lock();
       if (!committed && isCurrent(set) && !set.closed && !set.failed &&
           set.isCurrentLane(lane)) {
-        if (!replayPreviousInit) {
-          replayInit = std::exchange(set.init, nullptr);
-          replayPreviousInit = true;
-        }
         auto opened = forwardSubgroup(
             set,
             replayInit,

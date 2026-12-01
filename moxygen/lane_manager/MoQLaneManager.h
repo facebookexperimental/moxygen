@@ -28,8 +28,7 @@ namespace moxygen::lane_manager {
 
 class ManagedSubscription;
 
-// Object property carrying a lane's init segment.
-inline constexpr uint64_t kInitPropertyType = 0x3801;
+enum class InitializationMode { PrependCatalogInit, PassThrough };
 
 struct LaneManagerAbrOptions {
   // Bounds on what a subscription may hold while a switch waits; going over
@@ -41,8 +40,8 @@ struct LaneManagerAbrOptions {
   HoldLimits holdLimits;
   // Read the catalog once with a FETCH instead of subscribing to it.
   bool immutableCatalog{false};
-  // The client takes init segments from the catalog; none are sent in-band.
-  bool initializationFromCatalog{false};
+  // PassThrough leaves initialization to the upstream payload or the client.
+  InitializationMode initializationMode{InitializationMode::PrependCatalogInit};
   // Maximum wait for an initial ready lane after acquiring the catalog.
   std::chrono::milliseconds initialLaneWait{std::chrono::seconds(5)};
   // Maximum wait for a replacement once a removed live lane stops serving.
@@ -156,7 +155,7 @@ class MoQLaneManager : public std::enable_shared_from_this<MoQLaneManager> {
   folly::Expected<std::shared_ptr<SubgroupConsumer>, MoQPublishError>
   forwardSubgroup(
       SubscriptionSet& set,
-      std::shared_ptr<const folly::IOBuf>& init,
+      std::shared_ptr<const folly::IOBuf> init,
       uint64_t group,
       uint64_t subgroup,
       Priority priority,

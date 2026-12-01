@@ -60,8 +60,12 @@ folly::coro::Task<Publisher::SubscribeResult> MoQLaneRouter::subscribe(
     auto origin = routing_.originNamespace
         ? routing_.originNamespace(request.fullTrackName.trackNamespace)
         : request.fullTrackName.trackNamespace;
+    auto abr = abr_;
+    if (routing_.initializationMode) {
+      abr.initializationMode = routing_.initializationMode(origin);
+    }
     manager = std::make_shared<MoQLaneManager>(
-        proxy_, std::move(origin), defaultMaxWait_, abr_);
+        proxy_, std::move(origin), defaultMaxWait_, std::move(abr));
     weak = manager;
   }
   std::shared_ptr<SwitchingPolicy> policy;

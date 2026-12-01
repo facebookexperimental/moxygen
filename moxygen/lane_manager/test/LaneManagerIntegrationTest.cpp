@@ -41,15 +41,6 @@ const std::string kCatalog = R"({"tracks":[
 {"name":"video1","role":"video","altGroup":0,"width":1920,"height":1080,"initRef":"v1"}],
 "initDataList":[{"id":"v0","data":"djA="},{"id":"v1","data":"djE="}]})";
 
-std::string initOf(const Extensions& extensions) {
-  for (const auto& extension : extensions.getMutableExtensions()) {
-    if (extension.type == kInitPropertyType) {
-      return extension.arrayValue->to<std::string>();
-    }
-  }
-  return "";
-}
-
 // Serves the catalog as object {0,0} and each lane live from group 41.
 class Origin : public Publisher {
  public:
@@ -204,7 +195,7 @@ class ObservedPublisher : public Publisher {
 struct Received {
   uint64_t group;
   uint64_t object;
-  std::string init;
+  std::string payload;
   bool operator==(const Received&) const = default;
 };
 
@@ -214,8 +205,9 @@ class Recorder : public ObjectReceiverCallback {
       std::optional<TrackAlias> /*trackAlias*/,
       const ObjectHeader& header,
       Payload payload) override {
-    received.push_back({header.group, header.id, initOf(header.extensions)});
     lastPayload = payload ? payload->to<std::string>() : "";
+    received.push_back({header.group, header.id, lastPayload});
+    EXPECT_TRUE(header.extensions.empty());
     return FlowControlState::UNBLOCKED;
   }
   void onObjectStatus(
@@ -488,8 +480,11 @@ class LaneManagerIntegrationTest : public testing::Test,
         recorder->received,
         virtualTrack
             ? (std::vector<Received>{
-                  {41, 0, "v0"}, {42, 0, ""}, {43, 0, ""}, {43, 1, ""}})
-            : (std::vector<Received>{{41, 0, ""}, {41, 1, ""}}));
+                  {41, 0, "v0x"},
+                  {42, 0, "v0x"},
+                  {43, 0, "v0first"},
+                  {43, 1, "tail"}})
+            : (std::vector<Received>{{41, 0, "first"}, {41, 1, "tail"}}));
     EXPECT_EQ(recorder->lastPayload, "tail");
     EXPECT_FALSE(recorder->reset);
   }
@@ -532,9 +527,13 @@ TEST_F(LaneManagerIntegrationTest, VirtualSubscribeServesTheLaneWithItsInit) {
     publishGroup("video0", 41, 2);
     CO_ASSERT_TRUE(
         co_await waitUntil([&] { return recorder->received.size() == 2; }));
+    publishGroup("video0", 42, 2);
+    CO_ASSERT_TRUE(
+        co_await waitUntil([&] { return recorder->received.size() == 4; }));
     EXPECT_EQ(
         recorder->received,
-        (std::vector<Received>{{41, 0, "v0"}, {41, 1, ""}}));
+        (std::vector<Received>{
+            {41, 0, "v0x"}, {41, 1, "x"}, {42, 0, "v0x"}, {42, 1, "x"}}));
   }));
 }
 
@@ -589,8 +588,9 @@ TEST_F(LaneManagerIntegrationTest, JoinsTheVirtualTrackOnAWarmLane) {
       return history->received.size() == 2 && live->received.size() == 1;
     }));
     EXPECT_EQ(
-        history->received, (std::vector<Received>{{41, 0, "v0"}, {41, 1, ""}}));
-    EXPECT_EQ(live->received, (std::vector<Received>{{42, 0, "v0"}}));
+        history->received,
+        (std::vector<Received>{{41, 0, "v0x"}, {41, 1, "x"}}));
+    EXPECT_EQ(live->received, (std::vector<Received>{{42, 0, "v0x"}}));
   }));
 }
 
@@ -620,7 +620,8 @@ TEST_F(LaneManagerIntegrationTest, SwitchesLanesAtAGroupBoundary) {
         co_await waitUntil([&] { return recorder->received.size() == 3; }));
     EXPECT_EQ(
         recorder->received,
-        (std::vector<Received>{{41, 0, "v0"}, {42, 0, ""}, {43, 0, "v1"}}));
+        (std::vector<Received>{
+            {41, 0, "v0x"}, {42, 0, "v0x"}, {43, 0, "v1x"}}));
   }));
 }
 
@@ -713,7 +714,7 @@ class TerminalLaneManagerIntegrationTest : public LaneManagerIntegrationTest {
         }
       } else if (end != StreamEnd::FinBeforeDone) {
         EXPECT_EQ(recorder->allDataReceived, 0);
-        EXPECT_EQ(recorder->payloads, (std::vector<std::string>{"x"}));
+        EXPECT_EQ(recorder->payloads, (std::vector<std::string>{"v0x"}));
         if (end == StreamEnd::ResetAfterDone) {
           source->reset(ResetStreamErrorCode::CANCELLED);
         } else {
@@ -735,11 +736,11 @@ class TerminalLaneManagerIntegrationTest : public LaneManagerIntegrationTest {
       EXPECT_EQ(policy->prepared, hold ? 1 : 0);
       if (end == StreamEnd::ResetAfterDone || end == StreamEnd::DrainTimeout) {
         EXPECT_EQ(recorder->errors, 1);
-        EXPECT_EQ(recorder->payloads, (std::vector<std::string>{"x"}));
+        EXPECT_EQ(recorder->payloads, (std::vector<std::string>{"v0x"}));
       } else {
         EXPECT_EQ(recorder->errors, 0);
         EXPECT_EQ(
-            recorder->payloads, (std::vector<std::string>{"x", "ABCDEF"}));
+            recorder->payloads, (std::vector<std::string>{"v0x", "v0ABCDEF"}));
       }
     }));
   }
@@ -800,7 +801,7 @@ TEST_F(
     publishGroup("video0", 41, 1);
     CO_ASSERT_TRUE(
         co_await waitUntil([&] { return live->received.size() == 1; }));
-    EXPECT_EQ(live->received, (std::vector<Received>{{41, 0, "v0"}}));
+    EXPECT_EQ(live->received, (std::vector<Received>{{41, 0, "v0x"}}));
 
     CO_ASSERT_TRUE(origin_->tracks.at("video0")
                        ->publishDone(

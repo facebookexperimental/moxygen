@@ -513,7 +513,9 @@ class ProxyServer : public MoQServer {
     }
     lane_manager::LaneManagerAbrOptions abr;
     abr.immutableCatalog = true;
-    abr.initializationFromCatalog = FLAGS_lane_manager_catalog_init_only;
+    abr.initializationMode = FLAGS_lane_manager_catalog_init_only
+        ? lane_manager::InitializationMode::PassThrough
+        : lane_manager::InitializationMode::PrependCatalogInit;
     abr.onOutcome =
         [id](const FullTrackName&, const lane_manager::SwitchOutcome& outcome) {
           XLOG(INFO) << "[LaneManager-PTM-Switch] session=" << id
