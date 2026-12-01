@@ -1083,4 +1083,63 @@ TEST_F(LaneManagerIntegrationTest, HeldStreamCancellationRemainsLocal) {
   }));
 }
 
+TEST_F(LaneManagerIntegrationTest, FormerLiveTrackEndDrainsItsAcceptedStream) {
+  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+    co_await startProxy();
+    auto outcome = std::make_shared<std::optional<SwitchOutcome>>();
+    auto commits = std::make_shared<size_t>(0);
+    LaneManagerAbrOptions abr;
+    abr.onOutcome = [outcome, commits](
+                        const FullTrackName&, const SwitchOutcome& next) {
+      *outcome = next;
+      if (next.kind == SwitchOutcome::Kind::Committed) {
+        ++*commits;
+      }
+    };
+    auto* viewer = co_await connectViewer(1, std::move(abr));
+    auto recorder = std::make_shared<Recorder>();
+    auto result = co_await viewer->client->subscribe(
+        liveSubscribe("r--abr-video"),
+        std::make_shared<ObjectReceiver>(ObjectReceiver::SUBSCRIBE, recorder));
+    CO_ASSERT_TRUE(result.hasValue());
+    handles_.push_back(std::move(result.value()));
+    CO_ASSERT_TRUE(
+        co_await waitUntil([&] { return origin_->tracks.contains("video1"); }));
+    auto& source = origin_->tracks.at("video0");
+    auto stream = source->beginSubgroup(41, 0, kDefaultPriority);
+    CO_ASSERT_TRUE(stream.hasValue());
+    CO_ASSERT_TRUE(stream.value()
+                       ->beginObject(0, 6, folly::IOBuf::copyBuffer("abcd"))
+                       .hasValue());
+    CO_ASSERT_TRUE(co_await waitUntil([&] {
+      return *outcome && (*outcome)->kind == SwitchOutcome::Kind::Prepared;
+    }));
+    publishGroup("video1", 42, 1);
+    CO_ASSERT_TRUE(
+        co_await waitUntil([&] { return recorder->received.size() == 1; }));
+    CO_ASSERT_TRUE(outcome->has_value());
+    CO_ASSERT_EQ(*commits, 1);
+    EXPECT_FALSE(recorder->reset);
+
+    CO_ASSERT_TRUE(source
+                       ->publishDone(
+                           {RequestID(0),
+                            PublishDoneStatusCode::TRACK_ENDED,
+                            0,
+                            "old source ended"})
+                       .hasValue());
+    EXPECT_FALSE(co_await waitUntil([&] { return recorder->reset; }))
+        << "TRACK_ENDED on the former live lane reset its incomplete forwarded object";
+    auto tail =
+        stream.value()->objectPayload(folly::IOBuf::copyBuffer("ef"), true);
+    EXPECT_TRUE(tail.hasValue());
+    EXPECT_TRUE(
+        co_await waitUntil([&] { return recorder->received.size() == 2; }));
+    EXPECT_EQ(
+        recorder->received,
+        (std::vector<Received>{{42, 0, "v1x"}, {41, 0, "v0abcdef"}}));
+    EXPECT_FALSE(recorder->end.has_value());
+  }));
+}
+
 }} // namespace moxygen::lane_manager

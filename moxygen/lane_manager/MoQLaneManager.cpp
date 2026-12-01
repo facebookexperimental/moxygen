@@ -579,6 +579,9 @@ struct MoQLaneManager::LaneEntry {
   folly::CancellationSource stopSource;
   std::optional<uint64_t> largestGroupWithDroppedSubgroups;
   bool retiring{false};
+  bool removalRequested{false};
+  bool cleanupScheduled{false};
+  size_t openSubgroups{0};
 };
 
 struct MoQLaneManager::SubscriptionSet
@@ -631,6 +634,8 @@ struct MoQLaneManager::SubscriptionSet
   LanePtr findLane(std::string_view name) const;
   bool isCurrentLane(const LanePtr& entry) const;
   LanePtr subscribeLane(MoQLaneManager& manager, std::string name);
+  void drainLane(const LanePtr& entry);
+  void finishLaneDrain(const LanePtr& entry);
   void unsubscribeLane(LanePtr expected);
   void unsubscribeAllLanes();
   void retireLane(MoQLaneManager& manager, LanePtr entry);
@@ -899,7 +904,8 @@ class MoQLaneManager::LaneConsumer : public TrackConsumerFilter {
           set.removedLaneDeadline ||
           std::any_of(
               set.laneSubs.begin(), set.laneSubs.end(), [](const auto& entry) {
-                return !entry.second->subscription->ended() &&
+                return !entry.second->removalRequested &&
+                    !entry.second->subscription->ended() &&
                     entry.second->subscription->state() !=
                     ManagedSubscription::State::Stopped;
               })) {
@@ -982,14 +988,21 @@ MoQLaneManager::SubscriptionSet::subscribeLane(
     if (!entry->retiring) {
       return entry;
     }
+    const auto state = entry->subscription->state();
+    const bool recoveringWithStreams = entry->removalRequested &&
+        entry->openSubgroups != 0 &&
+        (state == ManagedSubscription::State::Pending ||
+         state == ManagedSubscription::State::RetryWaiting);
     XLOG(DBG1) << "[lane_manager] " << owner->broadcast_.describe()
                << " reconcileAction=reappeared lane=" << name
-               << " virtualRequest=" << requestID
-               << " reuse=" << entry->subscription->ready();
-    if (entry->subscription->ready()) {
+               << " virtualRequest=" << requestID << " reuse="
+               << (entry->subscription->ready() || recoveringWithStreams);
+    if (entry->subscription->ready() || recoveringWithStreams) {
       entry->retiring = false;
+      entry->removalRequested = false;
       entry->subscription->setRetryEnabled(true);
-      if (switcher && switcher->liveLane() == entry->name) {
+      if (switcher && switcher->liveLane() == entry->name &&
+          entry->subscription->ready()) {
         currentLaneState = CurrentLaneState::Available;
       }
       return entry;
@@ -1015,6 +1028,43 @@ MoQLaneManager::SubscriptionSet::subscribeLane(
              << " virtualRequest=" << requestID;
   co_withExecutor(&executor, startSubscription(owner, self, entry)).start();
   return entry;
+}
+
+void MoQLaneManager::SubscriptionSet::drainLane(const LanePtr& entry) {
+  if (!isCurrentLane(entry)) {
+    return;
+  }
+  if (auto owner = entry->manager.lock()) {
+    XLOG(DBG1) << "[lane_manager] " << owner->broadcast_.describe()
+               << " reconcileAction="
+               << (entry->openSubgroups == 0 ? "removed" : "draining")
+               << " lane=" << entry->name << " virtualRequest=" << requestID
+               << " openSubgroups=" << entry->openSubgroups;
+  }
+  if (entry->openSubgroups == 0) {
+    unsubscribeLane(entry);
+    return;
+  }
+  entry->removalRequested = true;
+  if (entry->subscription->ready()) {
+    entry->subscription->setRetryEnabled(false);
+  }
+}
+
+void MoQLaneManager::SubscriptionSet::finishLaneDrain(const LanePtr& entry) {
+  if (closed || !isCurrentLane(entry) || !entry->removalRequested ||
+      entry->openSubgroups != 0 || entry->cleanupScheduled) {
+    return;
+  }
+  entry->cleanupScheduled = true;
+  // The upstream forwarder still owns this subgroup during its FIN callback.
+  executor.add([self = shared_from_this(), entry] {
+    entry->cleanupScheduled = false;
+    if (!self->closed && self->isCurrentLane(entry) &&
+        entry->removalRequested && entry->openSubgroups == 0) {
+      self->unsubscribeLane(entry);
+    }
+  });
 }
 
 void MoQLaneManager::SubscriptionSet::unsubscribeLane(LanePtr expected) {
@@ -1081,10 +1131,7 @@ void MoQLaneManager::SubscriptionSet::retireLane(
     entry->subscription->setRetryEnabled(false);
     return;
   }
-  XLOG(DBG1) << "[lane_manager] " << owner->broadcast_.describe()
-             << " reconcileAction=removed lane=" << entry->name
-             << " virtualRequest=" << requestID;
-  unsubscribeLane(std::move(entry));
+  drainLane(entry);
 }
 
 void MoQLaneManager::SubscriptionSet::reconcile(
@@ -1856,7 +1903,7 @@ MoQLaneManager::beginSubgroup(
     return folly::makeUnexpected(
         MoQPublishError(MoQPublishError::CANCELLED, "unsubscribed"));
   }
-  if (set.draining) {
+  if (set.draining || lane->removalRequested) {
     auto dropped = std::make_shared<HeldSubgroup>(
         set.stopSource.getToken(), set.holdBudget, [](const MoQPublishError&) {
         });
@@ -1933,7 +1980,8 @@ MoQLaneManager::beginSubgroup(
                 *held - Clock::now())));
   }
   if (action == SwitchExecutor::Action::Forward) {
-    return forwardSubgroup(set, set.init, group, subgroup, priority, options);
+    return forwardSubgroup(
+        set, lane, set.init, group, subgroup, priority, options);
   }
   auto consumer = std::make_shared<HeldSubgroup>(
       folly::cancellation_token_merge(
@@ -1961,6 +2009,7 @@ MoQLaneManager::beginSubgroup(
 folly::Expected<std::shared_ptr<SubgroupConsumer>, MoQPublishError>
 MoQLaneManager::forwardSubgroup(
     SubscriptionSet& set,
+    const std::shared_ptr<LaneEntry>& lane,
     std::shared_ptr<const folly::IOBuf> init,
     uint64_t group,
     uint64_t subgroup,
@@ -1972,13 +2021,20 @@ MoQLaneManager::forwardSubgroup(
     return opened;
   }
   ++set.openSubgroups;
+  ++lane->openSubgroups;
   return std::make_shared<ForwardedSubgroup>(
       std::move(opened.value()),
-      [weak = weak_from_this(), weakSet = set.weak_from_this()] {
+      [weak = weak_from_this(),
+       weakSet = set.weak_from_this(),
+       weakLane = std::weak_ptr(lane)] {
         auto manager = weak.lock();
         auto current = weakSet.lock();
         if (manager && current) {
           --current->openSubgroups;
+          if (auto entry = weakLane.lock()) {
+            --entry->openSubgroups;
+            current->finishLaneDrain(entry);
+          }
           manager->finishDrain(*current);
         }
       });
@@ -2101,8 +2157,8 @@ void MoQLaneManager::updateRemovedLaneWait(SubscriptionSet& set) {
     return;
   }
   const auto live = set.findLane(set.switcher->liveLane());
-  bool usable =
-      live && (live->subscription->ready() || live->subscription->trackEnded());
+  bool usable = live && !live->removalRequested &&
+      (live->subscription->ready() || live->subscription->trackEnded());
   if (!usable) {
     if (const auto* lanes = catalog_.switchingSet(set.role)) {
       const auto execution = makeExecutionMetadata(set, *lanes);
@@ -2226,10 +2282,7 @@ void MoQLaneManager::laneEnded(
   if (!isCurrent(set) || set.closed || set.failed || !set.isCurrentLane(lane)) {
     return;
   }
-  XLOG(DBG1) << "[lane_manager] " << broadcast_.describe()
-             << " reconcileAction=removed lane=" << lane->name
-             << " virtualRequest=" << set.requestID;
-  set.unsubscribeLane(lane);
+  set.drainLane(lane);
   if (isCurrent(set) && !set.closed && !set.failed && set.track) {
     set.selectedGroup.reset();
     select(set);
@@ -2282,6 +2335,7 @@ void MoQLaneManager::applyOutcomes(SubscriptionSet& set) {
           set.isCurrentLane(lane)) {
         auto opened = forwardSubgroup(
             set,
+            lane,
             replayInit,
             outcome.group,
             held.subgroup,
@@ -2302,10 +2356,7 @@ void MoQLaneManager::applyOutcomes(SubscriptionSet& set) {
       const auto previous = set.findLane(outcome.fromLane);
       if (previous && previous->retiring &&
           previous->name != set.switcher->liveLane()) {
-        XLOG(DBG1) << "[lane_manager] " << broadcast_.describe()
-                   << " reconcileAction=removed lane=" << previous->name
-                   << " virtualRequest=" << set.requestID;
-        set.unsubscribeLane(previous);
+        set.drainLane(previous);
       }
     }
     if (!isCurrent(set) || set.closed || set.failed) {
