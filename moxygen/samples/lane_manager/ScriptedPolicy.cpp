@@ -29,7 +29,7 @@ std::optional<lane_manager::SwitchPlan> ScriptedPolicy::select(
   if (set.lanes.empty()) {
     return std::nullopt;
   }
-  if (currentLaneState == lane_manager::CurrentLaneState::Unavailable) {
+  if (lane_manager::requiresReplacement(currentLaneState)) {
     for (const auto& lane : set.lanes) {
       if (lane.trackName != liveLane) {
         return lane_manager::SwitchPlan{

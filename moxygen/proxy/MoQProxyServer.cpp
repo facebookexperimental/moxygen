@@ -295,7 +295,7 @@ class ConfiguredStartPolicy : public lane_manager::SwitchingPolicy {
       uint64_t,
       lane_manager::Clock::time_point,
       lane_manager::CurrentLaneState currentLaneState) override {
-    if (currentLaneState != lane_manager::CurrentLaneState::Unavailable) {
+    if (!lane_manager::requiresReplacement(currentLaneState)) {
       return std::nullopt;
     }
     if (lane_ != liveLane && set.find(lane_)) {
