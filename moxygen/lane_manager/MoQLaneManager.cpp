@@ -575,6 +575,7 @@ struct MoQLaneManager::LaneEntry {
   const std::string name;
   std::shared_ptr<ManagedSubscription> subscription;
   folly::CancellationSource stopSource;
+  std::optional<uint64_t> largestGroupWithDroppedSubgroups;
   bool retiring{false};
 };
 
@@ -1885,11 +1886,16 @@ MoQLaneManager::beginSubgroup(
       switcher.onLaneUnavailable(name, now);
     }
   }
+  const bool groupAvailable = !lane->largestGroupWithDroppedSubgroups ||
+      group > *lane->largestGroupWithDroppedSubgroups;
   const auto action = eligible && !(set.track && liveTrackEnded(set))
-      ? switcher.onGroup(name, group, now)
+      ? switcher.onGroup(name, group, now, groupAvailable)
       : SwitchExecutor::Action::Drop;
   if (action == SwitchExecutor::Action::Forward) {
     set.liveGroup = std::max(group, set.liveGroup.value_or(group));
+  } else if (action == SwitchExecutor::Action::Drop) {
+    lane->largestGroupWithDroppedSubgroups =
+        std::max(group, lane->largestGroupWithDroppedSubgroups.value_or(group));
   }
   applyOutcomes(set);
   if (!isCurrent(set) || set.closed || set.failed || !set.isCurrentLane(lane)) {

@@ -47,7 +47,12 @@ class SwitchExecutor {
   bool plan(const SwitchingSet& set, const SwitchPlan& plan, uint64_t group);
 
   // A group older than the newest one sent is dropped, whatever its lane.
-  Action onGroup(std::string_view lane, uint64_t group, Clock::time_point now);
+  // `groupAvailable` is false if earlier subgroups may have been discarded.
+  Action onGroup(
+      std::string_view lane,
+      uint64_t group,
+      Clock::time_point now,
+      bool groupAvailable = true);
 
   // The deadline passed; the held group is to be sent.
   void onDeadline(Clock::time_point now);
