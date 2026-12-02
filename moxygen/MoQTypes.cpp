@@ -134,6 +134,26 @@ PublishDoneStatusCode fromWirePublishDoneStatusCode(
   return static_cast<PublishDoneStatusCode>(statusCode);
 }
 
+ResetStreamErrorCode appResetStreamErrorCode(ResetStreamErrorCode code) {
+  switch (code) {
+    case ResetStreamErrorCode::INTERNAL_ERROR:
+    case ResetStreamErrorCode::CANCELLED:
+    case ResetStreamErrorCode::EXPIRED_AUTH_TOKEN:
+    case ResetStreamErrorCode::EXCESSIVE_LOAD:
+    case ResetStreamErrorCode::MALFORMED_TRACK:
+      return code;
+    case ResetStreamErrorCode::DELIVERY_TIMEOUT:
+    case ResetStreamErrorCode::SESSION_CLOSED:
+    case ResetStreamErrorCode::GOING_AWAY:
+    case ResetStreamErrorCode::TOO_FAR_BEHIND:
+    case ResetStreamErrorCode::UNKNOWN_OBJECT_STATUS:
+      break;
+  }
+  XLOG(DBG1) << "Application cancel code=" << folly::to_underlying(code)
+             << " sent as INTERNAL_ERROR";
+  return ResetStreamErrorCode::INTERNAL_ERROR;
+}
+
 uint32_t toWireResetStreamErrorCode(
     ResetStreamErrorCode errorCode,
     uint64_t negotiatedVersion) {

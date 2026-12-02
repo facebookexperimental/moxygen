@@ -175,6 +175,10 @@ ResetStreamErrorCode fromWireResetStreamErrorCode(
     uint32_t errorCode,
     uint64_t negotiatedVersion);
 
+// The code for a cancel or end that an application asked for. Codes that
+// describe one session or stream become INTERNAL_ERROR.
+ResetStreamErrorCode appResetStreamErrorCode(ResetStreamErrorCode code);
+
 enum class FrameType : uint64_t {
   SUBSCRIBE_UPDATE = 2,
   REQUEST_UPDATE = 2,
@@ -1422,6 +1426,7 @@ struct SubscribeOk {
 
 struct Unsubscribe {
   RequestID requestID;
+  ResetStreamErrorCode errorCode{ResetStreamErrorCode::CANCELLED};
 };
 
 struct PublishDone {
@@ -1463,6 +1468,7 @@ struct PublishNamespace {
 
 struct PublishNamespaceDone {
   std::optional<RequestID> requestID;
+  ResetStreamErrorCode errorCode{ResetStreamErrorCode::CANCELLED};
 };
 
 struct PublishNamespaceCancel {
@@ -1582,6 +1588,7 @@ std::pair<const StandaloneFetch*, const JoiningFetch*> fetchType(
 
 struct FetchCancel {
   RequestID requestID;
+  ResetStreamErrorCode errorCode{ResetStreamErrorCode::CANCELLED};
 };
 
 struct FetchOk {
@@ -1638,6 +1645,7 @@ struct Namespace {
 
 struct UnsubscribeNamespace {
   std::optional<RequestID> requestID;
+  ResetStreamErrorCode errorCode{ResetStreamErrorCode::CANCELLED};
 };
 
 struct RequestOk {

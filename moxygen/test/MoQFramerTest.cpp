@@ -400,6 +400,26 @@ TEST_P(MoQFramerTest, ResetStreamErrorCodesUseNegotiatedVersion) {
   }
 }
 
+TEST(MoQTypesTest, AppResetStreamErrorCode) {
+  for (auto code :
+       {ResetStreamErrorCode::INTERNAL_ERROR,
+        ResetStreamErrorCode::CANCELLED,
+        ResetStreamErrorCode::EXPIRED_AUTH_TOKEN,
+        ResetStreamErrorCode::EXCESSIVE_LOAD,
+        ResetStreamErrorCode::MALFORMED_TRACK}) {
+    EXPECT_EQ(appResetStreamErrorCode(code), code);
+  }
+  for (auto code :
+       {ResetStreamErrorCode::DELIVERY_TIMEOUT,
+        ResetStreamErrorCode::SESSION_CLOSED,
+        ResetStreamErrorCode::GOING_AWAY,
+        ResetStreamErrorCode::TOO_FAR_BEHIND,
+        ResetStreamErrorCode::UNKNOWN_OBJECT_STATUS}) {
+    EXPECT_EQ(
+        appResetStreamErrorCode(code), ResetStreamErrorCode::INTERNAL_ERROR);
+  }
+}
+
 TEST_P(MoQFramerTest, WebTransportResetCodes) {
   EXPECT_EQ(
       fromWireResetStreamErrorCode(
