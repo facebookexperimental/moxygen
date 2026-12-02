@@ -6,6 +6,7 @@
 
 #include "moxygen/MoQSession.h"
 #include <folly/Chrono.h>
+#include <folly/Random.h>
 #include <folly/concurrency/ProcessLocalUniqueId.h>
 #include <folly/container/F14Set.h>
 #include <folly/coro/Baton.h>
@@ -3708,6 +3709,7 @@ void MoQSession::start() {
 void MoQSession::setLogger(const std::shared_ptr<MLogger>& logger) {
   logger_ = logger;
   if (logger_) {
+    logger_->setMLogSessionId(mlogSessionId());
     logger_->setNegotiatedMoQVersion(negotiatedVersion_);
   }
   moqFrameWriter_.setFrameObserver(logger_);
@@ -9611,6 +9613,13 @@ MoQSession::RequestContext MoQSession::getRequestContext() {
 SessionId MoQSession::makeSessionId() {
   // Never returns 0, which is what kUnsetSessionId relies on.
   return SessionId(folly::processLocalUniqueId());
+}
+
+uint64_t MoQSession::mlogSessionId() {
+  if (!mlogSessionId_) {
+    mlogSessionId_ = folly::Random::secureRand64();
+  }
+  return *mlogSessionId_;
 }
 
 GroupOrder MoQSession::resolveGroupOrder(

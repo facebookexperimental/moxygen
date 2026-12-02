@@ -38,6 +38,16 @@ moxygen_add_library(moxygen_proxy_moq_group_cache
     moxygen_proxy_cache_moq_cache_types
     moxygen_proxy_cache_moq_cached_group
     moxygen_proxy_cache_moq_id_intervals
+    Folly::folly_expected
+    Folly::folly_function
+)
+
+moxygen_add_library(moxygen_proxy_moq_fetch_cache_writer
+  SRCS
+    MoQFetchCacheWriter.cpp
+  EXPORTED_DEPS
+    moxygen_moq_streaming_obj_receiver
+    moxygen_proxy_moq_group_cache
     Folly::folly_function
 )
 
@@ -78,19 +88,20 @@ moxygen_add_library(moxygen_proxy_moq_upstream_handoff_arbiter
 
 moxygen_add_library(moxygen_proxy_moq_proxy_track
   SRCS
-    MoQProxyTrackObserver.cpp
     MoQProxyTrack.cpp
+    MoQProxyTrackObserver.cpp
   DEPS
     moxygen_events_moq_executor
     moxygen_moq_location
+    moxygen_proxy_moq_fetch_cache_writer
     moxygen_relay_moq_forwarder
     Folly::folly_coro_current_executor
+    Folly::folly_coro_invoke
     Folly::folly_coro_result
     Folly::folly_coro_sleep
     Folly::folly_coro_with_cancellation
     Folly::folly_io_async_request_context
     Folly::folly_logging_logging
-    Folly::folly_scope_guard
     fmt::fmt
   EXPORTED_DEPS
     moxygen_moq
@@ -100,11 +111,13 @@ moxygen_add_library(moxygen_proxy_moq_proxy_track
     moxygen_proxy_moq_upstream_goaways
     moxygen_proxy_moq_upstream_handoff_arbiter
     moxygen_proxy_moq_upstream_provider
+    moxygen_stats_moq_proxy_stats
     Folly::folly_cancellation_token
-    Folly::folly_executor
     Folly::folly_coro_shared_promise
     Folly::folly_coro_task
+    Folly::folly_executor
     Folly::folly_expected
+    Folly::folly_scope_guard
 )
 
 moxygen_add_library(moxygen_proxy_moq_proxy
@@ -112,6 +125,7 @@ moxygen_add_library(moxygen_proxy_moq_proxy
     MoQProxy.cpp
   DEPS
     moxygen_moq_consumers
+    moxygen_proxy_moq_fetch_cache_writer
     moxygen_proxy_moq_join_replay
     Folly::folly_coro_current_executor
     Folly::folly_coro_invoke

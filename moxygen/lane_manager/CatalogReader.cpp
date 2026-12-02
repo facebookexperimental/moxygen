@@ -237,7 +237,9 @@ CatalogReader::~CatalogReader() {
   close();
 }
 
-folly::coro::Task<bool> CatalogReader::subscribe(RequestID requestID) {
+folly::coro::Task<bool> CatalogReader::subscribe(
+    RequestID requestID,
+    TrackRequestParameters params) {
   auto acquisition = acquisition_;
   const auto wait = firstCatalogWait_;
   if (acquisition->closed) {
@@ -246,29 +248,28 @@ folly::coro::Task<bool> CatalogReader::subscribe(RequestID requestID) {
   if (!acquisition->opened) {
     acquisition->opened = true;
     if (mode_ == Mode::ImmutableSnapshot) {
+      Fetch fetch(
+          requestID, track_, AbsoluteLocation{0, 0}, AbsoluteLocation{0, 1});
+      for (const auto& param : params) {
+        (void)fetch.params.insertParam(param);
+      }
       folly::coro::co_withExecutor(
           co_await folly::coro::co_current_executor,
           folly::coro::co_withCancellation(
               acquisition->cancelled.getToken(),
-              fetchSnapshot(
-                  proxy_,
-                  acquisition,
-                  callback_,
-                  Fetch(
-                      requestID,
-                      track_,
-                      AbsoluteLocation{0, 0},
-                      AbsoluteLocation{0, 1}))))
+              fetchSnapshot(proxy_, acquisition, callback_, std::move(fetch))))
           .start();
     } else {
-      startSubscription(requestID);
+      startSubscription(requestID, params);
     }
   }
   co_await folly::coro::timeout(acquisition->ready.getFuture(), wait);
   co_return !acquisition->closed;
 }
 
-void CatalogReader::startSubscription(RequestID requestID) {
+void CatalogReader::startSubscription(
+    RequestID requestID,
+    const TrackRequestParameters& params) {
   auto acquisition = acquisition_;
   auto& executor = *MoQSession::getRequestContext().executor;
   auto request = SubscribeRequest::make(
@@ -278,6 +279,9 @@ void CatalogReader::startSubscription(RequestID requestID) {
       /*forward=*/true,
       LocationFilter::nextObject());
   request.requestID = requestID;
+  for (const auto& param : params) {
+    (void)request.params.insertParam(param);
+  }
   acquisition->subscription = std::make_shared<ManagedSubscription>(
       proxy_,
       std::move(request),

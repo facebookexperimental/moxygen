@@ -46,7 +46,7 @@ class SwitchExecutor {
   // another codec family, or the wait is negative.
   bool plan(const SwitchingSet& set, const SwitchPlan& plan, uint64_t group);
 
-  // A group older than the newest one sent is dropped, whatever its lane.
+  // A group older than the newest one sent before this call is dropped.
   // `groupAvailable` is false if earlier subgroups may have been discarded.
   Action onGroup(
       std::string_view lane,

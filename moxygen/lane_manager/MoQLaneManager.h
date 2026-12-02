@@ -155,6 +155,7 @@ class MoQLaneManager : public std::enable_shared_from_this<MoQLaneManager> {
   folly::Expected<std::shared_ptr<SubgroupConsumer>, MoQPublishError>
   forwardSubgroup(
       SubscriptionSet& set,
+      const std::shared_ptr<LaneEntry>& lane,
       std::shared_ptr<const folly::IOBuf> init,
       uint64_t group,
       uint64_t subgroup,

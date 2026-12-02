@@ -47,7 +47,10 @@ class CatalogReader {
   // Every call completes once the first catalog is read, or with false when
   // acquisition fails, the request ends, or the reader is closed. Throws
   // folly::FutureTimeout if no catalog arrives within `firstCatalogWait`.
-  folly::coro::Task<bool> subscribe(RequestID requestID);
+  folly::coro::Task<bool> subscribe(
+      RequestID requestID,
+      TrackRequestParameters params = TrackRequestParameters{
+          FrameType::SUBSCRIBE});
   // The acquisition's terminal FETCH error, shared by all callers.
   std::optional<FetchError> error() const;
   void close();
@@ -76,7 +79,9 @@ class CatalogReader {
       const MediaCatalog& catalog,
       std::string_view role,
       std::optional<CohortSelection>& selection);
-  void startSubscription(RequestID requestID);
+  void startSubscription(
+      RequestID requestID,
+      const TrackRequestParameters& params);
   static folly::coro::Task<void> fetchInitialCatalog(
       std::shared_ptr<Acquisition> acquisition,
       std::shared_ptr<Callback> callback,

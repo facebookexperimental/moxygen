@@ -302,6 +302,9 @@ class MLogger : public MoQFrameObserver {
   void setLocalAddress(const folly::SocketAddress& localAddress);
   void setNegotiatedMoQVersion(uint64_t version);
   void setExperiments(const std::vector<std::string>& experiments);
+  void setMLogSessionId(uint64_t id) {
+    mlogSessionId_ = id;
+  }
 
  protected:
   size_t pendingDataStreamCount() const {
@@ -319,6 +322,7 @@ class MLogger : public MoQFrameObserver {
   std::optional<folly::SocketAddress> peerAddress_;
   std::optional<folly::SocketAddress> localAddress_;
   std::optional<uint64_t> negotiatedMoQVersion_;
+  std::optional<uint64_t> mlogSessionId_;
   std::vector<std::string> experiments_;
 
   // Log Formatting (protected for subclass access)

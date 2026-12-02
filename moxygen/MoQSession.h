@@ -216,6 +216,8 @@ class MoQSession : public Subscriber,
     return id_;
   }
 
+  uint64_t mlogSessionId();
+
   // Unique within the process, so a forwarder subscriber that is not a session
   // can use one as its key.
   static SessionId makeSessionId();
@@ -1042,6 +1044,7 @@ class MoQSession : public Subscriber,
   void handleDatagram(std::unique_ptr<folly::IOBuf> datagram) noexcept;
 
   const SessionId id_{makeSessionId()};
+  std::optional<uint64_t> mlogSessionId_;
 
   folly::coro::Task<void> controlWriteLoop(
       proxygen::WebTransport::StreamWriteHandle* writeHandle);

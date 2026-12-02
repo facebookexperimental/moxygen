@@ -44,6 +44,24 @@ const std::string kBbbCatalog = R"({"tracks":[
 {"name":"video0","role":"video","altGroup":0,"width":320,"height":176},
 {"name":"audio0","role":"audio","samplerate":48000}]})";
 
+TrackRequestParameters requestMetadata() {
+  TrackRequestParameters params{FrameType::SUBSCRIBE};
+  (void)params.insertParam(
+      Parameter{
+          static_cast<uint64_t>(TrackRequestParamKey::AUTHORIZATION_TOKEN),
+          AuthToken{0, "catalog-token", true}});
+  (void)params.insertParam(
+      Parameter{
+          static_cast<uint64_t>(TrackRequestParamKey::DELIVERY_TIMEOUT), 100});
+  return params;
+}
+
+void expectFetchMetadata(const TrackRequestParameters& params) {
+  EXPECT_EQ(params.getFrameType(), FrameType::FETCH);
+  ASSERT_EQ(params.size(), 1);
+  EXPECT_EQ(params.at(0).asAuthToken.tokenValue, "catalog-token");
+}
+
 std::vector<std::string> names(const SwitchingSet* set) {
   std::vector<std::string> result;
   result.reserve(set->lanes.size());
@@ -71,6 +89,7 @@ class CatalogReaderTest : public testing::Test {
   void recordAttempt(const SubscribeRequest& request) {
     EXPECT_EQ(request.fullTrackName.trackName, "catalog");
     EXPECT_EQ(request.requestID, kRequestID);
+    subscribeParams_ = request.params;
     subscribeSessions_.push_back(MoQSession::getRequestContext().sessionId);
     if (!attemptStarted_.isFulfilled()) {
       attemptStarted_.setValue();
@@ -115,9 +134,10 @@ class CatalogReaderTest : public testing::Test {
   // Answers the joining FETCH with `catalog`, or fails it.
   void expectFetch(const std::optional<std::string>& catalog) {
     EXPECT_CALL(*publisher_, fetch(_, _))
-        .WillOnce([catalog](
+        .WillOnce([this, catalog](
                       const Fetch& fetch,
                       std::shared_ptr<FetchConsumer> consumer) {
+          fetchParams_ = fetch.params;
           EXPECT_EQ(
               std::get<JoiningFetch>(fetch.args).joiningRequestID, kRequestID);
           if (!catalog) {
@@ -153,12 +173,30 @@ class CatalogReaderTest : public testing::Test {
   CatalogReader reader_{publisher_, kBroadcast};
   std::shared_ptr<TrackConsumer> live_;
   std::shared_ptr<MockSubscriptionHandle> subscription_;
+  std::optional<TrackRequestParameters> subscribeParams_;
+  std::optional<TrackRequestParameters> fetchParams_;
   std::vector<SessionId> subscribeSessions_;
   std::vector<PublishDoneStatusCode> terminalStatuses_;
   folly::coro::SharedPromise<void> attemptStarted_;
   uint64_t group_{0};
   size_t updateCount_{0};
 };
+
+TEST_F(CatalogReaderTest, LiveCatalogCopiesCompatibleRequestMetadata) {
+  expectSubscribe();
+  expectFetch(kFbmsCatalog);
+
+  ASSERT_TRUE(run(reader_.subscribe(kRequestID, requestMetadata())));
+
+  ASSERT_TRUE(subscribeParams_);
+  EXPECT_EQ(subscribeParams_->getFrameType(), FrameType::SUBSCRIBE);
+  ASSERT_EQ(subscribeParams_->size(), 2);
+  EXPECT_EQ(subscribeParams_->at(0).asAuthToken.tokenValue, "catalog-token");
+  EXPECT_EQ(subscribeParams_->at(1).asUint64, 100);
+  ASSERT_TRUE(fetchParams_);
+  expectFetchMetadata(*fetchParams_);
+  EXPECT_TRUE(run(reader_.subscribe(RequestID(8))));
+}
 
 TEST_F(CatalogReaderTest, ImmutableSnapshotDoesNotSubscribeToTheClientCatalog) {
   CatalogReader reader{
@@ -174,11 +212,14 @@ TEST_F(CatalogReaderTest, ImmutableSnapshotDoesNotSubscribeToTheClientCatalog) {
                     std::shared_ptr<FetchConsumer> consumer) {
         EXPECT_TRUE(std::holds_alternative<StandaloneFetch>(fetch.args));
         EXPECT_EQ(fetch.fullTrackName, (FullTrackName{kBroadcast, "catalog"}));
+        expectFetchMetadata(fetch.params);
         consumer->object(0, 0, 0, folly::IOBuf::copyBuffer(kFbmsCatalog));
         consumer->endOfFetch();
         return folly::coro::makeTask<Publisher::FetchResult>(handle);
       });
-  EXPECT_TRUE(folly::coro::blockingWait(reader.subscribe(kRequestID)));
+  EXPECT_TRUE(
+      folly::coro::blockingWait(
+          reader.subscribe(kRequestID, requestMetadata())));
   EXPECT_TRUE(folly::coro::blockingWait(reader.subscribe(kRequestID)));
   ASSERT_NE(reader.switchingSet(Role::Video), nullptr);
   EXPECT_EQ(

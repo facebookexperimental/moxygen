@@ -15,7 +15,6 @@ moxygen_add_library(moxygen_moq_versions
 
 moxygen_add_library(moxygen_moq_types
   SRCS
-    MoQTrackStats.cpp
     MoQTypes.cpp
   DEPS
     moxygen_moq_versions
@@ -46,10 +45,10 @@ moxygen_add_library(moxygen_moq_timestamp
   DEPS
     moxygen_moq_varint
     Folly::folly_cpp_attributes
+    Folly::folly_io_iobuf
   EXPORTED_DEPS
     moxygen_moq_types
     Folly::folly_expected
-    Folly::folly_io_iobuf
 )
 
 moxygen_add_library(moxygen_moq_framer
@@ -65,6 +64,7 @@ moxygen_add_library(moxygen_moq_framer
     mvfst::mvfst_codec_types
     mvfst::mvfst_exception
     mvfst::mvfst_folly_utils
+    Folly::folly_container_f14_hash
     Folly::folly_io_iobuf
     Folly::folly_logging_logging
 )
@@ -89,16 +89,20 @@ moxygen_add_library(moxygen_moq
     BidiStreamControl.cpp
     FillFetch.cpp
     MoQSession.cpp
+    MoQTrackStats.cpp
     UniStreamQueue.cpp
   DEPS
     moxygen_events_moq_delivery_timeout_manager
+    moxygen_moq_location
     mvfst::mvfst_common_circular_deque
     Folly::folly_chrono
     Folly::folly_concurrency_process_local_unique_id
     Folly::folly_coro_baton
     Folly::folly_coro_collect
+    Folly::folly_coro_detach_on_cancel
     Folly::folly_coro_future_util
     Folly::folly_coro_shared_promise
+    Folly::folly_random
     Folly::folly_utility
   EXPORTED_DEPS
     moxygen_events_moq_delivery_timer
@@ -106,8 +110,10 @@ moxygen_add_library(moxygen_moq
     moxygen_mlog_mlogger
     moxygen_moq_codec
     moxygen_moq_consumers
+    moxygen_moq_framer
     moxygen_moq_types
     moxygen_stats_moq_stats
+    moxygen_util_recent_group_window
     proxygen::proxygen_http_webtransport
     mvfst::mvfst_config
     mvfst::mvfst_priority_http_priority_queue
@@ -118,6 +124,7 @@ moxygen_add_library(moxygen_moq
     Folly::folly_coro_task
     Folly::folly_coro_timeout
     Folly::folly_executor
+    Folly::folly_expected
     Folly::folly_function
     Folly::folly_futures_core
     Folly::folly_io_iobuf
@@ -158,9 +165,11 @@ moxygen_add_library(moxygen_moq_server_base
     moxygen_moq_versions
     Folly::folly_coro_baton
     Folly::folly_logging_logging
+    Folly::folly_scope_guard
   EXPORTED_DEPS
     moxygen_mlog_mlogger_factory
     moxygen_moq
+    moxygen_stats_moq_stats
 )
 
 moxygen_add_library(moxygen_moq_server
@@ -324,17 +333,16 @@ moxygen_add_library(moxygen_moq_webtransport_client
   SRCS
     MoQWebTransportClient.cpp
   DEPS
-    proxygen::proxygen_http_header_constants
     proxygen::proxygen_http_hq_connector
     proxygen::proxygen_http_session_quic_protocol_info
     proxygen::proxygen_http_webtransport_httpwebtransport
     mvfst::mvfst_common_address_quic_socket_address_bridge
     Folly::folly_string
   EXPORTED_DEPS
-    Folly::folly_network_address
     moxygen_events_moq_folly_executor_impl
     moxygen_moqclient
     proxygen::proxygen_http_session_http_transaction
+    Folly::folly_network_address
 )
 
 moxygen_add_library(moxygen_moq_token_cache
@@ -350,6 +358,7 @@ moxygen_add_library(moxygen_moq_token_cache
 moxygen_add_library(moxygen_moq_obj_receiver
   EXPORTED_DEPS
     moxygen_moq_consumers
+    Folly::folly_function
     Folly::folly_logging_logging
 )
 
