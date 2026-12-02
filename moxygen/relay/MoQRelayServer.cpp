@@ -48,6 +48,11 @@ DEFINE_bool(
     false,
     "Listen on QMUX-on-TCP (TLS via Fizz is mandatory). May be combined with "
     "--quic for dual-stack.");
+DEFINE_uint64(
+    txn_timeout_ms,
+    0,
+    "Idle timeout for HTTP/3 transactions, WebTransport sessions included, in "
+    "ms. 0 = none: the QUIC idle timeout ends a session whose peer is gone.");
 DEFINE_bool(
     rank_oldest_first_groups,
     false,
@@ -56,6 +61,14 @@ DEFINE_bool(
 
 namespace {
 using namespace moxygen;
+
+// MoQServer ignores a non-positive txnTimeout, so "none" is a year.
+std::chrono::milliseconds txnTimeout() {
+  if (FLAGS_txn_timeout_ms == 0) {
+    return std::chrono::hours(24 * 365);
+  }
+  return std::chrono::milliseconds(FLAGS_txn_timeout_ms);
+}
 
 template <typename ServerBase>
 class RelayServerImpl : public ServerBase {
@@ -130,7 +143,8 @@ int main(int argc, char* argv[]) {
         relay,
         std::move(fizzContext),
         FLAGS_endpoint,
-        MoQServer::Options{.transportSettings = ts});
+        MoQServer::Options{
+            .transportSettings = ts, .txnTimeout = txnTimeout()});
     servers.push_back(quicServer);
   }
 
