@@ -5744,16 +5744,20 @@ folly::coro::Task<void> MoQSession::handleSubscribe(
   resolveJoiningDependencies(requestID, trackPublisher->fullTrackName());
   auto subscribeResult = co_await co_awaitTry(publishHandler_->subscribe(
       std::move(sub), std::static_pointer_cast<TrackConsumer>(trackPublisher)));
+  // Whoever cancels the token also fails the joining dependencies, and after
+  // the destructor cancels it the session is gone.
+  const bool cancelled = token.isCancellationRequested();
   // The publisher can also leave pubTracks_ without a cancel, for example when
   // publishDone() runs before the handler answers.
-  if (token.isCancellationRequested() ||
-      pubTracks_.find(requestID) == pubTracks_.end() ||
+  if (cancelled || pubTracks_.find(requestID) == pubTracks_.end() ||
       pubTracks_.find(requestID)->second.get() != trackPublisher.get()) {
     // The subscriber cancelled before this handle was installed.
     if (subscribeResult.hasValue() && subscribeResult->hasValue()) {
       subscribeResult->value()->unsubscribe();
     }
-    failJoiningDependencies(requestID);
+    if (!cancelled) {
+      failJoiningDependencies(requestID);
+    }
     co_return;
   }
   if (subscribeResult.hasException()) {
@@ -8238,6 +8242,7 @@ void MoQSession::terminateExistingRequest(
     auto pubTrack = it->second;
     cancelInboundRequest(existingRequestID);
     pubTrack->terminatePublish(pubDone, ResetStreamErrorCode::CANCELLED);
+    failJoiningDependencies(existingRequestID);
   } else {
     XLOG(ERR) << "requestUpdateError for invalid subscription id="
               << existingRequestID << " sess=" << this;
