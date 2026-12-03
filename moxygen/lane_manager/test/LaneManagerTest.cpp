@@ -2878,6 +2878,51 @@ TEST_F(LaneManagerTest, TrackEndBeforeSubscribeOkUsesAHealthyLane) {
   EXPECT_EQ(sent_.back().payload, "v1video1");
 }
 
+enum class SubscriptionEvent {
+  Attempt,
+  RetryScheduled,
+  RetryAttempt,
+  Active,
+  Inactive,
+  Recovered,
+  TrackEnded,
+  TerminalError,
+  Stopped,
+};
+
+class RecordingSubscriptionStats : public ManagedSubscriptionStatsCallback {
+ public:
+  void onSubscribeAttempt() noexcept override {
+    events.push_back(SubscriptionEvent::Attempt);
+  }
+  void onRetryScheduled() noexcept override {
+    events.push_back(SubscriptionEvent::RetryScheduled);
+  }
+  void onRetryAttempt() noexcept override {
+    events.push_back(SubscriptionEvent::RetryAttempt);
+  }
+  void onSubscriptionBegin() noexcept override {
+    events.push_back(SubscriptionEvent::Active);
+  }
+  void onSubscriptionEnd() noexcept override {
+    events.push_back(SubscriptionEvent::Inactive);
+  }
+  void onSubscriptionRecovered() noexcept override {
+    events.push_back(SubscriptionEvent::Recovered);
+  }
+  void onTrackEnded() noexcept override {
+    events.push_back(SubscriptionEvent::TrackEnded);
+  }
+  void onTerminalError() noexcept override {
+    events.push_back(SubscriptionEvent::TerminalError);
+  }
+  void onSubscriptionStopped() noexcept override {
+    events.push_back(SubscriptionEvent::Stopped);
+  }
+
+  std::vector<SubscriptionEvent> events;
+};
+
 class ManagedSubscriptionRetirementTest : public LaneManagerTest {
  public:
   folly::Expected<folly::Unit, MoQPublishError> stopOnTrackEnd(
@@ -2900,7 +2945,7 @@ class ManagedSubscriptionRetirementTest : public LaneManagerTest {
     auto request = SubscribeRequest::make(FullTrackName{kBroadcast, "audio0"});
     request.requestID = 1;
     managed_ = std::make_shared<ManagedSubscription>(
-        proxy_, std::move(request), client_, *executor_);
+        proxy_, std::move(request), client_, *executor_, stats_);
     co_return co_await managed_->subscribe();
   }
 
@@ -2937,6 +2982,8 @@ class ManagedSubscriptionRetirementTest : public LaneManagerTest {
     co_return result;
   }
 
+  std::shared_ptr<RecordingSubscriptionStats> stats_{
+      std::make_shared<RecordingSubscriptionStats>()};
   std::shared_ptr<ManagedSubscription> managed_;
   std::optional<std::chrono::milliseconds> duplicateRetryInterval_;
 };
@@ -2968,6 +3015,21 @@ TEST_F(ManagedSubscriptionRetirementTest, ActiveRetirementCanRestoreRetries) {
   EXPECT_EQ(subscribeAttempts_.at("audio0"), 2);
   EXPECT_FALSE(managed_->trackEnded());
   EXPECT_EQ(sent_, (std::vector<Sent>{{6, "audio0", ""}, {7, "audio0", ""}}));
+  managed_->unsubscribe();
+  managed_->unsubscribe();
+  EXPECT_THAT(
+      stats_->events,
+      testing::ElementsAre(
+          SubscriptionEvent::Attempt,
+          SubscriptionEvent::Active,
+          SubscriptionEvent::Inactive,
+          SubscriptionEvent::RetryScheduled,
+          SubscriptionEvent::Attempt,
+          SubscriptionEvent::RetryAttempt,
+          SubscriptionEvent::Active,
+          SubscriptionEvent::Recovered,
+          SubscriptionEvent::Inactive,
+          SubscriptionEvent::Stopped));
 }
 
 TEST_F(ManagedSubscriptionRetirementTest, RetiredPhysicalEndStopsWithoutRetry) {
@@ -2990,6 +3052,13 @@ TEST_F(ManagedSubscriptionRetirementTest, RetiredPhysicalEndStopsWithoutRetry) {
   ASSERT_TRUE(stopped.hasError());
   EXPECT_EQ(stopped.error().errorCode, RequestErrorCode::CANCELLED);
   EXPECT_EQ(subscribeAttempts_.at("audio0"), 1);
+  EXPECT_THAT(
+      stats_->events,
+      testing::ElementsAre(
+          SubscriptionEvent::Attempt,
+          SubscriptionEvent::Active,
+          SubscriptionEvent::Inactive,
+          SubscriptionEvent::Stopped));
 }
 
 TEST_F(
@@ -3015,6 +3084,13 @@ TEST_F(
   EXPECT_EQ(stopped.error().errorCode, RequestErrorCode::CANCELLED);
   EXPECT_TRUE(managed_->trackEnded());
   EXPECT_EQ(subscribeAttempts_.at("audio0"), 1);
+  EXPECT_THAT(
+      stats_->events,
+      testing::ElementsAre(
+          SubscriptionEvent::Attempt,
+          SubscriptionEvent::Active,
+          SubscriptionEvent::Inactive,
+          SubscriptionEvent::TrackEnded));
 }
 
 TEST_F(
@@ -3030,6 +3106,15 @@ TEST_F(
   EXPECT_TRUE(managed_->ready());
   EXPECT_FALSE(managed_->trackEnded());
   EXPECT_EQ(subscribeAttempts_.at("audio0"), 2);
+  EXPECT_THAT(
+      stats_->events,
+      testing::ElementsAre(
+          SubscriptionEvent::Attempt,
+          SubscriptionEvent::RetryScheduled,
+          SubscriptionEvent::Attempt,
+          SubscriptionEvent::RetryAttempt,
+          SubscriptionEvent::Active,
+          SubscriptionEvent::Recovered));
 }
 
 TEST_F(
@@ -3056,6 +3141,11 @@ TEST_F(
   ASSERT_TRUE(ended.hasError());
   EXPECT_EQ(ended.error().errorCode, RequestErrorCode::DUPLICATE_SUBSCRIPTION);
   EXPECT_EQ(subscribeAttempts_.at("audio0"), 1);
+  managed_->unsubscribe();
+  EXPECT_THAT(
+      stats_->events,
+      testing::ElementsAre(
+          SubscriptionEvent::Attempt, SubscriptionEvent::TerminalError));
 }
 
 TEST_F(ManagedSubscriptionRetirementTest, ExplicitZeroInternalErrorIsTerminal) {

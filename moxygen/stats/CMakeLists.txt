@@ -10,3 +10,5 @@ moxygen_add_library(moxygen_stats_moq_stats
   EXPORTED_DEPS
     moxygen_moq_framer
 )
+
+moxygen_add_library(moxygen_stats_managed_subscription_stats)

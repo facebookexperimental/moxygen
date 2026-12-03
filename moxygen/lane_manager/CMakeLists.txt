@@ -49,6 +49,7 @@ moxygen_add_library(moxygen_lane_manager_managed_subscription
     moxygen_events_moq_executor
     moxygen_moq
     moxygen_moq_consumers
+    moxygen_stats_managed_subscription_stats
     Folly::folly_cancellation_token
     Folly::folly_coro_shared_promise
     Folly::folly_coro_sleep

@@ -10,6 +10,7 @@
 #include "moxygen/Publisher.h"
 #include "moxygen/events/MoQExecutor.h"
 #include "moxygen/lane_manager/SubscriptionRetryBackoff.h"
+#include "moxygen/stats/ManagedSubscriptionStats.h"
 
 #include <folly/CancellationToken.h>
 #include <folly/ExceptionWrapper.h>
@@ -40,7 +41,8 @@ class ManagedSubscription final
       std::shared_ptr<Publisher> upstream,
       SubscribeRequest request,
       std::shared_ptr<TrackConsumer> downstreamLaneConsumer,
-      MoQExecutor& executor);
+      MoQExecutor& executor,
+      std::shared_ptr<ManagedSubscriptionStatsCallback> stats = nullptr);
   ~ManagedSubscription() override;
 
   ManagedSubscription(const ManagedSubscription&) = delete;
@@ -132,6 +134,7 @@ class ManagedSubscription final
   std::shared_ptr<TrackConsumer> downstreamLaneConsumer_;
   std::function<void()> readyCallback_;
   MoQExecutor& executor_;
+  std::shared_ptr<ManagedSubscriptionStatsCallback> stats_;
   std::weak_ptr<MoQSession> requestSession_;
   std::shared_ptr<Publisher::SubscriptionHandle> subscription_;
   std::shared_ptr<folly::coro::SharedPromise<void>> stateChanged_;
