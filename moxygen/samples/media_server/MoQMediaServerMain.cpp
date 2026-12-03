@@ -25,6 +25,7 @@
 #include <vector>
 
 DEFINE_int32(port, 9779, "Server port (UDP for QUIC, TCP for QMUX)");
+DEFINE_string(bind_address, "::", "Local address to bind");
 DEFINE_bool(quic, true, "Listen on QUIC/WebTransport (UDP)");
 DEFINE_bool(qmux, true, "Listen on QMUX-on-TCP (TLS via Fizz is mandatory)");
 DEFINE_string(cert, "", "Cert path");
@@ -112,7 +113,7 @@ int main(int argc, char* argv[]) {
   try {
     listeners = startMediaListeners(
         dispatcher,
-        folly::SocketAddress("::", FLAGS_port),
+        folly::SocketAddress(FLAGS_bind_address, FLAGS_port),
         MediaListenerOptions{
             .quic = FLAGS_quic,
             .qmux = FLAGS_qmux,
