@@ -40,26 +40,30 @@ class MoQRelaySession::SubscriberPublishNamespaceCallback
     : public Subscriber::PublishNamespaceCallback {
  public:
   SubscriberPublishNamespaceCallback(
-      MoQRelaySession& session,
+      std::weak_ptr<MoQRelaySession> session,
       RequestID requestID,
       std::shared_ptr<ReplyContext> replyContext)
-      : session_(session),
+      : session_(std::move(session)),
         requestID_(requestID),
         replyContext_(std::move(replyContext)) {}
 
   void publishNamespaceCancel(
       std::optional<ResetStreamErrorCode> error = std::nullopt) override {
+    auto session = session_.lock();
+    if (!session) {
+      return;
+    }
     PublishNamespaceCancel pubNsCan;
     pubNsCan.requestID = requestID_;
     pubNsCan.errorCode = PublishNamespaceErrorCode::INTERNAL_ERROR;
     if (error) {
       error = appResetStreamErrorCode(*error);
     }
-    session_.publishNamespaceCancel(pubNsCan, std::move(replyContext_), error);
+    session->publishNamespaceCancel(pubNsCan, std::move(replyContext_), error);
   }
 
  private:
-  MoQRelaySession& session_;
+  std::weak_ptr<MoQRelaySession> session_;
   RequestID requestID_;
   std::shared_ptr<ReplyContext> replyContext_;
 };
@@ -1098,7 +1102,9 @@ folly::coro::Task<void> MoQRelaySession::handlePublishNamespace(
   folly::RequestContextScopeGuard guard;
   setRequestSession();
   auto pubNsCb = std::make_shared<SubscriberPublishNamespaceCallback>(
-      *this, publishNamespace.requestID, replyContext);
+      std::static_pointer_cast<MoQRelaySession>(shared_from_this()),
+      publishNamespace.requestID,
+      replyContext);
   auto token = co_await folly::coro::co_current_cancellation_token;
   auto publishNamespaceResult =
       co_await co_awaitTry(subscribeHandler_->publishNamespace(
