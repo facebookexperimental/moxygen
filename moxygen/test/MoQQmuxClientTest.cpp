@@ -93,6 +93,17 @@ class StubQmuxTransport final : public proxygen::qmux::QmuxTransport {
     co_yield folly::coro::co_error(std::runtime_error("stub transport write"));
   }
 
+  folly::coro::Task<folly::Unit> write(
+      folly::IOBufQueue& writeBuf,
+      std::chrono::milliseconds timeout,
+      DeliveryCallback callback) override {
+    auto result = co_await folly::coro::co_awaitTry(write(writeBuf, timeout));
+    if (callback) {
+      callback(DeliveryResult::Cancelled);
+    }
+    co_return std::move(result).value();
+  }
+
   void shutdownWrite() override {}
 
   [[nodiscard]] folly::SocketAddress getLocalAddress() const noexcept override {
