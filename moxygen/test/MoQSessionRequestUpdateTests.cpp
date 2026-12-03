@@ -1582,8 +1582,8 @@ CO_TEST_P_X(MoQSessionTest, PauseStopsStreamsAfterHandler) {
   std::shared_ptr<TrackConsumer> trackConsumer;
   expectPublishDone();
   expectSubscribe(
-      [&serverHandle, &trackConsumer](auto sub, auto pub)
-          -> TaskSubscribeResult {
+      [&serverHandle, &trackConsumer](
+          auto sub, auto pub) -> TaskSubscribeResult {
         trackConsumer = pub;
         serverHandle = makeSubscribeOkResult(sub, AbsoluteLocation{0, 0});
         co_return serverHandle;
@@ -1629,12 +1629,11 @@ CO_TEST_P_X(MoQSessionTest, PauseStopsStreamsAfterHandler) {
                           /*finSubgroup=*/true)
                       .hasValue());
     }
-    EXPECT_TRUE(trackConsumer
-                    ->datagram(
-                        ObjectHeader(1, 0, 1, 0, 10),
-                        moxygen::test::makeBuf(10),
-                        false)
-                    .hasValue());
+    EXPECT_TRUE(
+        trackConsumer
+            ->datagram(
+                ObjectHeader(1, 0, 1, 0, 10), moxygen::test::makeBuf(10), false)
+            .hasValue());
   });
   EXPECT_CALL(*serverHandle, requestUpdateResult)
       .WillOnce(
@@ -2181,7 +2180,7 @@ CO_TEST_P_X(Draft18Test, FetchRequestUpdateBeforeFetchOkCancelsHandler) {
         serverSawFetch.post();
         co_await releaseHandler;
         serverHandle = makeFetchOkResult(fetch, AbsoluteLocation{0, 0});
-        EXPECT_CALL(*serverHandle, fetchCancel()).WillRepeatedly([&] {
+        EXPECT_CALL(*serverHandle, fetchCancel(testing::_)).WillRepeatedly([&] {
           serverSawFetchCancel = true;
         });
         co_return serverHandle;
@@ -2983,7 +2982,7 @@ CO_TEST_P_X(Draft18Test, SubscribeNamespaceRequestUpdateFailureClosesBidi) {
                       RequestErrorCode::NOT_SUPPORTED,
                       "namespace updates unsupported"})));
   folly::coro::Baton unsubscribed;
-  EXPECT_CALL(*serverHandle, unsubscribeNamespace()).WillOnce([&] {
+  EXPECT_CALL(*serverHandle, unsubscribeNamespace(testing::_)).WillOnce([&] {
     unsubscribed.post();
   });
 
@@ -3360,7 +3359,7 @@ CO_TEST_P_X(Draft18Test, PublishNamespaceRequestUpdateFailureClosesBidi) {
                       RequestErrorCode::NOT_SUPPORTED,
                       "namespace updates unsupported"})));
   folly::coro::Baton done;
-  EXPECT_CALL(*serverHandle, publishNamespaceDone()).WillOnce([&] {
+  EXPECT_CALL(*serverHandle, publishNamespaceDone(testing::_)).WillOnce([&] {
     done.post();
   });
 
@@ -3394,7 +3393,7 @@ CO_TEST_P_X(Draft18Test, SubscribeTracksRequestUpdatePrefixRoundTrip) {
   RequestID serverRequestID{0};
   EXPECT_CALL(*serverPublisher, subscribeTracks(_, _))
       .WillOnce(
-          [&](auto subTracks, auto /*publishBlockedHandle*/)
+          [&](auto subTracks, auto /*tracksPublishHandle*/)
               -> folly::coro::Task<Publisher::SubscribeTracksResult> {
             serverRequestID = subTracks.requestID;
             serverHandle =
@@ -3466,7 +3465,7 @@ CO_TEST_P_X(Draft18Test, SubscribeTracksRequestUpdateForwardRoundTrip) {
   RequestID serverRequestID{0};
   EXPECT_CALL(*serverPublisher, subscribeTracks(_, _))
       .WillOnce(
-          [&](auto subTracks, auto /*publishBlockedHandle*/)
+          [&](auto subTracks, auto /*tracksPublishHandle*/)
               -> folly::coro::Task<Publisher::SubscribeTracksResult> {
             serverRequestID = subTracks.requestID;
             serverHandle =
@@ -3518,7 +3517,7 @@ CO_TEST_P_X(Draft18Test, SubscribeTracksRequestUpdateFailureClosesBidi) {
   RequestID serverRequestID{0};
   EXPECT_CALL(*serverPublisher, subscribeTracks(_, _))
       .WillOnce(
-          [&](auto subTracks, auto /*publishBlockedHandle*/)
+          [&](auto subTracks, auto /*tracksPublishHandle*/)
               -> folly::coro::Task<Publisher::SubscribeTracksResult> {
             serverRequestID = subTracks.requestID;
             serverHandle =
@@ -3537,7 +3536,7 @@ CO_TEST_P_X(Draft18Test, SubscribeTracksRequestUpdateFailureClosesBidi) {
 
   // No updatable state → the responder rejects the update and tears down.
   folly::coro::Baton unsubscribed;
-  EXPECT_CALL(*serverHandle, unsubscribeTracks()).WillOnce([&] {
+  EXPECT_CALL(*serverHandle, unsubscribeTracks(testing::_)).WillOnce([&] {
     unsubscribed.post();
   });
 
@@ -3906,18 +3905,13 @@ INSTANTIATE_TEST_SUITE_P(
 // requested newest first.
 CO_TEST_P_X(Draft22UpdateFillOrderTest, IsAscendingWithoutItsOwnOrder) {
   co_await setupMoQSession();
-  // gcc 12 rejects a scalar initializer list inside a co_await expression.
-  std::vector<uint64_t> publishedGroups{10, 11};
-  co_await runUpdateFill(
-      GroupOrder::NewestFirst, std::nullopt, std::move(publishedGroups));
+  co_await runUpdateFill(GroupOrder::NewestFirst, std::nullopt, {10, 11});
   EXPECT_EQ(groups_, (std::vector<uint64_t>{10, 11}));
 }
 
 CO_TEST_P_X(Draft22UpdateFillOrderTest, UsesItsOwnOrder) {
   co_await setupMoQSession();
-  std::vector<uint64_t> publishedGroups{11, 10};
-  co_await runUpdateFill(
-      std::nullopt, GroupOrder::NewestFirst, std::move(publishedGroups));
+  co_await runUpdateFill(std::nullopt, GroupOrder::NewestFirst, {11, 10});
   EXPECT_EQ(groups_, (std::vector<uint64_t>{11, 10}));
 }
 

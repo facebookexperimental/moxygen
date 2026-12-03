@@ -408,7 +408,7 @@ CO_TEST_P_X(TopTracksTracksSessionTest, ServerReceivesFilterWithinItsLimit) {
   EXPECT_CALL(*serverPublisher, subscribeTracks(_, _))
       .WillOnce(
           [&received, &handle, version](
-              SubscribeTracks subTracks, auto /*publishBlockedHandle*/)
+              SubscribeTracks subTracks, auto /*tracksPublishHandle*/)
               -> folly::coro::Task<Publisher::SubscribeTracksResult> {
             received = TopTracks::find(subTracks.params, version);
             handle = std::make_shared<MockSubscribeTracksHandle>(
@@ -424,7 +424,7 @@ CO_TEST_P_X(TopTracksTracksSessionTest, ServerReceivesFilterWithinItsLimit) {
   EXPECT_EQ(received, (TrackFilter{2, 5}));
 
   folly::coro::Baton unsubscribed;
-  EXPECT_CALL(*handle, unsubscribeTracks()).WillOnce([&unsubscribed]() {
+  EXPECT_CALL(*handle, unsubscribeTracks(_)).WillOnce([&unsubscribed](auto) {
     unsubscribed.post();
   });
   result.value()->unsubscribeTracks();

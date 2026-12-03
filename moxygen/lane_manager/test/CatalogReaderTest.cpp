@@ -225,7 +225,7 @@ TEST_F(CatalogReaderTest, ImmutableSnapshotDoesNotSubscribeToTheClientCatalog) {
   EXPECT_EQ(
       reader.switchingSet(Role::Video)->lanes[0].init->to<std::string>(),
       "video");
-  EXPECT_CALL(*handle, fetchCancel());
+  EXPECT_CALL(*handle, fetchCancel(testing::_));
   reader.close();
 }
 
@@ -274,7 +274,7 @@ class CatalogReaderSnapshotTest : public CatalogReaderTest {
     EXPECT_CALL(*publisher_, subscribe(_, _)).Times(0);
     EXPECT_CALL(*publisher_, fetch(_, _))
         .WillOnce(Invoke(this, &CatalogReaderSnapshotTest::fetchSnapshot));
-    EXPECT_CALL(*fetchHandle_, fetchCancel())
+    EXPECT_CALL(*fetchHandle_, fetchCancel(testing::_))
         .WillOnce(Invoke(this, &CatalogReaderSnapshotTest::recordFetchCancel));
   }
 
@@ -407,7 +407,7 @@ TEST_F(CatalogReaderTest, SnapshotAcquisitionTimeoutCancelsAcceptedFetch) {
   EXPECT_CALL(*publisher_, fetch(_, _)).WillOnce([handle](const Fetch&, auto) {
     return folly::coro::makeTask<Publisher::FetchResult>(handle);
   });
-  EXPECT_CALL(*handle, fetchCancel()).WillOnce([&cancelled] {
+  EXPECT_CALL(*handle, fetchCancel(testing::_)).WillOnce([&cancelled] {
     cancelled = true;
   });
 
@@ -457,7 +457,7 @@ TEST_F(CatalogReaderTest, ReadsTheCatalogFromTheJoiningFetch) {
       names(reader_.switchingSet(Role::Audio)),
       std::vector<std::string>{"live-md-a_0"});
 
-  EXPECT_CALL(*subscription_, unsubscribe());
+  EXPECT_CALL(*subscription_, unsubscribe(testing::_));
   reader_.close();
 }
 
@@ -514,7 +514,7 @@ class CatalogReaderLiveFallbackTest : public CatalogReaderTest {
     SubscribeOk ok;
     ok.requestID = kRequestID;
     subscription_ = std::make_shared<MockSubscriptionHandle>(ok);
-    EXPECT_CALL(*subscription_, unsubscribe()).Times(0);
+    EXPECT_CALL(*subscription_, unsubscribe(testing::_)).Times(0);
     EXPECT_CALL(*publisher_, subscribe(_, _))
         .WillOnce([this](
                       const SubscribeRequest& request,
@@ -567,7 +567,7 @@ class CatalogReaderLiveFallbackTest : public CatalogReaderTest {
     EXPECT_FALSE(reader_.error().has_value());
     EXPECT_EQ(subscribeSessions_.size(), 1);
     testing::Mock::VerifyAndClearExpectations(subscription_.get());
-    EXPECT_CALL(*subscription_, unsubscribe()).Times(1);
+    EXPECT_CALL(*subscription_, unsubscribe(testing::_)).Times(1);
     reader_.close();
   }
 
@@ -634,7 +634,7 @@ class CatalogReaderAcquisitionTest : public CatalogReaderTest {
 
   void expectLateFetchCancel() {
     expectPendingFetch(true);
-    EXPECT_CALL(*heldFetchHandle_, fetchCancel())
+    EXPECT_CALL(*heldFetchHandle_, fetchCancel(testing::_))
         .WillOnce(
             Invoke(this, &CatalogReaderAcquisitionTest::recordFetchCancel));
   }
@@ -1122,8 +1122,8 @@ TEST_F(CatalogReaderTest, RetriesATransientJoiningFetchFailure) {
       std::vector<std::string>{"live-md-v_0"});
   EXPECT_FALSE(reader_.error().has_value());
   EXPECT_EQ(subscribeSessions_.size(), 1);
-  EXPECT_CALL(*handle, fetchCancel());
-  EXPECT_CALL(*subscription_, unsubscribe());
+  EXPECT_CALL(*handle, fetchCancel(testing::_));
+  EXPECT_CALL(*subscription_, unsubscribe(testing::_));
   reader_.close();
 }
 
@@ -1149,8 +1149,8 @@ TEST_F(CatalogReaderTest, RetriesAJoiningFetchTimeout) {
   EXPECT_NE(reader_.switchingSet(Role::Video), nullptr);
   EXPECT_FALSE(reader_.error().has_value());
   EXPECT_EQ(subscribeSessions_.size(), 1);
-  EXPECT_CALL(*handle, fetchCancel());
-  EXPECT_CALL(*subscription_, unsubscribe());
+  EXPECT_CALL(*handle, fetchCancel(testing::_));
+  EXPECT_CALL(*subscription_, unsubscribe(testing::_));
   reader_.close();
 }
 
