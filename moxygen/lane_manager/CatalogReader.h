@@ -8,6 +8,7 @@
 
 #include "moxygen/Publisher.h"
 #include "moxygen/lane_manager/SwitchingSet.h"
+#include "moxygen/stats/LaneManagerStats.h"
 
 #include <folly/coro/Task.h>
 
@@ -36,7 +37,8 @@ class CatalogReader {
       std::shared_ptr<Publisher> proxy,
       TrackNamespace broadcast,
       std::chrono::milliseconds firstCatalogWait = std::chrono::seconds(5),
-      Mode mode = Mode::Live);
+      Mode mode = Mode::Live,
+      std::shared_ptr<LaneManagerStatsCallback> stats = nullptr);
   ~CatalogReader();
 
   CatalogReader(const CatalogReader&) = delete;

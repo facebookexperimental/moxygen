@@ -15,6 +15,7 @@ namespace moxygen::lane_manager { namespace {
 using namespace std::chrono_literals;
 using Action = SwitchExecutor::Action;
 using Kind = SwitchOutcome::Kind;
+using CancelReason = SwitchOutcome::CancelReason;
 using Outcomes = std::vector<std::pair<Kind, uint64_t>>;
 
 const Clock::time_point kNow{};
@@ -43,10 +44,15 @@ SwitchPlan to(
   return plan;
 }
 
-Outcomes outcomes(SwitchExecutor& executor) {
+Outcomes outcomes(
+    SwitchExecutor& executor,
+    std::optional<CancelReason> reason = std::nullopt) {
   Outcomes result;
   for (const auto& outcome : executor.takeOutcomes()) {
     result.emplace_back(outcome.kind, outcome.group);
+    if (reason) {
+      EXPECT_EQ(outcome.cancelReason, *reason);
+    }
   }
   return result;
 }
@@ -80,7 +86,9 @@ TEST(SwitchExecutorTest, CancelsWhenTheWaitRunsOut) {
   EXPECT_EQ(executor.onGroup("low", 11, kNow), Action::Hold);
 
   executor.onDeadline(kNow + 50ms);
-  EXPECT_EQ(outcomes(executor), (Outcomes{{Kind::Cancelled, 11}}));
+  EXPECT_EQ(
+      outcomes(executor, CancelReason::Deadline),
+      (Outcomes{{Kind::Cancelled, 11}}));
   EXPECT_EQ(executor.onGroup("low", 11, kNow + 50ms), Action::Forward);
   EXPECT_EQ(executor.onGroup("high", 11, kNow + 60ms), Action::Drop);
   EXPECT_EQ(executor.liveLane(), "low");
@@ -107,7 +115,9 @@ TEST(SwitchExecutorTest, ZeroWaitNeverHolds) {
   ASSERT_TRUE(executor.plan(kSet, to("high", 0ms), 10));
 
   EXPECT_EQ(executor.onGroup("low", 11, kNow), Action::Forward);
-  EXPECT_EQ(outcomes(executor), (Outcomes{{Kind::Cancelled, 11}}));
+  EXPECT_EQ(
+      outcomes(executor, CancelReason::Deadline),
+      (Outcomes{{Kind::Cancelled, 11}}));
 }
 
 TEST(SwitchExecutorTest, RejectsPlansItCannotApply) {
@@ -195,8 +205,16 @@ TEST(SwitchExecutorTest, CancelBeforeTheNextGroupReportsThePlannedGroup) {
   SwitchExecutor executor("low", 100ms);
   ASSERT_TRUE(executor.plan(kSet, to("high"), 10));
 
+  const auto pending = executor.pendingCancellation(kNow);
+  ASSERT_TRUE(pending);
+  EXPECT_EQ(pending->targetLane, "high");
+  EXPECT_EQ(pending->group, 10);
+  EXPECT_TRUE(executor.pending());
+  EXPECT_TRUE(executor.takeOutcomes().empty());
   executor.cancel(kNow);
-  EXPECT_EQ(outcomes(executor), (Outcomes{{Kind::Cancelled, 10}}));
+  EXPECT_EQ(
+      outcomes(executor, CancelReason::ExplicitCancel),
+      (Outcomes{{Kind::Cancelled, 10}}));
   EXPECT_EQ(executor.onGroup("high", 11, kNow), Action::Drop);
 }
 
@@ -208,7 +226,45 @@ TEST(SwitchExecutorTest, AnEndedTargetDropsThePlan) {
   EXPECT_TRUE(executor.pending());
   executor.onLaneEnded("high", kNow);
   EXPECT_FALSE(executor.pending());
-  EXPECT_EQ(outcomes(executor), (Outcomes{{Kind::Cancelled, 10}}));
+  EXPECT_EQ(
+      outcomes(executor, CancelReason::TargetEnded),
+      (Outcomes{{Kind::Cancelled, 10}}));
+}
+
+TEST(SwitchExecutorTest, CancellationReasonsDescribeTheTrigger) {
+  for (const auto reason :
+       {CancelReason::SourceGroupChanged,
+        CancelReason::TargetAhead,
+        CancelReason::IncompleteGroup,
+        CancelReason::TargetUnavailable}) {
+    SCOPED_TRACE(static_cast<int>(reason));
+    SwitchExecutor executor("low", 100ms);
+    ASSERT_TRUE(executor.plan(kSet, to("high"), 10));
+    EXPECT_EQ(executor.onGroup("low", 11, kNow), Action::Hold);
+    switch (reason) {
+      case CancelReason::SourceGroupChanged:
+        EXPECT_EQ(executor.onGroup("low", 12, kNow), Action::Forward);
+        break;
+      case CancelReason::TargetAhead:
+        EXPECT_EQ(executor.onGroup("high", 12, kNow), Action::Drop);
+        break;
+      case CancelReason::IncompleteGroup:
+        EXPECT_EQ(executor.onGroup("high", 11, kNow, false), Action::Drop);
+        break;
+      case CancelReason::TargetUnavailable:
+        executor.onLaneUnavailable("high", kNow);
+        break;
+      case CancelReason::None:
+      case CancelReason::Deadline:
+      case CancelReason::TargetEnded:
+      case CancelReason::ExplicitCancel:
+        FAIL() << "unexpected test case";
+    }
+    EXPECT_FALSE(executor.pending());
+    EXPECT_EQ(outcomes(executor, reason), (Outcomes{{Kind::Cancelled, 11}}));
+    executor.cancel(kNow);
+    EXPECT_TRUE(executor.takeOutcomes().empty());
+  }
 }
 
 }} // namespace moxygen::lane_manager

@@ -71,6 +71,97 @@ std::vector<std::string> names(const SwitchingSet* set) {
   return result;
 }
 
+enum class CatalogEvent {
+  CatalogFetchAttempt,
+  CatalogFetchError,
+  CatalogFetchRetry,
+  CatalogReady,
+};
+
+enum class SubscriptionEvent {
+  Attempt,
+  RetryScheduled,
+  RetryAttempt,
+  Active,
+  Inactive,
+  Recovered,
+  TrackEnded,
+  TerminalError,
+  Stopped,
+};
+
+class RecordingCatalogSubscriptionStats
+    : public ManagedSubscriptionStatsCallback {
+ public:
+  void onSubscribeAttempt() noexcept override {
+    events.push_back(SubscriptionEvent::Attempt);
+  }
+  void onRetryScheduled() noexcept override {
+    events.push_back(SubscriptionEvent::RetryScheduled);
+  }
+  void onRetryAttempt() noexcept override {
+    events.push_back(SubscriptionEvent::RetryAttempt);
+  }
+  void onSubscriptionBegin() noexcept override {
+    events.push_back(SubscriptionEvent::Active);
+  }
+  void onSubscriptionEnd() noexcept override {
+    events.push_back(SubscriptionEvent::Inactive);
+  }
+  void onSubscriptionRecovered() noexcept override {
+    events.push_back(SubscriptionEvent::Recovered);
+  }
+  void onTrackEnded() noexcept override {
+    events.push_back(SubscriptionEvent::TrackEnded);
+  }
+  void onTerminalError() noexcept override {
+    events.push_back(SubscriptionEvent::TerminalError);
+  }
+  void onSubscriptionStopped() noexcept override {
+    events.push_back(SubscriptionEvent::Stopped);
+  }
+
+  std::vector<SubscriptionEvent> events;
+};
+
+class RecordingCatalogStats : public LaneManagerStatsCallback {
+ public:
+  void onVirtualSubscribe() noexcept override {}
+  void onVirtualStarted() noexcept override {}
+  void onVirtualClosed() noexcept override {}
+  void onStartupFailed() noexcept override {}
+  void onStartupTimeout() noexcept override {}
+  void onDrainStarted() noexcept override {}
+  void onDrainCompleted() noexcept override {}
+  void onDrainTimeout() noexcept override {}
+  void onReplacementWaitStarted() noexcept override {}
+  void onReplacementWaitRecovered() noexcept override {}
+  void onReplacementWaitTimeout() noexcept override {}
+  void onSwitchPrepared() noexcept override {}
+  void onSwitchCommitted() noexcept override {}
+  void onSwitchCancelled(SwitchCancelReason) noexcept override {}
+  void onCatalogFetchAttempt() noexcept override {
+    events.push_back(CatalogEvent::CatalogFetchAttempt);
+  }
+  void onCatalogFetchError() noexcept override {
+    events.push_back(CatalogEvent::CatalogFetchError);
+  }
+  void onCatalogFetchRetry() noexcept override {
+    events.push_back(CatalogEvent::CatalogFetchRetry);
+  }
+  void onCatalogReady() noexcept override {
+    events.push_back(CatalogEvent::CatalogReady);
+  }
+  std::shared_ptr<ManagedSubscriptionStatsCallback>
+  getCatalogSubscriptionStatsCallback() const override {
+    return subscriptionStats;
+  }
+
+  std::vector<CatalogEvent> events;
+  std::shared_ptr<RecordingCatalogSubscriptionStats> subscriptionStats{
+      std::make_shared<RecordingCatalogSubscriptionStats>()};
+};
+
 class CatalogReaderTest : public testing::Test {
  protected:
   template <typename T>
@@ -170,7 +261,14 @@ class CatalogReaderTest : public testing::Test {
   std::shared_ptr<NiceMock<test::MockMoQSession>> session_{
       std::make_shared<NiceMock<test::MockMoQSession>>(executor_)};
   std::shared_ptr<MockPublisher> publisher_{std::make_shared<MockPublisher>()};
-  CatalogReader reader_{publisher_, kBroadcast};
+  std::shared_ptr<RecordingCatalogStats> stats_{
+      std::make_shared<RecordingCatalogStats>()};
+  CatalogReader reader_{
+      publisher_,
+      kBroadcast,
+      5s,
+      CatalogReader::Mode::Live,
+      stats_};
   std::shared_ptr<TrackConsumer> live_;
   std::shared_ptr<MockSubscriptionHandle> subscription_;
   std::optional<TrackRequestParameters> subscribeParams_;
@@ -203,7 +301,8 @@ TEST_F(CatalogReaderTest, ImmutableSnapshotDoesNotSubscribeToTheClientCatalog) {
       publisher_,
       kBroadcast,
       std::chrono::seconds(5),
-      CatalogReader::Mode::ImmutableSnapshot};
+      CatalogReader::Mode::ImmutableSnapshot,
+      stats_};
   auto handle = std::make_shared<MockFetchHandle>(FetchOk{});
   EXPECT_CALL(*publisher_, subscribe(_, _)).Times(0);
   EXPECT_CALL(*publisher_, fetch(_, _))
@@ -227,6 +326,11 @@ TEST_F(CatalogReaderTest, ImmutableSnapshotDoesNotSubscribeToTheClientCatalog) {
       "video");
   EXPECT_CALL(*handle, fetchCancel(testing::_));
   reader.close();
+  EXPECT_THAT(
+      stats_->events,
+      testing::ElementsAre(
+          CatalogEvent::CatalogFetchAttempt, CatalogEvent::CatalogReady));
+  EXPECT_TRUE(stats_->subscriptionStats->events.empty());
 }
 
 TEST_F(CatalogReaderTest, FailedSnapshotDoesNotOpenALiveSubscription) {
@@ -234,7 +338,8 @@ TEST_F(CatalogReaderTest, FailedSnapshotDoesNotOpenALiveSubscription) {
       publisher_,
       kBroadcast,
       std::chrono::seconds(5),
-      CatalogReader::Mode::ImmutableSnapshot};
+      CatalogReader::Mode::ImmutableSnapshot,
+      stats_};
   EXPECT_CALL(*publisher_, subscribe(_, _)).Times(0);
   EXPECT_CALL(*publisher_, fetch(_, _)).WillOnce([](const Fetch& fetch, auto) {
     return folly::coro::makeTask<Publisher::FetchResult>(folly::makeUnexpected(
@@ -252,6 +357,11 @@ TEST_F(CatalogReaderTest, FailedSnapshotDoesNotOpenALiveSubscription) {
   ASSERT_TRUE(reader.error().has_value());
   EXPECT_EQ(reader.error()->errorCode, FetchErrorCode::DOES_NOT_EXIST);
   EXPECT_EQ(reader.error()->reasonPhrase, "no catalog");
+  EXPECT_THAT(
+      stats_->events,
+      testing::ElementsAre(
+          CatalogEvent::CatalogFetchAttempt, CatalogEvent::CatalogFetchError));
+  EXPECT_TRUE(stats_->subscriptionStats->events.empty());
 }
 
 class CatalogReaderSnapshotTest : public CatalogReaderTest {
@@ -400,7 +510,11 @@ TEST_F(CatalogReaderSnapshotTest, InitiatorTimeoutDoesNotCloseSharedSnapshot) {
 
 TEST_F(CatalogReaderTest, SnapshotAcquisitionTimeoutCancelsAcceptedFetch) {
   CatalogReader reader{
-      publisher_, kBroadcast, 10s, CatalogReader::Mode::ImmutableSnapshot};
+      publisher_,
+      kBroadcast,
+      10s,
+      CatalogReader::Mode::ImmutableSnapshot,
+      stats_};
   auto handle = std::make_shared<MockFetchHandle>(FetchOk{});
   bool cancelled{false};
   EXPECT_CALL(*publisher_, subscribe(_, _)).Times(0);
@@ -418,6 +532,10 @@ TEST_F(CatalogReaderTest, SnapshotAcquisitionTimeoutCancelsAcceptedFetch) {
   EXPECT_EQ(reader.error()->errorCode, FetchErrorCode::TIMEOUT);
   EXPECT_EQ(
       reader.error()->reasonPhrase, "catalog snapshot acquisition timed out");
+  EXPECT_THAT(
+      stats_->events,
+      testing::ElementsAre(
+          CatalogEvent::CatalogFetchAttempt, CatalogEvent::CatalogFetchError));
   EXPECT_FALSE(run(reader.subscribe(RequestID(8))));
   reader.close();
 }
@@ -459,6 +577,18 @@ TEST_F(CatalogReaderTest, ReadsTheCatalogFromTheJoiningFetch) {
 
   EXPECT_CALL(*subscription_, unsubscribe(testing::_));
   reader_.close();
+  reader_.close();
+  EXPECT_THAT(
+      stats_->events,
+      testing::ElementsAre(
+          CatalogEvent::CatalogFetchAttempt, CatalogEvent::CatalogReady));
+  EXPECT_THAT(
+      stats_->subscriptionStats->events,
+      testing::ElementsAre(
+          SubscriptionEvent::Attempt,
+          SubscriptionEvent::Active,
+          SubscriptionEvent::Inactive,
+          SubscriptionEvent::Stopped));
 }
 
 TEST_F(CatalogReaderTest, StartsJoiningFetchWhileSubscribeIsPending) {
@@ -1064,6 +1194,15 @@ TEST_F(CatalogReaderTest, RetriesATransientSubscribeFailure) {
   EXPECT_EQ(
       subscribeSessions_,
       (std::vector<SessionId>{session_->sessionId(), session_->sessionId()}));
+  EXPECT_THAT(
+      stats_->subscriptionStats->events,
+      testing::ElementsAre(
+          SubscriptionEvent::Attempt,
+          SubscriptionEvent::RetryScheduled,
+          SubscriptionEvent::Attempt,
+          SubscriptionEvent::RetryAttempt,
+          SubscriptionEvent::Active,
+          SubscriptionEvent::Recovered));
 }
 
 TEST_F(CatalogReaderTest, TrackEndIsTerminal) {
@@ -1122,6 +1261,14 @@ TEST_F(CatalogReaderTest, RetriesATransientJoiningFetchFailure) {
       std::vector<std::string>{"live-md-v_0"});
   EXPECT_FALSE(reader_.error().has_value());
   EXPECT_EQ(subscribeSessions_.size(), 1);
+  EXPECT_THAT(
+      stats_->events,
+      testing::ElementsAre(
+          CatalogEvent::CatalogFetchAttempt,
+          CatalogEvent::CatalogFetchError,
+          CatalogEvent::CatalogFetchRetry,
+          CatalogEvent::CatalogFetchAttempt,
+          CatalogEvent::CatalogReady));
   EXPECT_CALL(*handle, fetchCancel(testing::_));
   EXPECT_CALL(*subscription_, unsubscribe(testing::_));
   reader_.close();
@@ -1149,6 +1296,14 @@ TEST_F(CatalogReaderTest, RetriesAJoiningFetchTimeout) {
   EXPECT_NE(reader_.switchingSet(Role::Video), nullptr);
   EXPECT_FALSE(reader_.error().has_value());
   EXPECT_EQ(subscribeSessions_.size(), 1);
+  EXPECT_THAT(
+      stats_->events,
+      testing::ElementsAre(
+          CatalogEvent::CatalogFetchAttempt,
+          CatalogEvent::CatalogFetchError,
+          CatalogEvent::CatalogFetchRetry,
+          CatalogEvent::CatalogFetchAttempt,
+          CatalogEvent::CatalogReady));
   EXPECT_CALL(*handle, fetchCancel(testing::_));
   EXPECT_CALL(*subscription_, unsubscribe(testing::_));
   reader_.close();

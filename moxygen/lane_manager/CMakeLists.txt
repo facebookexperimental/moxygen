@@ -32,6 +32,7 @@ moxygen_add_library(moxygen_lane_manager_catalog_reader
   EXPORTED_DEPS
     moxygen_lane_manager_switching_set
     moxygen_moq
+    moxygen_stats_lane_manager_stats
     Folly::folly_coro_task
 )
 
@@ -79,6 +80,7 @@ moxygen_add_library(moxygen_lane_manager_moq_lane_manager
     moxygen_lane_manager_switching_policy
     moxygen_moq
     moxygen_moq_consumers
+    moxygen_stats_lane_manager_stats
     Folly::folly_container_f14_hash
     Folly::folly_coro_task
 )

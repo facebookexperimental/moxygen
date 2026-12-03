@@ -10,6 +10,7 @@
 #include "moxygen/Publisher.h"
 #include "moxygen/lane_manager/CatalogReader.h"
 #include "moxygen/lane_manager/SwitchingPolicy.h"
+#include "moxygen/stats/LaneManagerStats.h"
 
 #include <folly/container/F14Map.h>
 #include <folly/container/F14Set.h>
@@ -51,6 +52,7 @@ struct LaneManagerAbrOptions {
   std::function<void(const FullTrackName&, const SwitchingSet&)> onStarted;
   std::function<void(const FullTrackName&)> onClosed;
   std::function<void(const FullTrackName&, const SwitchOutcome&)> onOutcome;
+  std::shared_ptr<LaneManagerStatsCallback> stats;
 };
 
 // Serves one client session's virtual tracks for one broadcast, one per role,
@@ -87,6 +89,8 @@ class MoQLaneManager : public std::enable_shared_from_this<MoQLaneManager> {
   void onPolicyChanged(Role role);
 
  private:
+  void recordSwitchOutcome(const SwitchOutcome& outcome) const;
+
   class LaneConsumer;
   class PendingSubscription;
   class VirtualHandle;

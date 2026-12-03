@@ -63,6 +63,32 @@ class MockSwitchingPolicy : public SwitchingPolicy {
   MOCK_METHOD(void, onSwitchOutcome, (const SwitchOutcome&), (override));
 };
 
+class MockLaneManagerStats : public LaneManagerStatsCallback {
+ public:
+  MOCK_METHOD(void, onVirtualSubscribe, (), (noexcept, override));
+  MOCK_METHOD(void, onVirtualStarted, (), (noexcept, override));
+  MOCK_METHOD(void, onVirtualClosed, (), (noexcept, override));
+  MOCK_METHOD(void, onStartupFailed, (), (noexcept, override));
+  MOCK_METHOD(void, onStartupTimeout, (), (noexcept, override));
+  MOCK_METHOD(void, onDrainStarted, (), (noexcept, override));
+  MOCK_METHOD(void, onDrainCompleted, (), (noexcept, override));
+  MOCK_METHOD(void, onDrainTimeout, (), (noexcept, override));
+  MOCK_METHOD(void, onReplacementWaitStarted, (), (noexcept, override));
+  MOCK_METHOD(void, onReplacementWaitRecovered, (), (noexcept, override));
+  MOCK_METHOD(void, onReplacementWaitTimeout, (), (noexcept, override));
+  MOCK_METHOD(void, onCatalogFetchAttempt, (), (noexcept, override));
+  MOCK_METHOD(void, onCatalogFetchError, (), (noexcept, override));
+  MOCK_METHOD(void, onCatalogFetchRetry, (), (noexcept, override));
+  MOCK_METHOD(void, onCatalogReady, (), (noexcept, override));
+  MOCK_METHOD(void, onSwitchPrepared, (), (noexcept, override));
+  MOCK_METHOD(void, onSwitchCommitted, (), (noexcept, override));
+  MOCK_METHOD(
+      void,
+      onSwitchCancelled,
+      (SwitchCancelReason),
+      (noexcept, override));
+};
+
 SwitchPlan planTo(std::string lane, std::chrono::milliseconds maxWait) {
   SwitchPlan plan;
   plan.targetLane = std::move(lane);
@@ -1002,6 +1028,7 @@ class LaneManagerRemovedLaneTest : public LaneManagerCatalogAdditionsTest {
     LaneManagerCatalogAdditionsTest::SetUp();
     LaneManagerAbrOptions abr;
     abr.removedLaneWait = 100ms;
+    abr.stats = stats_;
     manager_ =
         std::make_shared<MoQLaneManager>(proxy_, kBroadcast, kMaxWait, abr);
     ON_CALL(*client_, publishDone(_)).WillByDefault([this](PublishDone done) {
@@ -1025,9 +1052,14 @@ class LaneManagerRemovedLaneTest : public LaneManagerCatalogAdditionsTest {
   }
 
   std::vector<PublishDone> completed_;
+  std::shared_ptr<NiceMock<MockLaneManagerStats>> stats_{
+      std::make_shared<NiceMock<MockLaneManagerStats>>()};
 };
 
 TEST_F(LaneManagerRemovedLaneTest, RetiredLaneTimeoutAllowsCohortReselection) {
+  EXPECT_CALL(*stats_, onReplacementWaitStarted()).Times(1);
+  EXPECT_CALL(*stats_, onReplacementWaitTimeout()).Times(1);
+  EXPECT_CALL(*stats_, onReplacementWaitRecovered()).Times(0);
   auto video = subscribe(Role::Video);
   ASSERT_TRUE(video.hasValue());
   publish("video0", 6);
@@ -1113,6 +1145,9 @@ TEST_F(LaneManagerRemovedLaneTest, LastBackupTrackEndKeepsTheRecoveryDeadline) {
 TEST_F(
     LaneManagerRemovedLaneTest,
     ReadyCompatibleReplacementCancelsTheDeadline) {
+  EXPECT_CALL(*stats_, onReplacementWaitStarted()).Times(1);
+  EXPECT_CALL(*stats_, onReplacementWaitRecovered()).Times(1);
+  EXPECT_CALL(*stats_, onReplacementWaitTimeout()).Times(0);
   auto video = subscribe(Role::Video);
   ASSERT_TRUE(video.hasValue());
   publish("video0", 6);
@@ -1731,6 +1766,21 @@ TEST_F(LaneManagerTest, HooksSeeTheStartAndEachOutcome) {
   size_t starts = 0;
   size_t closes = 0;
   LaneManagerAbrOptions abr;
+  auto stats = std::make_shared<NiceMock<MockLaneManagerStats>>();
+  abr.stats = stats;
+  EXPECT_CALL(*stats, onVirtualSubscribe()).Times(2);
+  EXPECT_CALL(*stats, onVirtualStarted()).Times(1);
+  EXPECT_CALL(*stats, onVirtualClosed()).Times(1);
+  EXPECT_CALL(*stats, onStartupFailed()).Times(1);
+  std::vector<Kind> measured;
+  EXPECT_CALL(*stats, onSwitchPrepared()).WillRepeatedly([&] {
+    measured.push_back(Kind::Prepared);
+  });
+  EXPECT_CALL(*stats, onSwitchCommitted()).WillOnce([&] {
+    measured.push_back(Kind::Committed);
+  });
+  EXPECT_CALL(*stats, onSwitchCancelled(SwitchCancelReason::ExplicitCancel))
+      .WillOnce([&] { measured.push_back(Kind::Cancelled); });
   abr.onStarted = [&](const FullTrackName&, const SwitchingSet&) { ++starts; };
   abr.onClosed = [&](const FullTrackName&) { ++closes; };
   abr.onOutcome = [&](const FullTrackName&, const SwitchOutcome& outcome) {
@@ -1759,8 +1809,19 @@ TEST_F(LaneManagerTest, HooksSeeTheStartAndEachOutcome) {
           {0, "old", "v0"}, {180000, "video1", "v1"}, {0, "tail", ""}}));
   EXPECT_EQ(hookOutcomes, (std::vector<Kind>{Kind::Prepared, Kind::Committed}));
 
+  ON_CALL(*policy_, select(_, "video1", _, _, CurrentLaneState::Available))
+      .WillByDefault(Return(planTo("video0", 50ms)));
+  publish("video1", 180001);
+  handle.value()->unsubscribe();
   handle.value()->unsubscribe();
   EXPECT_EQ(closes, 1);
+  EXPECT_EQ(
+      measured,
+      (std::vector<Kind>{
+          Kind::Prepared, Kind::Committed, Kind::Prepared, Kind::Cancelled}));
+  EXPECT_EQ(
+      hookOutcomes,
+      (std::vector<Kind>{Kind::Prepared, Kind::Committed, Kind::Prepared}));
 }
 
 TEST_F(LaneManagerTest, PassThroughSendsNoCatalogInit) {
@@ -3423,6 +3484,13 @@ TEST_F(LaneManagerTest, PicksAnotherLaneWhenTheLaneSubscribeFails) {
 
 TEST_F(LaneManagerTest, InitialLaneTimeoutReleasesTheRoleAndStopsRetries) {
   LaneManagerAbrOptions abr;
+  auto stats = std::make_shared<NiceMock<MockLaneManagerStats>>();
+  abr.stats = stats;
+  EXPECT_CALL(*stats, onVirtualSubscribe()).Times(2);
+  EXPECT_CALL(*stats, onStartupFailed()).Times(1);
+  EXPECT_CALL(*stats, onStartupTimeout()).Times(1);
+  EXPECT_CALL(*stats, onVirtualStarted()).Times(1);
+  EXPECT_CALL(*stats, onVirtualClosed()).Times(1);
   abr.initialLaneWait = 10ms;
   manager_ =
       std::make_shared<MoQLaneManager>(proxy_, kBroadcast, kMaxWait, abr);
@@ -4077,7 +4145,42 @@ TEST_F(LaneManagerTest, TrackEndDrainsTheHeldObjectBeforeUnsubscribing) {
   EXPECT_EQ(outcomes_, (std::vector<Kind>{Kind::Prepared, Kind::Cancelled}));
 }
 
+TEST_F(LaneManagerTest, DrainTimeoutIsReportedOnce) {
+  auto stats = std::make_shared<NiceMock<MockLaneManagerStats>>();
+  LaneManagerAbrOptions abr;
+  abr.stats = stats;
+  abr.drainTimeout = 10ms;
+  manager_ =
+      std::make_shared<MoQLaneManager>(proxy_, kBroadcast, kMaxWait, abr);
+  EXPECT_CALL(*stats, onDrainStarted()).Times(1);
+  EXPECT_CALL(*stats, onDrainCompleted()).Times(0);
+  EXPECT_CALL(*stats, onDrainTimeout()).Times(1);
+  EXPECT_CALL(*stats, onVirtualClosed()).Times(1);
+  auto video = subscribe(Role::Video);
+  ASSERT_TRUE(video.hasValue());
+  auto stream = lanes_.at("video0")->beginSubgroup(6, 0, 0, {});
+  ASSERT_TRUE(stream.hasValue());
+  bool closed = false;
+  EXPECT_CALL(*handles_.at("video0"), unsubscribe(_))
+      .WillOnce([&](ResetStreamErrorCode) { closed = true; });
+  EXPECT_CALL(*client_, publishDone(_)).WillOnce(Return(folly::unit));
+  EXPECT_TRUE(lanes_.at("video0")
+                  ->publishDone(
+                      {RequestID(1), PublishDoneStatusCode::TRACK_ENDED, 0, ""})
+                  .hasValue());
+  EXPECT_TRUE(run(folly::coro::timeout(waitUntil([&] { return closed; }), 1s)));
+  video.value()->unsubscribe();
+}
+
 TEST_F(LaneManagerTest, TrackEndWaitsForEveryForwardedSubgroup) {
+  auto stats = std::make_shared<NiceMock<MockLaneManagerStats>>();
+  LaneManagerAbrOptions abr;
+  abr.stats = stats;
+  manager_ =
+      std::make_shared<MoQLaneManager>(proxy_, kBroadcast, kMaxWait, abr);
+  EXPECT_CALL(*stats, onDrainStarted()).Times(1);
+  EXPECT_CALL(*stats, onDrainCompleted()).Times(1);
+  EXPECT_CALL(*stats, onDrainTimeout()).Times(0);
   auto video = subscribe(Role::Video);
   ASSERT_TRUE(video.hasValue());
   auto first = std::make_shared<testing::StrictMock<MockSubgroupConsumer>>();

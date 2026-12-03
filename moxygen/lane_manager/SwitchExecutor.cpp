@@ -75,7 +75,7 @@ SwitchExecutor::Action SwitchExecutor::onGroup(
       return Action::Hold;
     }
     if (pending.held) {
-      expire(now);
+      expire(now, SwitchOutcome::CancelReason::SourceGroupChanged);
       return forward(group);
     }
     pending.held = group;
@@ -92,7 +92,10 @@ SwitchExecutor::Action SwitchExecutor::onGroup(
     return Action::Drop;
   }
   if (!groupAvailable || (pending.held && *pending.held < group)) {
-    expire(now);
+    expire(
+        now,
+        !groupAvailable ? SwitchOutcome::CancelReason::IncompleteGroup
+                        : SwitchOutcome::CancelReason::TargetAhead);
     return onGroup(lane, group, now, groupAvailable);
   }
   outcomes_.push_back(
@@ -118,21 +121,32 @@ void SwitchExecutor::onDeadline(Clock::time_point now) {
   }
 }
 
-void SwitchExecutor::cancel(Clock::time_point now) {
+std::optional<SwitchOutcome> SwitchExecutor::pendingCancellation(
+    Clock::time_point now) const {
   if (!pending_) {
+    return std::nullopt;
+  }
+  return SwitchOutcome{
+      SwitchOutcome::Kind::Cancelled,
+      live_,
+      pending_->plan.targetLane,
+      pending_->held.value_or(pending_->after),
+      now,
+      SwitchOutcome::CancelReason::ExplicitCancel};
+}
+
+void SwitchExecutor::cancel(
+    Clock::time_point now,
+    SwitchOutcome::CancelReason reason) {
+  auto outcome = pendingCancellation(now);
+  if (!outcome) {
     return;
   }
-  const auto group = pending_->held.value_or(pending_->after);
   if (pending_->held) {
     forward(*pending_->held);
   }
-  outcomes_.push_back(
-      SwitchOutcome{
-          SwitchOutcome::Kind::Cancelled,
-          live_,
-          pending_->plan.targetLane,
-          group,
-          now});
+  outcome->cancelReason = reason;
+  outcomes_.push_back(std::move(*outcome));
   pending_.reset();
 }
 
@@ -140,20 +154,24 @@ void SwitchExecutor::onLaneUnavailable(
     std::string_view lane,
     Clock::time_point now) {
   if (pending_ && pending_->plan.targetLane == lane) {
-    cancel(now);
+    cancel(now, SwitchOutcome::CancelReason::TargetUnavailable);
   }
 }
 
 void SwitchExecutor::onLaneEnded(std::string_view lane, Clock::time_point now) {
-  onLaneUnavailable(lane, now);
+  if (pending_ && pending_->plan.targetLane == lane) {
+    cancel(now, SwitchOutcome::CancelReason::TargetEnded);
+  }
 }
 
 std::vector<SwitchOutcome> SwitchExecutor::takeOutcomes() {
   return std::exchange(outcomes_, {});
 }
 
-void SwitchExecutor::expire(Clock::time_point now) {
-  cancel(now);
+void SwitchExecutor::expire(
+    Clock::time_point now,
+    SwitchOutcome::CancelReason reason) {
+  cancel(now, reason);
 }
 
 } // namespace moxygen::lane_manager

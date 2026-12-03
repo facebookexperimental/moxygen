@@ -12,3 +12,8 @@ moxygen_add_library(moxygen_stats_moq_stats
 )
 
 moxygen_add_library(moxygen_stats_managed_subscription_stats)
+
+moxygen_add_library(moxygen_stats_lane_manager_stats
+  EXPORTED_DEPS
+    moxygen_stats_managed_subscription_stats
+)
