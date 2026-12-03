@@ -529,6 +529,7 @@ void MoQRelaySession::handlePublishNamespaceRequestUpdate(
           cancellationSource_.getToken(),
           folly::coro::co_invoke(
               [this,
+               token = cancellationSource_.getToken(),
                pubNsHandle = std::move(pubNsHandle),
                update = std::move(requestUpdate),
                existingRequestID,
@@ -536,8 +537,11 @@ void MoQRelaySession::handlePublishNamespaceRequestUpdate(
                 co_await folly::coro::co_safe_point;
                 // Call the handle's requestUpdate
                 auto updateResult = co_await co_awaitTry(co_withCancellation(
-                    cancellationSource_.getToken(),
-                    pubNsHandle->requestUpdate(std::move(update))));
+                    token, pubNsHandle->requestUpdate(std::move(update))));
+                // Once cancelled, the session can already be destroyed.
+                if (token.isCancellationRequested()) {
+                  co_return;
+                }
 
                 if (updateResult.hasException()) {
                   XLOG(ERR) << "Exception in requestUpdate ex="
@@ -655,6 +659,7 @@ void MoQRelaySession::handleSubscribeNamespaceRequestUpdate(
           cancellationSource_.getToken(),
           folly::coro::co_invoke(
               [this,
+               token = cancellationSource_.getToken(),
                subscribeNamespaceHandle = std::move(subscribeNamespaceHandle),
                update = std::move(requestUpdate),
                existingRequestID,
@@ -662,9 +667,13 @@ void MoQRelaySession::handleSubscribeNamespaceRequestUpdate(
                 co_await folly::coro::co_safe_point;
                 // Call the handle's requestUpdate
                 auto updateResult = co_await co_awaitTry(co_withCancellation(
-                    cancellationSource_.getToken(),
+                    token,
                     subscribeNamespaceHandle->requestUpdate(
                         std::move(update))));
+                // Once cancelled, the session can already be destroyed.
+                if (token.isCancellationRequested()) {
+                  co_return;
+                }
 
                 if (updateResult.hasException()) {
                   XLOG(ERR) << "Exception in requestUpdate ex="
@@ -752,6 +761,7 @@ void MoQRelaySession::handleSubscribeTracksRequestUpdate(
           cancellationSource_.getToken(),
           folly::coro::co_invoke(
               [this,
+               token = cancellationSource_.getToken(),
                subscribeTracksHandle = std::move(subscribeTracksHandle),
                update = std::move(requestUpdate),
                existingRequestID,
@@ -759,8 +769,12 @@ void MoQRelaySession::handleSubscribeTracksRequestUpdate(
                 co_await folly::coro::co_safe_point;
                 // Call the handle's requestUpdate
                 auto updateResult = co_await co_awaitTry(co_withCancellation(
-                    cancellationSource_.getToken(),
+                    token,
                     subscribeTracksHandle->requestUpdate(std::move(update))));
+                // Once cancelled, the session can already be destroyed.
+                if (token.isCancellationRequested()) {
+                  co_return;
+                }
 
                 if (updateResult.hasException()) {
                   XLOG(ERR) << "Exception in requestUpdate ex="
