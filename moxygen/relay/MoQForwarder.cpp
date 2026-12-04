@@ -458,8 +458,9 @@ void MoQForwarder::removeSubscriberIt(
 
   if (subscriber->shouldForward) {
     // Checked after the callbacks, which may have removed other subscribers.
-    if (subscribers_.empty()) {
-      // don't trigger a forwardUpdated callback here, we will trigger onEmpty
+    if (subscribers_.empty() && subgroups_.empty()) {
+      // onEmpty follows when the guard releases and stands in for
+      // forwardChanged(false).
       forwardingSubscribers_--;
     } else {
       removeForwardingSubscriber();
