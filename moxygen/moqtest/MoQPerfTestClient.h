@@ -18,6 +18,8 @@
 #include "moxygen/ObjectReceiver.h"
 #include "moxygen/events/MoQFollyExecutorImpl.h"
 #include "moxygen/moqtest/AtomicLatency.h"
+#include "moxygen/moqtest/LatencyHistogram.h"
+#include "moxygen/moqtest/LatencyQuantiles.h"
 #include "moxygen/moqtest/Types.h"
 #include "moxygen/samples/util/Utils.h"
 
@@ -125,6 +127,8 @@ class MoQPerfTestClient {
     uint64_t latencyObjects{0};
     // Drained by each call, so only the aggregator should ask for it.
     AtomicLatency::Interval intervalLatency;
+    LatencyQuantiles intervalQuantiles;
+    LatencyHistogram latency;
     uint32_t totalResets{0};
     uint32_t totalFailures{0};
     uint32_t durationSeconds{0};
@@ -179,7 +183,8 @@ class MoQPerfTestClient {
   std::atomic<uint32_t> numCompleted_{0};
   std::atomic<uint64_t> objects_{0};
   std::atomic<uint64_t> bytes_{0};
-  mutable AtomicLatency latency_;
+  mutable AtomicLatencyHistogram latency_;
+  mutable AtomicLatencyQuantiles latencyQuantiles_;
 };
 
 } // namespace moxygen
