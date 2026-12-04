@@ -821,6 +821,47 @@ TEST_F(MoQForwarderTest, UnsubscribeNotifiesOnceWhenResetReentersTheHandle) {
   EXPECT_TRUE((*subgroup)->endOfSubgroup().hasValue());
 }
 
+// An open upstream subgroup holds back onEmpty, so the last subscriber leaving
+// must stop forwarding on its own. onEmpty follows when the subgroup closes.
+TEST_F(MoQForwarderTest, LastUnsubscribeWithOpenSubgroupStopsForwarding) {
+  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+  auto callback = std::make_shared<CountingCallback>();
+  forwarder->setCallback(callback);
+  auto consumer = createMockConsumer();
+  EXPECT_CALL(*consumer, beginSubgroup(0, 0, _, _))
+      .WillOnce(Return(subgroupConsumerResult(createMockSubgroupConsumer())));
+  auto subscriber =
+      addSubscriber(*forwarder, createMockSession(), consumer, RequestID(32));
+  ASSERT_NE(subscriber, nullptr);
+  auto subgroup = forwarder->beginSubgroup(0, 0, 0);
+  ASSERT_TRUE(subgroup.hasValue());
+
+  subscriber->unsubscribe();
+
+  const std::vector<bool> startedThenStopped{true, false};
+  EXPECT_EQ(callback->forwardChanges, startedThenStopped);
+  EXPECT_EQ(callback->onEmptyCount, 0);
+
+  EXPECT_TRUE((*subgroup)->endOfSubgroup().hasValue());
+  EXPECT_EQ(callback->onEmptyCount, 1);
+  EXPECT_EQ(callback->forwardChanges, startedThenStopped);
+}
+
+TEST_F(MoQForwarderTest, LastUnsubscribeWithoutOpenSubgroupFiresOnlyOnEmpty) {
+  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+  auto callback = std::make_shared<CountingCallback>();
+  forwarder->setCallback(callback);
+  auto subscriber = addSubscriber(
+      *forwarder, createMockSession(), createMockConsumer(), RequestID(32));
+  ASSERT_NE(subscriber, nullptr);
+
+  subscriber->unsubscribe();
+
+  const std::vector<bool> startedOnly{true};
+  EXPECT_EQ(callback->forwardChanges, startedOnly);
+  EXPECT_EQ(callback->onEmptyCount, 1);
+}
+
 // Test: removeSubscriber immediately resets all open subgroups.
 TEST_F(MoQForwarderTest, RemoveSessionResetsOpenSubgroups) {
   auto subscriber = createMockSession();
