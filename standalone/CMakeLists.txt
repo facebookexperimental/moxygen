@@ -320,7 +320,7 @@ set(FASTFLOAT_INCLUDE_DIR
 # fmt: build from source to guarantee static libfmt.a.
 # Ubuntu 22.04's libfmt-dev only ships .so; CONFIG-mode find_package
 # hardcodes .so paths, so CMAKE_FIND_LIBRARY_SUFFIXES can't help.
-set(_FMT_REV 10.2.1)
+set(_FMT_REV 12.1.0)
 FetchContent_Declare(fmt
     GIT_REPOSITORY https://github.com/fmtlib/fmt.git
     GIT_TAG ${_FMT_REV}
@@ -512,6 +512,9 @@ if(NOT fmt_POPULATED)
     stash_dep_edits(fmt ${_FMT_REV})
     FetchContent_Populate(fmt)
     apply_dep_patches(fmt "${fmt_SOURCE_DIR}")
+    # fmt 11+ installs only as the top-level project. folly's, proxygen's and
+    # moxygen's export sets link fmt, so its target must be exported too.
+    set(FMT_INSTALL ON CACHE BOOL "" FORCE)
     set(CMAKE_INSTALL_DIR "lib/cmake/fmt" CACHE STRING "" FORCE)
     add_subdirectory(${fmt_SOURCE_DIR} ${fmt_BINARY_DIR} ${_EXCLUDE_FLAG})
 endif()
