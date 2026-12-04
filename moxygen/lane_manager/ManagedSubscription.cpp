@@ -129,11 +129,13 @@ ManagedSubscription::ManagedSubscription(
     std::shared_ptr<Publisher> upstream,
     SubscribeRequest request,
     std::shared_ptr<TrackConsumer> downstreamLaneConsumer,
-    MoQExecutor& executor)
+    MoQExecutor& executor,
+    std::shared_ptr<ManagedSubscriptionStatsCallback> stats)
     : upstream_(std::move(upstream)),
       requestTemplate_(std::move(request)),
       downstreamLaneConsumer_(std::move(downstreamLaneConsumer)),
       executor_(executor),
+      stats_(std::move(stats)),
       requestSession_(MoQSession::getRequestSession()),
       stateChanged_(std::make_shared<folly::coro::SharedPromise<void>>()),
       attemptRegistered_(std::make_shared<folly::coro::SharedPromise<bool>>()) {
@@ -369,7 +371,28 @@ void ManagedSubscription::setState(State state) {
              << " request=" << requestTemplate_.requestID
              << " attempt=" << attemptNumber_ << " state=" << stateName(state_)
              << "->" << stateName(state);
-  state_ = state;
+  const auto previous = std::exchange(state_, state);
+  if (stats_) {
+    if (previous == State::Active) {
+      stats_->onSubscriptionEnd();
+    }
+    if (state == State::Active) {
+      stats_->onSubscriptionBegin();
+      if (attemptNumber_ > 1) {
+        stats_->onSubscriptionRecovered();
+      }
+    } else if (state == State::RetryWaiting) {
+      stats_->onRetryScheduled();
+    } else if (state == State::Ended) {
+      if (trackEnded_) {
+        stats_->onTrackEnded();
+      } else {
+        stats_->onTerminalError();
+      }
+    } else if (state == State::Stopped && previous != State::Ended) {
+      stats_->onSubscriptionStopped();
+    }
+  }
   if ((state == State::Ended || state == State::Stopped) &&
       !attemptRegistered_->isFulfilled()) {
     attemptRegistered_->setValue(false);
@@ -461,6 +484,12 @@ folly::coro::Task<void> ManagedSubscription::runAttempts(
           kMoQSessionToken,
           std::make_unique<MoQSession::MoQSessionRequestData>(
               std::move(requestSession)));
+      if (self->stats_) {
+        self->stats_->onSubscribeAttempt();
+        if (self->attemptNumber_ > 1) {
+          self->stats_->onRetryAttempt();
+        }
+      }
       attempted = co_await folly::coro::co_awaitTry(
           folly::coro::co_withCancellation(
               token,

@@ -174,6 +174,9 @@ std::optional<SwitchingSet> CatalogReader::makeSet(
 }
 
 struct CatalogReader::Acquisition {
+  explicit Acquisition(std::shared_ptr<LaneManagerStatsCallback> stats)
+      : stats(std::move(stats)) {}
+
   bool needsCatalog() const {
     return !closed && !ready.isFulfilled();
   }
@@ -185,6 +188,7 @@ struct CatalogReader::Acquisition {
   }
 
   std::shared_ptr<ManagedSubscription> subscription;
+  std::shared_ptr<LaneManagerStatsCallback> stats;
   std::shared_ptr<Publisher::FetchHandle> fetch;
   std::optional<FetchError> error;
   folly::coro::SharedPromise<void> ready;
@@ -225,11 +229,12 @@ CatalogReader::CatalogReader(
     std::shared_ptr<Publisher> proxy,
     TrackNamespace broadcast,
     std::chrono::milliseconds firstCatalogWait,
-    Mode mode)
+    Mode mode,
+    std::shared_ptr<LaneManagerStatsCallback> stats)
     : proxy_(std::move(proxy)),
       track_{std::move(broadcast), std::string(kCatalogTrackName)},
       callback_(std::make_shared<Callback>(this)),
-      acquisition_(std::make_shared<Acquisition>()),
+      acquisition_(std::make_shared<Acquisition>(std::move(stats))),
       firstCatalogWait_(firstCatalogWait),
       mode_(mode) {}
 
@@ -286,7 +291,10 @@ void CatalogReader::startSubscription(
       proxy_,
       std::move(request),
       std::make_shared<ObjectReceiver>(ObjectReceiver::SUBSCRIBE, callback_),
-      executor);
+      executor,
+      acquisition->stats
+          ? acquisition->stats->getCatalogSubscriptionStatsCallback()
+          : nullptr);
   folly::coro::co_withExecutor(
       &executor,
       folly::coro::co_withCancellation(
@@ -302,6 +310,9 @@ folly::coro::Task<void> CatalogReader::fetchInitialCatalog(
   std::chrono::milliseconds retryWindow{0};
   const auto token = acquisition->cancelled.getToken();
   while (acquisition->needsCatalog()) {
+    if (acquisition->stats) {
+      acquisition->stats->onCatalogFetchAttempt();
+    }
     auto fetched = co_await folly::coro::co_awaitTry(
         folly::coro::timeoutNoDiscard(
             fetchInitialCatalogAttempt(acquisition, callback, requestID),
@@ -310,6 +321,9 @@ folly::coro::Task<void> CatalogReader::fetchInitialCatalog(
       co_return;
     }
     acquisition->cancelFetch();
+    if (acquisition->stats) {
+      acquisition->stats->onCatalogFetchError();
+    }
     std::optional<std::chrono::milliseconds> retryInterval;
     if (fetched.hasValue() && fetched->hasError()) {
       const auto& error = fetched->error();
@@ -330,6 +344,9 @@ folly::coro::Task<void> CatalogReader::fetchInitialCatalog(
         detail::nextSubscriptionRetryDelay(retryWindow, retryInterval);
     XLOG(DBG1) << "[lane_manager] catalog joining FETCH retryDelayMs="
                << delay.count();
+    if (acquisition->stats) {
+      acquisition->stats->onCatalogFetchRetry();
+    }
     auto waited = co_await folly::coro::co_awaitTry(
         detail::waitForSubscriptionRetry(delay));
     if (waited.hasException()) {
@@ -374,6 +391,9 @@ folly::coro::Task<void> CatalogReader::fetchSnapshot(
           acquisition->cancelled.getToken(),
           waitForSnapshot(acquisition, callback, requestID)))
       .start();
+  if (acquisition->stats) {
+    acquisition->stats->onCatalogFetchAttempt();
+  }
   auto fetched = co_await folly::coro::co_awaitTry(proxy->fetch(
       std::move(fetch),
       std::make_shared<ObjectReceiver>(ObjectReceiver::FETCH, callback)));
@@ -436,6 +456,9 @@ std::optional<FetchError> CatalogReader::error() const {
 void CatalogReader::fail(FetchError error) {
   if (!acquisition_->needsCatalog()) {
     return;
+  }
+  if (acquisition_->stats) {
+    acquisition_->stats->onCatalogFetchError();
   }
   acquisition_->error = std::move(error);
   close();
@@ -539,6 +562,9 @@ void CatalogReader::onCatalog(AbsoluteLocation location, Payload payload) {
   video_ = std::move(video);
   audio_ = std::move(audio);
   if (!acquisition->ready.isFulfilled()) {
+    if (acquisition->stats) {
+      acquisition->stats->onCatalogReady();
+    }
     acquisition->ready.setValue();
   }
   if (changed && onUpdate) {

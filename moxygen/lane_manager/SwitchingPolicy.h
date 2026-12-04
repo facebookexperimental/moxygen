@@ -41,6 +41,17 @@ struct SwitchPlan {
   bool operator==(const SwitchPlan&) const = default;
 };
 
+enum class SwitchCancelReason {
+  None,
+  Deadline,
+  TargetUnavailable,
+  TargetEnded,
+  SourceGroupChanged,
+  TargetAhead,
+  IncompleteGroup,
+  ExplicitCancel,
+};
+
 struct SwitchOutcome {
   enum class Kind {
     Prepared,  // the plan is armed for the next group
@@ -48,12 +59,15 @@ struct SwitchOutcome {
     Cancelled, // the plan was dropped and the live lane stays
   };
 
+  using CancelReason = SwitchCancelReason;
+
   Kind kind{Kind::Prepared};
   std::string fromLane;
   std::string targetLane;
   // Where the switch takes effect; for Prepared, the group it was planned at.
   uint64_t group{0};
   Clock::time_point at{}; // on the same clock as select()'s `now`
+  CancelReason cancelReason{CancelReason::None};
 };
 
 // Chooses lanes for one subscription set (video or audio). Each set has its own

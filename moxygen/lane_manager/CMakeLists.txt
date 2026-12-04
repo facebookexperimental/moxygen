@@ -32,6 +32,7 @@ moxygen_add_library(moxygen_lane_manager_catalog_reader
   EXPORTED_DEPS
     moxygen_lane_manager_switching_set
     moxygen_moq
+    moxygen_stats_lane_manager_stats
     Folly::folly_coro_task
 )
 
@@ -49,6 +50,7 @@ moxygen_add_library(moxygen_lane_manager_managed_subscription
     moxygen_events_moq_executor
     moxygen_moq
     moxygen_moq_consumers
+    moxygen_stats_managed_subscription_stats
     Folly::folly_cancellation_token
     Folly::folly_coro_shared_promise
     Folly::folly_coro_sleep
@@ -78,6 +80,7 @@ moxygen_add_library(moxygen_lane_manager_moq_lane_manager
     moxygen_lane_manager_switching_policy
     moxygen_moq
     moxygen_moq_consumers
+    moxygen_stats_lane_manager_stats
     Folly::folly_container_f14_hash
     Folly::folly_coro_task
 )

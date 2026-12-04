@@ -58,7 +58,12 @@ class SwitchExecutor {
   void onDeadline(Clock::time_point now);
 
   // Drops the pending switch, if any; a held group is to be sent.
-  void cancel(Clock::time_point now);
+  void cancel(
+      Clock::time_point now,
+      SwitchOutcome::CancelReason reason =
+          SwitchOutcome::CancelReason::ExplicitCancel);
+
+  std::optional<SwitchOutcome> pendingCancellation(Clock::time_point now) const;
 
   // Cancels a pending switch when its target becomes unavailable.
   void onLaneUnavailable(std::string_view lane, Clock::time_point now);
@@ -76,7 +81,10 @@ class SwitchExecutor {
     Clock::time_point deadline;
   };
 
-  void expire(Clock::time_point now);
+  void expire(
+      Clock::time_point now,
+      SwitchOutcome::CancelReason reason =
+          SwitchOutcome::CancelReason::Deadline);
   Action forward(uint64_t group);
 
   std::string live_;
