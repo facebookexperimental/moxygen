@@ -498,9 +498,9 @@ void MoQForwarder::removeSubscriberIt(
 
   if (!subscriber->passive && subscriber->shouldForward) {
     // Checked after the callbacks, which may have removed other subscribers.
-    if (subscribers_.size() == passiveCount_) {
-      // Last non-passive subscriber: onEmpty is about to fire, suppress
-      // the intermediate forwardChanged.
+    if (subscribers_.size() == passiveCount_ && subgroups_.empty()) {
+      // onEmpty follows when the guard releases and stands in for
+      // forwardChanged(false).
       forwardingSubscribers_--;
     } else {
       removeForwardingSubscriber();
