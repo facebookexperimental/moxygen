@@ -44,6 +44,8 @@ with upstream workflow files:
   tarballs from any branch, as workflow artifacts.
 - `omoq-pr-cache-cleanup.yml` (`pr cache cleanup`) — Deletes a PR's caches
   when it closes.
+- `omoq-pr-cache-sweep.yml` (`pr cache sweep`) — Nightly and manual: deletes
+  caches left on any closed PR.
 
 ## Scripts
 

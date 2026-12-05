@@ -5,11 +5,12 @@ name: pr cache cleanup
 # PRs' ccache generations are enough to push the repo over and get main's
 # entries evicted. Delete them the moment the PR closes.
 #
-# pull_request_target: gives the write-scoped token fork PRs lack. Safe here —
-# nothing checks out or executes PR code.
+# Fork PRs get a read-only token here, so ci pr does not let them save caches.
+# GitHub does not run pull_request workflows for a conflicted PR; pr cache
+# sweep deletes caches that a PR closed in that state leaves behind.
 
 on:
-  pull_request_target:
+  pull_request:
     types: [closed]
 
 permissions:
@@ -17,6 +18,7 @@ permissions:
 
 jobs:
   delete-pr-caches:
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-22.04
     steps:
       - name: Delete caches on the closed PR's ref

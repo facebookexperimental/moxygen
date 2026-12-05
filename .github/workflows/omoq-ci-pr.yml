@@ -40,6 +40,9 @@ jobs:
     timeout-minutes: 60
     env:
       SELF_HOSTED: ${{ (matrix.self_hosted && github.event.pull_request.head.repo.full_name == github.repository) && 'true' || 'false' }}
+      # Fork PRs restore caches but do not save them: pr cache cleanup cannot
+      # delete a fork PR's caches when it closes.
+      SAVE_CACHE: ${{ github.event.pull_request.head.repo.full_name == github.repository && 'true' || 'false' }}
     steps:
       - name: Fix workspace ownership (self-hosted)
         if: env.SELF_HOSTED == 'true'
@@ -61,9 +64,10 @@ jobs:
         if: env.SELF_HOSTED != 'true'
         run: bash standalone/install-system-deps.sh
 
-      - name: Cache FetchContent downloads
+      - name: Restore FetchContent downloads
+        id: deps
         if: env.SELF_HOSTED != 'true'
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           # Sources only. The sibling *-build trees are ~18x larger and are not
           # reused: _build/CMakeCache.txt is not cached, so CMake regenerates
@@ -84,6 +88,7 @@ jobs:
           # The standalone build compiles the whole dependency stack, ~1958 TUs.
           # 500M evicted mid-build (50 cleanups on linux).
           max-size: 2G
+          save: ${{ env.SAVE_CACHE }}
 
       - name: Configure
         run: |
@@ -108,6 +113,15 @@ jobs:
             -DBUILD_MOQTEST=ON \
             -DCMAKE_INSTALL_PREFIX=${{ github.workspace }}/_install \
             "${ASAN_FLAGS[@]}" "${EXTRA_FLAGS[@]}"
+
+      - name: Save FetchContent downloads
+        if: env.SELF_HOSTED != 'true' && env.SAVE_CACHE == 'true' && steps.deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            _build/_deps/*-src
+            _build/_deps/*-subbuild
+          key: ${{ steps.deps.outputs.cache-primary-key }}
 
       - name: Build
         # Self-hosted: -j(n-2) reserves 2 cores for co-resident workloads (e.g. relay).
