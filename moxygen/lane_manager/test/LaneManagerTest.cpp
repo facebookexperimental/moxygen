@@ -2565,11 +2565,11 @@ TEST_F(LaneManagerEarlyDataTest, ReadyBackupDoesNotCompleteStartup) {
   EXPECT_CALL(*policy_, initialLane(_)).WillOnce(Return("video0"));
   bool completed = false;
   auto start = [&]() -> folly::coro::Task<Publisher::SubscribeResult> {
-    auto result = co_await manager_->subscribe(
-        SubscribeRequest::make(FullTrackName{kBroadcast, "r--abr"}),
-        client_,
-        Role::Video,
-        policy_);
+    // Named locals: gcc 11 mishandles temporaries in a co_await expression.
+    auto request = SubscribeRequest::make(FullTrackName{kBroadcast, "r--abr"});
+    auto subscribe =
+        manager_->subscribe(std::move(request), client_, Role::Video, policy_);
+    auto result = co_await std::move(subscribe);
     completed = true;
     co_return result;
   };
