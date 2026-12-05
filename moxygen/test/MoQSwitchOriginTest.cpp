@@ -396,7 +396,7 @@ TEST_F(SwitchOriginControlTest, MalformedCommandsAreErrors) {
 class SwitchOriginControlServerTest : public Test {
  protected:
   void SetUp() override {
-    evb_.getEventBase()->runInEventBaseThreadAndWait([&] {
+    evb_.getEventBaseKeepAlive()->runInEventBaseThreadAndWait([&] {
       server_ = std::make_unique<SwitchOriginControlServer>(
           evb_.getEventBase(), control_);
       server_->start(folly::SocketAddress("::1", 0));
