@@ -1576,20 +1576,27 @@ folly::coro::Task<Publisher::SubscribeResult> MoQLaneManager::subscribe(
       continue;
     }
     auto ready = readyLanes(*set, candidates);
+    const auto initial = set->findLane(set->switcher->liveLane());
+    const bool keepInitialLane = initial && !initial->retiring &&
+        !initial->subscription->ended() &&
+        initial->subscription->state() != ManagedSubscription::State::Stopped &&
+        candidates.find(initial->name);
     const auto initialExecution =
         set->liveGroup ? makeExecutionMetadata(*set, advertised) : std::nullopt;
-    if (set->liveGroup) {
-      if (const auto* live = ready.find(set->switcher->liveLane())) {
-        const auto actual = *live;
-        ready.lanes = {actual};
-      } else if (initialExecution) {
+    if (keepInitialLane) {
+      const auto* live = ready.find(initial->name);
+      ready.lanes =
+          live ? std::vector<LaneInfo>{*live} : std::vector<LaneInfo>{};
+    } else if (set->liveGroup) {
+      if (initialExecution) {
         ready = readyReplacementLanes(*set, candidates, *initialExecution);
       } else {
         ready.lanes.clear();
       }
     }
     if (!ready.lanes.empty()) {
-      auto lane = set->policy->initialLane(ready);
+      auto lane =
+          keepInitialLane ? initial->name : set->policy->initialLane(ready);
       if (!isCurrent(*set) || set->closed || set->failed ||
           catalogEpoch != catalogEpoch_) {
         continue;
@@ -1676,6 +1683,9 @@ folly::coro::Task<Publisher::SubscribeResult> MoQLaneManager::subscribe(
     std::vector<SubscriptionSet::LanePtr> waitingLanes;
     std::vector<folly::coro::Task<SubscriptionSet::InitialLaneResult>> waits;
     for (const auto& candidate : candidates.lanes) {
+      if (keepInitialLane && candidate.trackName != initial->name) {
+        continue;
+      }
       if (set->liveGroup && candidate.trackName != set->switcher->liveLane() &&
           (!initialExecution ||
            !set->switcher->canSwitch(*initialExecution, candidate.trackName))) {
@@ -1954,7 +1964,7 @@ MoQLaneManager::beginSubgroup(
     return dropped;
   }
   const auto& name = lane->name;
-  if (!set.liveGroup && set.switcher->liveLane() != name) {
+  if (set.track && !set.liveGroup && set.switcher->liveLane() != name) {
     const auto live = set.findLane(set.switcher->liveLane());
     if ((!live || live->retiring || !live->subscription->ready()) &&
         !lane->retiring && isAdvertised(set.role, name)) {
@@ -2471,7 +2481,7 @@ void MoQLaneManager::fail(SubscriptionSet& set, const MoQPublishError& error) {
 
 void MoQLaneManager::select(SubscriptionSet& set) {
   if (!isCurrent(set) || set.closed || set.failed || set.draining ||
-      !set.switcher || !set.liveGroup || set.selecting ||
+      !set.switcher || set.lane.empty() || !set.liveGroup || set.selecting ||
       (set.track && liveTrackEnded(set))) {
     return;
   }
