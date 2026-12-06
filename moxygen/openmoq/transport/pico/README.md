@@ -275,9 +275,11 @@ proactively but provided on demand.
 
 ```
 1. Application writes:
-   MoQSession -> writeStreamData(id, IOBuf, fin)
-     -> WtStreamManager buffers data
-     -> markStreamActiveImpl(id)  // signals picoquic
+   MoQSession -> StreamWriteHandle::writeStreamData(IOBuf, fin)
+     -> WtStreamManager buffers data, queues the stream as writable
+     -> EgressCallback::eventsAvailable()
+     -> PicoWebTransportBase::processEgressEvents()
+          -> markNextWritableStreamActive()  // marks the queue head
 
 2. Picoquic calls back when ready:
    picoquic_callback_prepare_to_send (QUIC) / picohttp_callback_provide_data (H3)
@@ -288,13 +290,13 @@ proactively but provided on demand.
           -> Fire delivery callback (optimistic)
 ```
 
-`markNextWritableStreamActive()` marks the head of `WtStreamManager`'s writable
-queue active with picoquic. It runs on every `eventsAvailable`, which is
-level-triggered (each write, priority change, or control event such as reset,
-stop-sending, or close), and again when a stream's burst ends so the next
-stream starts. Re-marking an already-active stream is a no-op in picoquic. A
-stream that takes the head mid-burst is marked right away, so more than one
-stream can be active with picoquic at once.
+`markNextWritableStreamActive()` is the only place streams are marked active
+with picoquic. It marks the head of `WtStreamManager`'s writable queue, and runs
+on every `eventsAvailable`, which is level-triggered (each write, priority
+change, or control event such as reset, stop-sending, or close), and again when
+a stream's burst ends so the next stream starts. Re-marking an already-active
+stream is a no-op in picoquic. A stream that takes the head mid-burst is marked
+right away, so more than one stream can be active with picoquic at once.
 
 ### Datagram Writes
 

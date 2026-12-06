@@ -181,13 +181,8 @@ PicoWebTransportBase::writeStreamData(
     return folly::makeUnexpected(ErrorCode::INVALID_STREAM_ID);
   }
 
-  auto result = handle->writeStreamData(
+  return handle->writeStreamData(
       std::move(data), fin, deliveryCallback, checkpoint);
-  if (result.hasValue()) {
-    WakeTimeGuard guard(cnx_, updateWakeTimeoutCallback_);
-    markStreamActiveImpl(id);
-  }
-  return result;
 }
 
 folly::Expected<folly::Unit, PicoWebTransportBase::ErrorCode>
@@ -328,6 +323,10 @@ void PicoWebTransportBase::drainEgressEvents() {
     if (auto* resetStream =
             std::get_if<proxygen::detail::WtStreamManager::ResetStream>(
                 &event)) {
+      // The stream leaves the writable queue only after this event returns.
+      // Remove it now so the next stream is marked.
+      priorityQueue_.erase(
+          quic::PriorityQueue::Identifier::fromStreamID(resetStream->streamId));
       resetStreamImpl(resetStream->streamId, resetStream->err);
     } else if (
         auto* stopSending =

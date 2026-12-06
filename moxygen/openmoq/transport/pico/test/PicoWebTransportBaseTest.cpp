@@ -205,6 +205,31 @@ TEST_F(PicoWebTransportBaseTest, DrainedStreamHandsOffToTheNextOne) {
   EXPECT_EQ(wt_->activated.back(), secondId);
 }
 
+// A write through the transport marks the queue head, not the written stream.
+TEST_F(PicoWebTransportBaseTest, TransportWriteMarksOnlyTheQueueHead) {
+  auto* first = createUni();
+  ASSERT_NE(first, nullptr);
+  auto firstId = first->getID();
+  first->writeStreamData(folly::IOBuf::copyBuffer("one"), false, nullptr);
+
+  auto* second = createUni();
+  ASSERT_NE(second, nullptr);
+  auto secondId = second->getID();
+  ASSERT_TRUE(wt_->writeStreamData(
+                     secondId,
+                     folly::IOBuf::copyBuffer("two"),
+                     /*fin=*/false,
+                     /*deliveryCallback=*/nullptr,
+                     /*checkpoint=*/false)
+                  .hasValue());
+  ASSERT_THAT(wt_->activated, AllOf(Not(IsEmpty()), Each(firstId)));
+
+  wt_->pull(firstId);
+  wt_->pull(firstId);
+
+  EXPECT_EQ(wt_->activated.back(), secondId);
+}
+
 // A stream prioritized mid-burst must not leave egress stalled after the burst.
 TEST_F(PicoWebTransportBaseTest, PriorityChangeMidBurstDoesNotStallEgress) {
   auto* group0 = createUni();
@@ -254,6 +279,25 @@ TEST_F(PicoWebTransportBaseTest, ResetOfActiveStreamStillSchedulesTheNextOne) {
 
   EXPECT_THAT(wt_->resets, ElementsAre(Pair(firstId, 42u)));
   EXPECT_EQ(wt_->activated.back(), secondId);
+}
+
+// Resetting the queue head marks the next queued stream right away.
+TEST_F(PicoWebTransportBaseTest, ResetMarksTheNextStreamNotTheResetOne) {
+  auto* first = createUni();
+  ASSERT_NE(first, nullptr);
+  auto firstId = first->getID();
+  first->writeStreamData(folly::IOBuf::copyBuffer("one"), false, nullptr);
+
+  auto* second = createUni();
+  ASSERT_NE(second, nullptr);
+  auto secondId = second->getID();
+  second->writeStreamData(folly::IOBuf::copyBuffer("two"), false, nullptr);
+
+  wt_->activated.clear();
+  first->resetStream(42);
+
+  EXPECT_THAT(wt_->resets, ElementsAre(Pair(firstId, 42u)));
+  EXPECT_THAT(wt_->activated, ElementsAre(secondId));
 }
 
 // A reset queued while another stream is mid-burst goes out at once, and only
