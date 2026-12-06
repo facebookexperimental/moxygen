@@ -530,6 +530,8 @@ if(NOT folly_POPULATED)
     FetchContent_Populate(folly)
     apply_dep_patches(folly "${folly_SOURCE_DIR}")
     set(CMAKE_INSTALL_DIR "lib/cmake/folly" CACHE STRING "" FORCE)
+    # GCC builds 16-byte atomics as libatomic calls; folly's fallback needs none.
+    set(FOLLY_ENABLE_ATOMIC_128 OFF CACHE BOOL "")
     # Root this dep's XLOG categories at its natural name (folly.*, fizz.*, ...)
     # instead of the absolute build path, by rewriting __FILE__ from the consumer
     # side — we don't own these deps' CMakeLists. -fmacro-prefix-map, not
