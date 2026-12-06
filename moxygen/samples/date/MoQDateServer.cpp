@@ -418,6 +418,9 @@ class DatePublisher : public Publisher,
       lastSecond_.reset();
     }
     if (forwarder_.empty()) {
+      // The forwarder detached the open subgroup when its last subscriber
+      // left.
+      subgroupPub_.reset();
       forwarder_.setLargest(nowLocation());
       co_return;
     }
@@ -447,19 +450,33 @@ class DatePublisher : public Publisher,
     uint64_t subgroup = 0;
     uint64_t object = second;
     if (!subgroupPublisher) {
-      subgroupPublisher =
-          forwarder_.beginSubgroup(group, subgroup, /*priority=*/0).value();
+      auto begun = forwarder_.beginSubgroup(group, subgroup, /*priority=*/0);
+      if (begun.hasError()) {
+        XLOG(DBG1) << "beginSubgroup failed: " << begun.error().what();
+        return nullptr;
+      }
+      subgroupPublisher = std::move(begun.value());
     }
+    folly::Expected<folly::Unit, MoQPublishError> res{folly::unit};
     if (object == 0) {
-      subgroupPublisher->object(0, minutePayload(group), kExtensions, false);
+      res = subgroupPublisher->object(
+          0, minutePayload(group), kExtensions, false);
     }
     object++;
-    subgroupPublisher->object(
-        object, secondPayload(object), noExtensions(), false);
+    if (res.hasValue()) {
+      res = subgroupPublisher->object(
+          object, secondPayload(object), noExtensions(), false);
+    }
+    if (res.hasError()) {
+      // The forwarder may have detached the subgroup. The next tick opens a
+      // new one.
+      XLOG(DBG1) << "subgroup write failed: " << res.error().what();
+      return nullptr;
+    }
     if (object >= 60) {
       object++;
       subgroupPublisher->endOfGroup(object);
-      subgroupPublisher.reset();
+      return nullptr;
     }
     return subgroupPublisher;
   }
