@@ -61,23 +61,23 @@ apt_get_once() {
     return "$rc"
 }
 
-# GitHub-hosted runners fetch from azure.archive.ubuntu.com, which can serve
-# archives at a few kB/s for many minutes (actions/runner-images#14823).
-drop_azure_mirror() {
-    local files
+# GitHub-hosted runners fetch from their cloud's Ubuntu mirror (Azure or EC2),
+# which can serve archives at a few kB/s for many minutes.
+drop_cloud_mirror() {
+    local files host='(azure|[a-z0-9-]+\.ec2)\.archive\.ubuntu\.com'
     # grep exits 2 for a missing path even when another path matches.
-    files=$(grep -l 'azure\.archive\.ubuntu\.com' /etc/apt/apt-mirrors.txt \
+    files=$(grep -lE "$host" /etc/apt/apt-mirrors.txt \
         /etc/apt/sources.list /etc/apt/sources.list.d/* 2>/dev/null || true)
     [ -n "$files" ] || return 1
-    echo "Switching apt from azure.archive.ubuntu.com to archive.ubuntu.com" >&2
+    echo "Switching apt from the cloud mirror to archive.ubuntu.com" >&2
     # shellcheck disable=SC2086 # $files holds one path per line
-    sudo sed -i 's/azure\.archive\.ubuntu\.com/archive.ubuntu.com/g' $files
+    sudo sed -Ei "s/$host/archive.ubuntu.com/g" $files
 }
 
 apt_get() {
     local rc=0
     apt_get_once "$@" || rc=$?
-    if [ "$rc" -ne 124 ] || ! drop_azure_mirror; then
+    if [ "$rc" -ne 124 ] || ! drop_cloud_mirror; then
         return "$rc"
     fi
     if [ "$1" != update ]; then
