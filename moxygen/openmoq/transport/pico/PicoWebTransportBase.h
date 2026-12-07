@@ -138,13 +138,13 @@ class PicoWebTransportBase : public proxygen::WebTransport {
 
   /**
    * Send RESET_STREAM to peer.
-   * Subclass should call picoquic_reset_stream or picowt_reset_stream.
+   * H3 subclasses call picowt_reset_stream, which keeps the stream context.
    */
   virtual void resetStreamImpl(uint64_t streamId, uint32_t error) = 0;
 
   /**
    * Send STOP_SENDING to peer.
-   * Subclass should call picoquic_stop_sending.
+   * H3 subclasses call h3zero_stop_sending, which keeps the stream context.
    */
   virtual void stopSendingImpl(uint64_t streamId, uint32_t error) = 0;
 

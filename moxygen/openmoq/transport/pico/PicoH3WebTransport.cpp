@@ -92,16 +92,15 @@ void PicoH3WebTransport::resetStreamImpl(uint64_t streamId, uint32_t error) {
   auto it = streamContexts_.find(streamId);
   if (it != streamContexts_.end()) {
     picowt_reset_stream(cnx_, it->second, error);
-    if (it->second->is_h3) {
-      it->second->ps.stream_state.is_fin_sent = 1;
-      maybeDeleteStream(it->second);
-    }
   }
 }
 
 void PicoH3WebTransport::stopSendingImpl(uint64_t streamId, uint32_t error) {
   XCHECK(cnx_);
-  picoquic_stop_sending(cnx_, streamId, error);
+  auto it = streamContexts_.find(streamId);
+  if (it != streamContexts_.end()) {
+    h3zero_stop_sending(cnx_, it->second, error);
+  }
 }
 
 uint8_t* PicoH3WebTransport::getDatagramBuffer(
@@ -169,10 +168,10 @@ int PicoH3WebTransport::handleWtEvent(
       // FIN received on a WebTransport stream
       if (streamCtx) {
         onStreamData(streamCtx, bytes, length, true);
+        // h3zero_forget_stream reads the fin flags when the session closes.
         if (streamCtx->is_h3) {
           streamCtx->ps.stream_state.is_fin_received = 1;
         }
-        maybeDeleteStream(streamCtx);
       }
       break;
 
@@ -187,7 +186,6 @@ int PicoH3WebTransport::handleWtEvent(
         bool finSent = onJitProvideData(streamCtx->stream_id, bytes, length);
         if (finSent && streamCtx->is_h3) {
           streamCtx->ps.stream_state.is_fin_sent = 1;
-          maybeDeleteStream(streamCtx);
         }
       }
       break;
@@ -206,7 +204,6 @@ int PicoH3WebTransport::handleWtEvent(
           streamCtx->ps.stream_state.is_fin_received = 1;
         }
         onStreamResetCommon(streamCtx->stream_id, 0);
-        maybeDeleteStream(streamCtx);
       }
       break;
 
@@ -255,16 +252,6 @@ int PicoH3WebTransport::handleWtEvent(
   }
 
   return 0;
-}
-
-void PicoH3WebTransport::maybeDeleteStream(
-    h3zero_stream_ctx_t* streamCtx) noexcept {
-  if (streamCtx->is_h3 && streamCtx->ps.stream_state.is_fin_received &&
-      streamCtx->ps.stream_state.is_fin_sent) {
-    XLOG(DBG5) << "maybeDeleteStream: deleting stream " << streamCtx->stream_id;
-    h3zero_delete_stream(cnx_, h3Ctx_, streamCtx);
-    // picohttp_callback_free will fire and erase from streamContexts_
-  }
 }
 
 void PicoH3WebTransport::onStreamData(

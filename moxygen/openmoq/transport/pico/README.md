@@ -129,7 +129,7 @@ provides shared functionality for both transport variants:
 | `markStreamActiveImpl()` | `picoquic_mark_active_stream(id, nullptr)` | `picoquic_mark_active_stream(id, streamCtx)` |
 | `markDatagramActiveImpl()` | `picoquic_mark_datagram_ready` | `h3zero_set_datagram_ready` |
 | `resetStreamImpl()` | `picoquic_reset_stream` | `picowt_reset_stream` |
-| `stopSendingImpl()` | `picoquic_stop_sending` | `picoquic_stop_sending` |
+| `stopSendingImpl()` | `picoquic_stop_sending` | `h3zero_stop_sending` |
 | `sendCloseImpl()` | `picoquic_close` | `picowt_send_close_session_message` |
 
 ---
@@ -359,11 +359,13 @@ JIT callbacks. Stored in `streamContexts_` map. New streams must inherit
 
 ### Stream Lifecycle
 
-`maybeDeleteStream` calls `h3zero_delete_stream` when both `is_fin_received`
-and `is_fin_sent` are set on a stream context, prompting h3zero to free the
-stream promptly rather than waiting until connection close. Triggered from
-`post_fin`, `reset` (incoming), egress FIN (`provide_data`), and
-`resetStreamImpl`.
+When picoquic retires a stream, h3zero deletes its context and sends
+`picohttp_callback_free`, which removes the stream from `streamContexts_`.
+picoquic reports the retirement only if the context is still linked to the
+stream. The adapter therefore resets and stops streams through `picowt_reset_stream` and
+`h3zero_stop_sending`, which keep that link. The adapter sets `is_fin_received`
+and `is_fin_sent` because `h3zero_forget_stream` reads them when the session
+closes.
 
 ---
 

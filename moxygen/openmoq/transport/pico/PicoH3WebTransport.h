@@ -89,10 +89,6 @@ class PicoH3WebTransport : public PicoWebTransportBase {
       size_t length,
       bool fin);
 
-  // If both is_fin_received and is_fin_sent are set, call h3zero_delete_stream.
-  // picohttp_callback_free will fire and erase the stream from streamContexts_.
-  void maybeDeleteStream(h3zero_stream_ctx_t* streamCtx) noexcept;
-
   h3zero_callback_ctx_t* h3Ctx_;
   h3zero_stream_ctx_t* controlStreamCtx_;
 
