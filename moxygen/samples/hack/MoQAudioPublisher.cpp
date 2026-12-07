@@ -189,10 +189,9 @@ folly::coro::Task<void> MoQAudioPublisher::initialAudioPublish(
   {
     auto replyTask = folly::coro::co_withCancellation(
         cancel_.getToken(), std::move(res->reply));
-    auto* replyEvb = evbThread_->getEventBase();
     std::weak_ptr<MoQAudioPublisher> selfWeak = shared_from_this();
     co_withExecutor(
-        replyEvb,
+        evbThread_->getEventBaseKeepAlive(),
         folly::coro::co_invoke(
             [selfWeak, replyTask = std::move(replyTask)]() mutable
                 -> folly::coro::Task<void> {

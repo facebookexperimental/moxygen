@@ -314,10 +314,9 @@ folly::coro::Task<void> MoQVideoPublisher::initialAudioPublish(
   {
     auto replyTask = folly::coro::co_withCancellation(
         cancel_.getToken(), std::move(res->reply));
-    auto* replyEvb = evbThread_->getEventBase();
     std::weak_ptr<MoQVideoPublisher> selfWeak = shared_from_this();
     co_withExecutor(
-        replyEvb,
+        evbThread_->getEventBaseKeepAlive(),
         folly::coro::co_invoke(
             [selfWeak, replyTask = std::move(replyTask)]() mutable
                 -> folly::coro::Task<void> {
