@@ -17,6 +17,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 #include "moxygen/MoQVersions.h"
 #include "moxygen/events/MoQFollyExecutorImpl.h"
@@ -78,8 +79,9 @@ class MoQWtSessionFactoryTest : public ::testing::Test {
   // Stands in for sendWtReq, which starts the WebTransport with the handler.
   proxygen::WebTransportHandler::Ptr startWebTransport(
       MoQWtSessionFactory& factory,
-      uint64_t version) {
-    auto handler = factory.makeHandler(version, "", "");
+      uint64_t version,
+      MoQWtSessionFactory::SessionFactory sessionFactory = nullptr) {
+    auto handler = factory.makeHandler(version, "", "", sessionFactory);
     serverTransport_->setPeerHandler(handler.get());
     handler->onWebTransportSession(clientTransport_);
     return handler;
@@ -114,6 +116,29 @@ TEST_F(MoQWtSessionFactoryTest, CreatesSessionAndOwnsTransport) {
   session.reset();
   EXPECT_TRUE(keepaliveObserver.expired());
   EXPECT_TRUE(clientTransport_->isSessionClosed());
+}
+
+TEST_F(MoQWtSessionFactoryTest, UsesProvidedSessionFactory) {
+  struct CustomSession final : MoQSession {
+    using MoQSession::MoQSession;
+  };
+
+  MoQWtSessionFactory factory(executor_);
+  makeServerSession(kVersionDraft16);
+  serverSession_->start();
+  auto handler = startWebTransport(
+      factory,
+      kVersionDraft16,
+      [](folly::MaybeManagedPtr<proxygen::WebTransport> transport,
+         uint64_t version,
+         std::shared_ptr<MoQExecutor> executor) -> std::shared_ptr<MoQSession> {
+        return std::make_shared<CustomSession>(
+            std::move(transport), version, std::move(executor));
+      });
+
+  auto session = folly::coro::blockingWait(factory.establish(), &eventBase_);
+
+  EXPECT_NE(dynamic_cast<CustomSession*>(session.get()), nullptr);
 }
 
 // On draft 18+ the server sends SERVER_SETUP on its own control stream without
