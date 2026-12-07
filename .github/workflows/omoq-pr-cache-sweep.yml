@@ -1,0 +1,46 @@
+name: pr cache sweep
+
+# Deletes caches left on any closed PR's merge ref: those of PRs closed while
+# conflicted (pr cache cleanup does not run for them) or whose cleanup failed.
+
+on:
+  schedule:
+    - cron: '17 9 * * *'
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  pull-requests: read
+
+jobs:
+  sweep-closed-pr-caches:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Delete caches on closed PRs' refs
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh api --paginate "repos/$GH_REPO/actions/caches?per_page=100" \
+            --jq '.actions_caches[] | {id, key, ref, sizeInBytes: .size_in_bytes}' \
+            | jq -s . > caches.json
+
+          FREED=0
+          for pr in $(jq -r '.[].ref | capture("^refs/pull/(?<n>[0-9]+)/merge$").n' caches.json | sort -un); do
+            if ! state=$(gh pr view "$pr" --json state --jq .state); then
+              echo "::warning::PR #$pr: state lookup failed, skipping"
+              continue
+            fi
+            if [ "$state" = "OPEN" ]; then
+              continue
+            fi
+            while IFS=$'\t' read -r id size key; do
+              echo "  PR #$pr ($state): deleting $key ($((size / 1048576)) MB)"
+              if gh cache delete "$id"; then
+                FREED=$((FREED + size))
+              fi
+            done < <(jq -r --arg ref "refs/pull/$pr/merge" \
+              '.[] | select(.ref == $ref) | "\(.id)\t\(.sizeInBytes)\t\(.key)"' caches.json)
+          done
+          echo "==> freed $((FREED / 1048576)) MB from closed PRs"
