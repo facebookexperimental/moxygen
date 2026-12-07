@@ -481,6 +481,38 @@ CO_TEST_P_X(MoQSessionTest, PublishTimeout) {
 
   clientSession_->close(SessionCloseErrorCode::NO_ERROR);
 }
+CO_TEST_P_X(MoQSessionTest, PublishReplyErrorKeepsItsCode) {
+  co_await setupMoQSessionForPublish(initialMaxRequestID_);
+
+  EXPECT_CALL(*serverSubscriber, publish(_, _))
+      .WillOnce(
+          [](const PublishRequest& actualPub,
+             std::shared_ptr<SubscriptionHandle>) -> Subscriber::PublishResult {
+            return Subscriber::PublishConsumerAndReplyTask{
+                std::make_shared<testing::NiceMock<MockTrackConsumer>>(),
+                folly::coro::makeTask<folly::Expected<PublishOk, PublishError>>(
+                    folly::makeUnexpected(
+                        PublishError{
+                            actualPub.requestID,
+                            PublishErrorCode::TIMEOUT,
+                            "not in time"}))};
+          });
+
+  PublishRequest pub;
+  pub.requestID = RequestID(1);
+  pub.fullTrackName = FullTrackName{TrackNamespace{{"test"}}, "test-track"};
+  pub.trackAlias = TrackAlias(100);
+  pub.largest = AbsoluteLocation{0, 100};
+  pub.forward = true;
+  auto result = clientSession_->publish(std::move(pub), makePublishHandle());
+  CO_ASSERT_TRUE(result.hasValue());
+  auto replyResult = co_await std::move(result->reply);
+  CO_ASSERT_TRUE(replyResult.hasError());
+  EXPECT_EQ(replyResult.error().errorCode, PublishErrorCode::TIMEOUT);
+  EXPECT_EQ(replyResult.error().reasonPhrase, "not in time");
+
+  clientSession_->close(SessionCloseErrorCode::NO_ERROR);
+}
 CO_TEST_P_X(Draft18Test, BufferLimitAfterPublishErrorReleasesHandle) {
   co_await setupMoQSessionForPublish(initialMaxRequestID_);
 

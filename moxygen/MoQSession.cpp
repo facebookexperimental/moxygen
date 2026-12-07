@@ -6577,6 +6577,7 @@ folly::coro::Task<void> MoQSession::handlePublish(
                   << replyResult.exception().what().toStdString();
         publishErr.reasonPhrase = replyResult.exception().what().toStdString();
       } else if (replyResult->hasError()) {
+        publishErr.errorCode = replyResult->error().errorCode;
         publishErr.reasonPhrase = replyResult->error().reasonPhrase;
       } else {
         if (!initiator.consumerReady &&
