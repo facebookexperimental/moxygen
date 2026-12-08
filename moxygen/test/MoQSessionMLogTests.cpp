@@ -657,8 +657,7 @@ CO_TEST_P_X(Draft18Test, ReceivedPaddingDatagramReportsItsLength) {
   auto observer = std::make_shared<PaddingLogger>(VantagePoint::CLIENT);
   clientSession_->setLogger(observer);
   co_await setupMoQSession();
-  MoQFrameWriter writer;
-  writer.initializeVersion(kVersionDraft18);
+  MoQFrameWriter writer(kVersionDraft18);
   folly::IOBufQueue writeBuf{folly::IOBufQueue::cacheChainLength()};
   CO_ASSERT_TRUE(writer.writePaddingDatagram(writeBuf, 8).hasValue());
 

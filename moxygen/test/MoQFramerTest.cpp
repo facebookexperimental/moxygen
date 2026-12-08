@@ -98,8 +98,6 @@ class TestUnderflow : public std::exception {};
 class MoQFramerTest : public ::testing::TestWithParam<uint64_t> {
  public:
   void SetUp() override {
-    parser_.initializeVersion(GetParam());
-    writer_.initializeVersion(GetParam());
     parser_.setTokenCache(&tokenCache_);
   }
 
@@ -340,8 +338,8 @@ class MoQFramerTest : public ::testing::TestWithParam<uint64_t> {
   }
 
  protected:
-  MoQFrameParser parser_;
-  MoQFrameWriter writer_;
+  MoQFrameParser parser_{GetParam()};
+  MoQFrameWriter writer_{GetParam()};
   MoQTokenCache tokenCache_;
 
   ObjectHeader testUnderflowDatagramHelper(
@@ -516,13 +514,11 @@ namespace {
 std::pair<AbsoluteLocation, FetchOk> fetchOkWireAndParsed(
     uint64_t version,
     const FetchOk& fetchOk) {
-  MoQFrameWriter writer;
-  writer.initializeVersion(version);
+  MoQFrameWriter writer(version);
   folly::IOBufQueue writeBuf{folly::IOBufQueue::cacheChainLength()};
   EXPECT_TRUE(writer.writeFetchOk(writeBuf, fetchOk).hasValue());
 
-  MoQFrameParser parser;
-  parser.initializeVersion(version);
+  MoQFrameParser parser(version);
   auto serialized = writeBuf.move();
   folly::io::Cursor cursor(serialized.get());
   auto frameType = parser.decodeVarint(cursor);
@@ -571,8 +567,7 @@ TEST(MoQFramerFetchOkTest, PreDraft22EndLocationUnchanged) {
 }
 
 TEST(MoQFramerGoawayTest, Draft17RemainsUriOnly) {
-  MoQFrameWriter writer;
-  writer.initializeVersion(kVersionDraft17);
+  MoQFrameWriter writer(kVersionDraft17);
   Goaway goaway;
   goaway.newSessionUri = "/new-session";
   goaway.timeout = 1500;
@@ -589,8 +584,7 @@ TEST(MoQFramerGoawayTest, Draft17RemainsUriOnly) {
   auto bodyLen = cursor.readBE<uint16_t>();
   EXPECT_EQ(bodyLen, goaway.newSessionUri.size() + 1);
 
-  MoQFrameParser parser;
-  parser.initializeVersion(kVersionDraft17);
+  MoQFrameParser parser(kVersionDraft17);
   auto parsed = parser.parseGoaway(cursor, bodyLen);
   ASSERT_TRUE(parsed.hasValue());
   EXPECT_EQ(parsed->newSessionUri, goaway.newSessionUri);
@@ -599,8 +593,7 @@ TEST(MoQFramerGoawayTest, Draft17RemainsUriOnly) {
 }
 
 TEST(MoQFramerGoawayTest, Draft18RoundtripIncludesTimeoutAndRequestID) {
-  MoQFrameWriter writer;
-  writer.initializeVersion(kVersionDraft18);
+  MoQFrameWriter writer(kVersionDraft18);
   Goaway goaway;
   goaway.newSessionUri = "/new-session";
   goaway.timeout = 1500;
@@ -616,8 +609,7 @@ TEST(MoQFramerGoawayTest, Draft18RoundtripIncludesTimeoutAndRequestID) {
   EXPECT_EQ(frameType->first, folly::to_underlying(FrameType::GOAWAY));
   auto bodyLen = cursor.readBE<uint16_t>();
 
-  MoQFrameParser parser;
-  parser.initializeVersion(kVersionDraft18);
+  MoQFrameParser parser(kVersionDraft18);
   auto parsed = parser.parseGoaway(cursor, bodyLen);
   ASSERT_TRUE(parsed.hasValue());
   EXPECT_EQ(parsed->newSessionUri, goaway.newSessionUri);
@@ -627,8 +619,7 @@ TEST(MoQFramerGoawayTest, Draft18RoundtripIncludesTimeoutAndRequestID) {
 }
 
 TEST(MoQFramerGoawayTest, Draft18RequiresTimeoutAndRequestID) {
-  MoQFrameParser parser;
-  parser.initializeVersion(kVersionDraft18);
+  MoQFrameParser parser(kVersionDraft18);
 
   folly::IOBufQueue uriOnly{folly::IOBufQueue::cacheChainLength()};
   const std::string uri = "/new-session";
@@ -655,8 +646,7 @@ TEST(MoQFramerGoawayTest, Draft18RequiresTimeoutAndRequestID) {
 }
 
 TEST(MoQFramerGoawayTest, Draft18RequestStreamRoundtripOmitsRequestID) {
-  MoQFrameWriter writer;
-  writer.initializeVersion(kVersionDraft18);
+  MoQFrameWriter writer(kVersionDraft18);
   Goaway goaway;
   goaway.newSessionUri = "moqt://relay-b.example/path";
   goaway.timeout = 5000;
@@ -673,8 +663,7 @@ TEST(MoQFramerGoawayTest, Draft18RequestStreamRoundtripOmitsRequestID) {
   EXPECT_EQ(frameType->first, folly::to_underlying(FrameType::GOAWAY));
   auto bodyLen = cursor.readBE<uint16_t>();
 
-  MoQFrameParser parser;
-  parser.initializeVersion(kVersionDraft18);
+  MoQFrameParser parser(kVersionDraft18);
   auto parsed = parser.parseGoaway(cursor, bodyLen, /*onRequestStream=*/true);
   ASSERT_TRUE(parsed.hasValue());
   EXPECT_EQ(parsed->newSessionUri, goaway.newSessionUri);
@@ -683,8 +672,7 @@ TEST(MoQFramerGoawayTest, Draft18RequestStreamRoundtripOmitsRequestID) {
 }
 
 TEST(MoQFramerGoawayTest, Draft18ControlStreamStillDecodesRequestID) {
-  MoQFrameWriter writer;
-  writer.initializeVersion(kVersionDraft18);
+  MoQFrameWriter writer(kVersionDraft18);
   Goaway goaway;
   goaway.newSessionUri = "/new-session";
   goaway.timeout = 1500;
@@ -701,8 +689,7 @@ TEST(MoQFramerGoawayTest, Draft18ControlStreamStillDecodesRequestID) {
   EXPECT_EQ(frameType->first, folly::to_underlying(FrameType::GOAWAY));
   auto bodyLen = cursor.readBE<uint16_t>();
 
-  MoQFrameParser parser;
-  parser.initializeVersion(kVersionDraft18);
+  MoQFrameParser parser(kVersionDraft18);
   auto parsed = parser.parseGoaway(cursor, bodyLen, /*onRequestStream=*/false);
   ASSERT_TRUE(parsed.hasValue());
   EXPECT_EQ(parsed->newSessionUri, goaway.newSessionUri);
@@ -712,8 +699,7 @@ TEST(MoQFramerGoawayTest, Draft18ControlStreamStillDecodesRequestID) {
 }
 
 TEST(MoQFramerGoawayTest, Draft18ControlStreamRequiresRequestID) {
-  MoQFrameWriter writer;
-  writer.initializeVersion(kVersionDraft18);
+  MoQFrameWriter writer(kVersionDraft18);
   Goaway goaway;
   goaway.newSessionUri = "/new-session";
   goaway.timeout = 1500;
@@ -726,8 +712,7 @@ TEST(MoQFramerGoawayTest, Draft18ControlStreamRequiresRequestID) {
 }
 
 TEST(MoQFramerGoawayTest, Draft22ControlStreamOmitsRequestID) {
-  MoQFrameWriter writer;
-  writer.initializeVersion(kVersionDraft22);
+  MoQFrameWriter writer(kVersionDraft22);
   Goaway goaway;
   goaway.newSessionUri = "/new-session";
   goaway.timeout = 1500;
@@ -743,8 +728,7 @@ TEST(MoQFramerGoawayTest, Draft22ControlStreamOmitsRequestID) {
   EXPECT_EQ(frameType->first, folly::to_underlying(FrameType::GOAWAY));
   auto bodyLen = cursor.readBE<uint16_t>();
 
-  MoQFrameParser parser;
-  parser.initializeVersion(kVersionDraft22);
+  MoQFrameParser parser(kVersionDraft22);
   auto parsed = parser.parseGoaway(cursor, bodyLen);
   ASSERT_TRUE(parsed.hasValue());
   EXPECT_EQ(parsed->newSessionUri, goaway.newSessionUri);
@@ -763,8 +747,7 @@ TEST(MoQFramerGoawayTest, Draft22ControlStreamRejectsRequestID) {
   const auto length = writeBuf.chainLength();
   auto serialized = writeBuf.move();
   folly::io::Cursor cursor(serialized.get());
-  MoQFrameParser parser;
-  parser.initializeVersion(kVersionDraft22);
+  MoQFrameParser parser(kVersionDraft22);
   auto parsed = parser.parseGoaway(cursor, length);
   ASSERT_TRUE(parsed.hasError());
   EXPECT_EQ(parsed.error(), ErrorCode::PROTOCOL_VIOLATION);
@@ -942,8 +925,7 @@ TEST(MoQFramerTest, ParseServerSetupQuicIntegerLength) {
 
   auto buf = writeBuf.move();
   folly::io::Cursor cursor(buf.get());
-  MoQFrameParser parser;
-  parser.initializeVersion(kVersionDraftCurrent);
+  MoQFrameParser parser(kVersionDraftCurrent);
   parser.parseServerSetup(cursor, sizeToGive);
 }
 
@@ -981,8 +963,7 @@ TEST(MoQFramerTest, ParseServerSetupLengthParseParam) {
 
   auto buf = writeBuf.move();
   folly::io::Cursor cursor(buf.get());
-  MoQFrameParser parser;
-  parser.initializeVersion(kVersionDraftCurrent);
+  MoQFrameParser parser(kVersionDraftCurrent);
   parser.parseServerSetup(cursor, sizeToGive);
 }
 
@@ -1002,8 +983,7 @@ TEST(MoQFramerTest, Draft16AllowsZeroMaxRequestIDSetupParam) {
   auto payload = payloadBuf.move();
   for (auto parseSetup :
        {&MoQFrameParser::parseClientSetup, &MoQFrameParser::parseServerSetup}) {
-    MoQFrameParser parser;
-    parser.initializeVersion(kVersionDraft16);
+    MoQFrameParser parser(kVersionDraft16);
     folly::io::Cursor cursor(payload.get());
     auto result = (parser.*parseSetup)(cursor, payloadSize);
     ASSERT_TRUE(result.hasValue());
@@ -1013,34 +993,6 @@ TEST(MoQFramerTest, Draft16AllowsZeroMaxRequestIDSetupParam) {
         folly::to_underlying(SetupKey::MAX_REQUEST_ID));
     EXPECT_EQ(result->params.at(0).asUint64, 0);
   }
-}
-
-TEST(MoQFramerTest, ParseClientSetupWithoutAlpnFails) {
-  // Without ALPN there is no way to negotiate the version; parseClientSetup
-  // must reject with VERSION_NEGOTIATION_FAILED.
-  folly::IOBufQueue writeBuf{folly::IOBufQueue::cacheChainLength()};
-  size_t size = 0;
-  bool error = false;
-  writeVarint(writeBuf, 0, size, error); // num_params
-  auto buf = writeBuf.move();
-  folly::io::Cursor cursor(buf.get());
-  MoQFrameParser parser; // no ALPN
-  auto result = parser.parseClientSetup(cursor, size);
-  EXPECT_TRUE(result.hasError());
-  EXPECT_EQ(result.error(), ErrorCode::VERSION_NEGOTIATION_FAILED);
-}
-
-TEST(MoQFramerTest, ParseServerSetupWithoutAlpnFails) {
-  folly::IOBufQueue writeBuf{folly::IOBufQueue::cacheChainLength()};
-  size_t size = 0;
-  bool error = false;
-  writeVarint(writeBuf, 0, size, error); // num_params
-  auto buf = writeBuf.move();
-  folly::io::Cursor cursor(buf.get());
-  MoQFrameParser parser;
-  auto result = parser.parseServerSetup(cursor, size);
-  EXPECT_TRUE(result.hasError());
-  EXPECT_EQ(result.error(), ErrorCode::VERSION_NEGOTIATION_FAILED);
 }
 
 TEST_P(MoQFramerTest, TestSetupAcceptUnknownParams) {
@@ -1084,8 +1036,7 @@ TEST_P(MoQFramerTest, TestSetupAcceptUnknownParams) {
 
   // The options must decode the same whichever side receives them.
   for (bool isClient : {true, false}) {
-    MoQFrameParser parser;
-    parser.initializeVersion(version);
+    MoQFrameParser parser(version);
 
     folly::IOBufQueue frameBuf{folly::IOBufQueue::cacheChainLength()};
     size_t payloadSize = 0;
@@ -1135,10 +1086,8 @@ TEST(MoQFramerMessageParameterExtensionTest, NegotiatedParametersRoundTrip) {
   for (auto version : {kVersionDraft18, kVersionDraft22}) {
     SCOPED_TRACE(version);
     auto extensions = std::make_shared<MessageParameterExtensions>();
-    MoQFrameWriter writer;
-    MoQFrameParser parser;
-    writer.initializeVersion(version);
-    parser.initializeVersion(version);
+    MoQFrameWriter writer(version);
+    MoQFrameParser parser(version);
     writer.setMessageParameterExtensions(extensions);
     parser.setMessageParameterExtensions(extensions);
     extensions->emplace(
@@ -1191,8 +1140,7 @@ TEST(
         MessageParameterExtension{
             .encoding = ParameterValueEncoding::LengthPrefixed,
             .allowedFrames = {FrameType::SUBSCRIBE}});
-    MoQFrameWriter writer;
-    writer.initializeVersion(version);
+    MoQFrameWriter writer(version);
     writer.setMessageParameterExtensions(writerExtensions);
     auto request =
         SubscribeRequest::make(FullTrackName{TrackNamespace({"ns"}), "track"});
@@ -1212,8 +1160,7 @@ TEST(
             .encoding = ParameterValueEncoding::LengthPrefixed,
             .allowedFrames = {FrameType::FETCH}});
     for (const auto& extensions : {emptyExtensions, disallowedExtensions}) {
-      MoQFrameParser parser;
-      parser.initializeVersion(version);
+      MoQFrameParser parser(version);
       parser.setMessageParameterExtensions(extensions);
       folly::io::Cursor cursor(serialized.get());
       ASSERT_TRUE(parser.decodeVarint(cursor).has_value());
@@ -1230,8 +1177,7 @@ TEST(MoQFramerMessageParameterExtensionTest, FailedResponseWritesAreAtomic) {
   constexpr uint64_t kCustomParameter = 0xBEEF;
   for (auto version : {kVersionDraft16, kVersionDraft18, kVersionDraft22}) {
     SCOPED_TRACE(version);
-    MoQFrameWriter writer;
-    writer.initializeVersion(version);
+    MoQFrameWriter writer(version);
 
     auto expectAtomicFailure = [&](auto message, auto writeFrame) {
       ASSERT_TRUE(
@@ -1279,8 +1225,7 @@ std::unique_ptr<folly::IOBuf> writeSubscribeNamespaceWith(
     uint64_t version,
     std::shared_ptr<const MessageParameterExtensions> extensions,
     const std::vector<Parameter>& params) {
-  MoQFrameWriter writer;
-  writer.initializeVersion(version);
+  MoQFrameWriter writer(version);
   writer.setMessageParameterExtensions(std::move(extensions));
   SubscribeNamespace subNs;
   subNs.trackNamespacePrefix = TrackNamespace({"ns"});
@@ -1298,8 +1243,7 @@ folly::Expected<SubscribeNamespace, ErrorCode> parseSubscribeNamespaceWith(
     uint64_t version,
     std::shared_ptr<const MessageParameterExtensions> extensions,
     const folly::IOBuf& serialized) {
-  MoQFrameParser parser;
-  parser.initializeVersion(version);
+  MoQFrameParser parser(version);
   parser.setMessageParameterExtensions(std::move(extensions));
   folly::io::Cursor cursor(&serialized);
   EXPECT_TRUE(parser.decodeVarint(cursor).has_value());
@@ -1317,8 +1261,7 @@ std::unique_ptr<folly::IOBuf> writePublishNamespaceWith(
     uint64_t version,
     std::shared_ptr<const MessageParameterExtensions> extensions,
     const std::vector<Parameter>& params) {
-  MoQFrameWriter writer;
-  writer.initializeVersion(version);
+  MoQFrameWriter writer(version);
   writer.setMessageParameterExtensions(std::move(extensions));
   PublishNamespace pubNs;
   pubNs.trackNamespace = TrackNamespace({"ns"});
@@ -1336,8 +1279,7 @@ folly::Expected<PublishNamespace, ErrorCode> parsePublishNamespaceWith(
     uint64_t version,
     std::shared_ptr<const MessageParameterExtensions> extensions,
     const folly::IOBuf& serialized) {
-  MoQFrameParser parser;
-  parser.initializeVersion(version);
+  MoQFrameParser parser(version);
   parser.setMessageParameterExtensions(std::move(extensions));
   folly::io::Cursor cursor(&serialized);
   EXPECT_TRUE(parser.decodeVarint(cursor).has_value());
@@ -1507,8 +1449,7 @@ TEST(MoQFramerMessageParameterExtensionTest, RequiredOnResponseWithoutParams) {
     RequestOk requestOk;
     requestOk.requestID = 1;
     auto write = [&](std::shared_ptr<const MessageParameterExtensions> rules) {
-      MoQFrameWriter writer;
-      writer.initializeVersion(version);
+      MoQFrameWriter writer(version);
       writer.setMessageParameterExtensions(std::move(rules));
       folly::IOBufQueue writeBuf{folly::IOBufQueue::cacheChainLength()};
       auto res =
@@ -1519,8 +1460,7 @@ TEST(MoQFramerMessageParameterExtensionTest, RequiredOnResponseWithoutParams) {
     auto serialized = write(nullptr);
     ASSERT_NE(serialized, nullptr);
 
-    MoQFrameParser parser;
-    parser.initializeVersion(version);
+    MoQFrameParser parser(version);
     parser.setMessageParameterExtensions(required);
     folly::io::Cursor cursor(serialized.get());
     EXPECT_TRUE(parser.decodeVarint(cursor).has_value());
@@ -1616,8 +1556,7 @@ TEST(MoQFramerMessageParameterExtensionTest, NamespaceParametersGated) {
   auto write = [](uint64_t version,
                   std::shared_ptr<const MessageParameterExtensions> rules,
                   const Namespace& ns) -> std::unique_ptr<folly::IOBuf> {
-    MoQFrameWriter writer;
-    writer.initializeVersion(version);
+    MoQFrameWriter writer(version);
     writer.setMessageParameterExtensions(std::move(rules));
     folly::IOBufQueue writeBuf{folly::IOBufQueue::cacheChainLength()};
     if (writer.writeNamespace(writeBuf, ns).hasError()) {
@@ -1628,8 +1567,7 @@ TEST(MoQFramerMessageParameterExtensionTest, NamespaceParametersGated) {
   auto parse = [](uint64_t version,
                   std::shared_ptr<const MessageParameterExtensions> rules,
                   const folly::IOBuf& serialized) {
-    MoQFrameParser parser;
-    parser.initializeVersion(version);
+    MoQFrameParser parser(version);
     parser.setMessageParameterExtensions(std::move(rules));
     folly::io::Cursor cursor(&serialized);
     EXPECT_TRUE(parser.decodeVarint(cursor).has_value());
@@ -1675,8 +1613,7 @@ TEST(MoQFramerMessageParameterExtensionTest, NamespaceParametersGated) {
     // A required NAMESPACE parameter is enforced, and the failed write leaves
     // nothing behind.
     EXPECT_EQ(write(version, namespaceRules, bare), nullptr);
-    MoQFrameWriter writer;
-    writer.initializeVersion(version);
+    MoQFrameWriter writer(version);
     writer.setMessageParameterExtensions(namespaceRules);
     folly::IOBufQueue writeBuf{folly::IOBufQueue::cacheChainLength()};
     EXPECT_TRUE(writer.writeNamespace(writeBuf, bare).hasError());
@@ -2003,8 +1940,7 @@ TEST(MoQFramerTest, ParseClientSetupParamUnderflow) {
   auto buffer = writeBuf.move();
   folly::io::Cursor cursor(buffer.get());
 
-  MoQFrameParser parser;
-  parser.initializeVersion(kVersionDraftCurrent);
+  MoQFrameParser parser(kVersionDraftCurrent);
   auto result =
       parser.parseClientSetup(cursor, buffer->computeChainDataLength());
   EXPECT_TRUE(result.hasError());
@@ -2018,8 +1954,7 @@ TEST(MoQFramerTest, ParseClientSetupNoOfParamsUnderflow) {
   auto buffer = writeBuf.move();
   folly::io::Cursor cursor(buffer.get());
 
-  MoQFrameParser parser;
-  parser.initializeVersion(kVersionDraftCurrent);
+  MoQFrameParser parser(kVersionDraftCurrent);
   auto result =
       parser.parseClientSetup(cursor, buffer->computeChainDataLength());
   EXPECT_TRUE(result.hasError());
@@ -2039,8 +1974,7 @@ TEST(MoQFramerTest, ParseClientSetupParamsIncorrectLength) {
   auto buffer = writeBuf.move();
   folly::io::Cursor cursor(buffer.get());
 
-  MoQFrameParser parser;
-  parser.initializeVersion(kVersionDraftCurrent);
+  MoQFrameParser parser(kVersionDraftCurrent);
   auto result =
       parser.parseClientSetup(cursor, buffer->computeChainDataLength() + 1);
   EXPECT_TRUE(result.hasError());
@@ -2054,8 +1988,7 @@ TEST(MoQFramerTest, ParseServerSetupNoOfParamsUnderflow) {
   auto buffer = writeBuf.move();
   folly::io::Cursor cursor(buffer.get());
 
-  MoQFrameParser parser;
-  parser.initializeVersion(kVersionDraftCurrent);
+  MoQFrameParser parser(kVersionDraftCurrent);
   auto result =
       parser.parseServerSetup(cursor, buffer->computeChainDataLength());
   EXPECT_TRUE(result.hasError());
@@ -2075,8 +2008,7 @@ TEST(MoQFramerTest, ParsePublishOkOrderUnderflow) {
   auto buffer = writeBuf.move();
   folly::io::Cursor cursor(buffer.get());
 
-  MoQFrameParser parser;
-  parser.initializeVersion(kVersionDraft16);
+  MoQFrameParser parser(kVersionDraft16);
   auto result = parser.parsePublishOk(cursor, buffer->computeChainDataLength());
   EXPECT_TRUE(result.hasError());
   EXPECT_EQ(result.error(), ErrorCode::PARSE_UNDERFLOW);
@@ -2147,8 +2079,7 @@ TEST_P(MoQFramerTest, SingleObjectStream) {
   cursor.skip(*parseResult->value.length);
 
   // The same stream ending its group differs only in the type byte.
-  MoQFrameWriter eogWriter;
-  eogWriter.initializeVersion(GetParam());
+  MoQFrameWriter eogWriter(GetParam());
   folly::IOBufQueue eogBuf{folly::IOBufQueue::cacheChainLength()};
   EXPECT_TRUE(
       moxygen::test::writeSingleObjectStream(
@@ -2201,10 +2132,8 @@ TEST_P(MoQFramerTest, ParseTrackStatus) {
 }
 
 TEST(MoQFramerDraft22Test, TrackStatusOnlyCarriesStatusParameters) {
-  MoQFrameWriter writer;
-  MoQFrameParser parser;
-  writer.initializeVersion(kVersionDraft22);
-  parser.initializeVersion(kVersionDraft22);
+  MoQFrameWriter writer(kVersionDraft22);
+  MoQFrameParser parser(kVersionDraft22);
 
   const FullTrackName fullTrackName{TrackNamespace({"hello"}), "world"};
   TrackStatus trackStatus = SubscribeRequest::make(fullTrackName);
@@ -2231,10 +2160,8 @@ TEST(MoQFramerDraft22Test, TrackStatusOnlyCarriesStatusParameters) {
 }
 
 TEST(MoQFramerDraft16Test, TrackStatusIgnoresDeliveryParametersOnParse) {
-  MoQFrameWriter writer;
-  MoQFrameParser parser;
-  writer.initializeVersion(kVersionDraft16);
-  parser.initializeVersion(kVersionDraft16);
+  MoQFrameWriter writer(kVersionDraft16);
+  MoQFrameParser parser(kVersionDraft16);
 
   auto subscribe =
       SubscribeRequest::make(FullTrackName{TrackNamespace({"hello"}), "world"});
@@ -2257,8 +2184,7 @@ TEST(MoQFramerDraft16Test, TrackStatusIgnoresDeliveryParametersOnParse) {
 TEST(MoQFramerDraft16Test, TrackStatusOmitsDeliveryFieldsOnWrite) {
   for (auto version : {kVersionDraft16, kVersionDraft17}) {
     SCOPED_TRACE(version);
-    MoQFrameWriter writer;
-    writer.initializeVersion(version);
+    MoQFrameWriter writer(version);
     TrackStatus trackStatus =
         TrackStatus::make(FullTrackName{TrackNamespace({"hello"}), "world"});
     trackStatus.requestID = RequestID(3);
@@ -2282,10 +2208,8 @@ TEST(MoQFramerDraft16Test, TrackStatusOmitsDeliveryFieldsOnWrite) {
 TEST(MoQFramerTrackStatusTest, RejectsSubscriptionDeliveryFilter) {
   for (auto version : {kVersionDraft18, kVersionDraft22}) {
     SCOPED_TRACE(version);
-    MoQFrameWriter writer;
-    MoQFrameParser parser;
-    writer.initializeVersion(version);
-    parser.initializeVersion(version);
+    MoQFrameWriter writer(version);
+    MoQFrameParser parser(version);
 
     auto subscribe = SubscribeRequest::make(
         FullTrackName{TrackNamespace({"hello"}), "world"});
@@ -2305,8 +2229,7 @@ TEST(MoQFramerTrackStatusTest, RejectsDeliveryParametersOnWrite) {
   for (auto version :
        {kVersionDraft16, kVersionDraft17, kVersionDraft18, kVersionDraft22}) {
     SCOPED_TRACE(version);
-    MoQFrameWriter writer;
-    writer.initializeVersion(version);
+    MoQFrameWriter writer(version);
     TrackStatus trackStatus = SubscribeRequest::make(
         FullTrackName{TrackNamespace({"hello"}), "world"});
     trackStatus.params.insertParam(Parameter(
@@ -2318,8 +2241,7 @@ TEST(MoQFramerTrackStatusTest, RejectsDeliveryParametersOnWrite) {
 }
 
 TEST(MoQFramerDeliveryTimeoutTest, Draft16RejectsZeroExtensionOnParse) {
-  MoQFrameWriter writer;
-  writer.initializeVersion(kVersionDraft17);
+  MoQFrameWriter writer(kVersionDraft17);
   folly::IOBufQueue writeBuf{folly::IOBufQueue::cacheChainLength()};
   SubscribeOk subscribeOk;
   subscribeOk.requestID = RequestID(1);
@@ -2331,8 +2253,7 @@ TEST(MoQFramerDeliveryTimeoutTest, Draft16RejectsZeroExtensionOnParse) {
   ASSERT_TRUE(writer.writeSubscribeOk(writeBuf, subscribeOk).hasValue());
   auto bytes = writeBuf.move();
 
-  MoQFrameParser parser;
-  parser.initializeVersion(kVersionDraft16);
+  MoQFrameParser parser(kVersionDraft16);
   MoQTokenCache tokenCache;
   parser.setTokenCache(&tokenCache);
 
@@ -2701,10 +2622,8 @@ TEST_P(MoQFramerTest, SubscribeUpdateWithSubscribeReqIDSerialization) {
 TEST(MoQFramerTest, SubscribeUpdateForwardUnset) {
   // Test that a SUBSCRIBE_UPDATE without forward parameter
   // is correctly serialized and parsed with forward field unset
-  MoQFrameWriter writer;
-  writer.initializeVersion(kVersionDraft16);
-  MoQFrameParser parser;
-  parser.initializeVersion(kVersionDraft16);
+  MoQFrameWriter writer(kVersionDraft16);
+  MoQFrameParser parser(kVersionDraft16);
 
   folly::IOBufQueue writeBuf{folly::IOBufQueue::cacheChainLength()};
 
@@ -2757,10 +2676,8 @@ TEST(MoQFramerTest, NewGroupRequestSurvivesParsing) {
   };
   for (auto version : {kVersionDraft18, kVersionDraft22}) {
     SCOPED_TRACE(version);
-    MoQFrameWriter writer;
-    writer.initializeVersion(version);
-    MoQFrameParser parser;
-    parser.initializeVersion(version);
+    MoQFrameWriter writer(version);
+    MoQFrameParser parser(version);
     folly::IOBufQueue writeBuf{folly::IOBufQueue::cacheChainLength()};
 
     auto subscribe =
@@ -2808,10 +2725,8 @@ TEST(MoQFramerTest, NewGroupRequestSurvivesParsing) {
   for (auto version : {kVersionDraft16, kVersionDraft18}) {
     SCOPED_TRACE(version);
     const auto majorVersion = getDraftMajorVersion(version);
-    MoQFrameWriter writer;
-    writer.initializeVersion(version);
-    MoQFrameParser parser;
-    parser.initializeVersion(version);
+    MoQFrameWriter writer(version);
+    MoQFrameParser parser(version);
     PublishOk publishOk;
     publishOk.requestID = RequestID(1);
     publishOk.filter = LocationFilter::nextObject();
@@ -2851,10 +2766,8 @@ TEST(MoQFramerTest, NewGroupRequestSurvivesParsing) {
 TEST(MoQFramerTest, NewGroupRequestOnDisallowedFrameIsProtocolViolation) {
   for (auto version : {kVersionDraft18, kVersionDraft22}) {
     SCOPED_TRACE(version);
-    MoQFrameWriter writer;
-    writer.initializeVersion(version);
-    MoQFrameParser parser;
-    parser.initializeVersion(version);
+    MoQFrameWriter writer(version);
+    MoQFrameParser parser(version);
     SubscribeOk subscribeOk;
     subscribeOk.requestID = RequestID(1);
     subscribeOk.trackAlias = TrackAlias(1);
@@ -2902,10 +2815,8 @@ TEST(MoQFramerTest, TrackNamespacePrefixParamWireFormat) {
       0x02, 0x03, 'f', 'o', 'o', 0x03, 'b', 'a', 'r'};
   for (auto version : {kVersionDraft18, kVersionDraft22}) {
     SCOPED_TRACE(version);
-    MoQFrameWriter writer;
-    writer.initializeVersion(version);
-    MoQFrameParser parser;
-    parser.initializeVersion(version);
+    MoQFrameWriter writer(version);
+    MoQFrameParser parser(version);
 
     RequestUpdate update;
     update.requestID = RequestID(4);
@@ -2956,10 +2867,8 @@ namespace {
 // Writes a draft-18 REQUEST_UPDATE carrying `prefixParam` and parses it back.
 folly::Expected<RequestUpdate, ErrorCode> roundTripRequestUpdateWithPrefixParam(
     Parameter prefixParam) {
-  MoQFrameWriter writer;
-  writer.initializeVersion(kVersionDraft18);
-  MoQFrameParser parser;
-  parser.initializeVersion(kVersionDraft18);
+  MoQFrameWriter writer(kVersionDraft18);
+  MoQFrameParser parser(kVersionDraft18);
 
   RequestUpdate update;
   update.requestID = RequestID(4);
@@ -3136,8 +3045,7 @@ std::unique_ptr<folly::IOBuf> writeAbsoluteRangeSubscribe(
     uint64_t version,
     AbsoluteLocation start,
     uint64_t endGroup) {
-  MoQFrameWriter writer;
-  writer.initializeVersion(version);
+  MoQFrameWriter writer(version);
   folly::IOBufQueue buf{folly::IOBufQueue::cacheChainLength()};
   auto req = SubscribeRequest::make(
       FullTrackName{TrackNamespace({"ns"}), "track"},
@@ -3171,8 +3079,7 @@ TEST(MoQFramerSubscriptionFilter, EndGroupDeltaV18) {
   // the encoded frames must differ in length by zero but in the EndGroup byte
   // by exactly (kEndGroup - kDelta). Confirm by parsing the v18 frame with the
   // matching parser and seeing the absolute value emerge.
-  MoQFrameParser parser;
-  parser.initializeVersion(kVersionDraft18);
+  MoQFrameParser parser(kVersionDraft18);
   MoQTokenCache tokenCache;
   parser.setTokenCache(&tokenCache);
 
@@ -3211,8 +3118,7 @@ TEST(MoQFramerSubscriptionFilter, EndGroupZeroV18) {
   EXPECT_EQ(toSubscriptionFilter(filter).endGroup, 0);
 
   auto bytes = writeAbsoluteRangeSubscribe(kVersionDraft18, {0, 0}, 0);
-  MoQFrameParser parser;
-  parser.initializeVersion(kVersionDraft18);
+  MoQFrameParser parser(kVersionDraft18);
   MoQTokenCache tokenCache;
   parser.setTokenCache(&tokenCache);
   folly::io::Cursor cursor(bytes.get());
@@ -3228,10 +3134,8 @@ TEST(MoQFramerSubscriptionFilter, RequestUpdateEndGroupRoundTripLegacy) {
   const auto filter = LocationFilter::range(AbsoluteLocation{5, 0}, 7);
   for (auto version : {kVersionDraft16, kVersionDraft18}) {
     SCOPED_TRACE(version);
-    MoQFrameWriter writer;
-    writer.initializeVersion(version);
-    MoQFrameParser parser;
-    parser.initializeVersion(version);
+    MoQFrameWriter writer(version);
+    MoQFrameParser parser(version);
     MoQTokenCache tokenCache;
     parser.setTokenCache(&tokenCache);
 
@@ -3265,10 +3169,8 @@ TEST(MoQFramerLocationFilter, SubscribeRoundTripV22) {
       LocationFilter::range({10, 20}, 30),
       LocationFilter::range({10, 20}, {30, 4})};
 
-  MoQFrameWriter writer;
-  writer.initializeVersion(kVersionDraft22);
-  MoQFrameParser parser;
-  parser.initializeVersion(kVersionDraft22);
+  MoQFrameWriter writer(kVersionDraft22);
+  MoQFrameParser parser(kVersionDraft22);
   MoQTokenCache tokenCache;
   parser.setTokenCache(&tokenCache);
 
@@ -3323,8 +3225,7 @@ std::unique_ptr<folly::IOBuf> subscribeWithRawParam(
 folly::Expected<SubscribeRequest, ErrorCode> parseSubscribeBody(
     const std::unique_ptr<folly::IOBuf>& bytes,
     uint64_t version = kVersionDraft22) {
-  MoQFrameParser parser;
-  parser.initializeVersion(version);
+  MoQFrameParser parser(version);
   MoQTokenCache tokenCache;
   parser.setTokenCache(&tokenCache);
   folly::io::Cursor cursor(bytes.get());
@@ -3432,10 +3333,8 @@ folly::Expected<SubscribeRequest, ErrorCode> parseSubscribeFrame(
 } // namespace
 
 TEST(MoQFramerFillParameters, SubscribeRoundTripV22) {
-  MoQFrameWriter writer;
-  writer.initializeVersion(kVersionDraft22);
-  MoQFrameParser parser;
-  parser.initializeVersion(kVersionDraft22);
+  MoQFrameWriter writer(kVersionDraft22);
+  MoQFrameParser parser(kVersionDraft22);
   MoQTokenCache tokenCache;
   parser.setTokenCache(&tokenCache);
 
@@ -3463,10 +3362,8 @@ TEST(MoQFramerFillParameters, SubscribeRoundTripV22) {
 }
 
 TEST(MoQFramerFillParameters, InvalidGroupOrderIsAViolation) {
-  MoQFrameWriter writer;
-  writer.initializeVersion(kVersionDraft22);
-  MoQFrameParser parser;
-  parser.initializeVersion(kVersionDraft22);
+  MoQFrameWriter writer(kVersionDraft22);
+  MoQFrameParser parser(kVersionDraft22);
   MoQTokenCache tokenCache;
   parser.setTokenCache(&tokenCache);
 
@@ -3480,10 +3377,8 @@ TEST(MoQFramerFillParameters, InvalidGroupOrderIsAViolation) {
 
 // A type may appear both in the message and inside FILL_PARAMETERS.
 TEST(MoQFramerFillParameters, NestedAndOuterFilterAreIndependent) {
-  MoQFrameWriter writer;
-  writer.initializeVersion(kVersionDraft22);
-  MoQFrameParser parser;
-  parser.initializeVersion(kVersionDraft22);
+  MoQFrameWriter writer(kVersionDraft22);
+  MoQFrameParser parser(kVersionDraft22);
   MoQTokenCache tokenCache;
   parser.setTokenCache(&tokenCache);
 
@@ -3501,10 +3396,8 @@ TEST(MoQFramerFillParameters, NestedAndOuterFilterAreIndependent) {
 
 // A subscription without FILL_PARAMETERS does not request a fill.
 TEST(MoQFramerFillParameters, AbsentWhenNotRequested) {
-  MoQFrameWriter writer;
-  writer.initializeVersion(kVersionDraft22);
-  MoQFrameParser parser;
-  parser.initializeVersion(kVersionDraft22);
+  MoQFrameWriter writer(kVersionDraft22);
+  MoQFrameParser parser(kVersionDraft22);
   MoQTokenCache tokenCache;
   parser.setTokenCache(&tokenCache);
 
@@ -3573,8 +3466,7 @@ TEST(MoQFramerLocationFilter, FillParametersOnFetchIsAViolation) {
   writeVarintTo(body, 0); // holding a count of zero
 
   auto bytes = body.move();
-  MoQFrameParser parser;
-  parser.initializeVersion(kVersionDraft22);
+  MoQFrameParser parser(kVersionDraft22);
   MoQTokenCache tokenCache;
   parser.setTokenCache(&tokenCache);
 
@@ -3586,10 +3478,8 @@ TEST(MoQFramerLocationFilter, FillParametersOnFetchIsAViolation) {
 
 // Draft 22 carries the FETCH range in LOCATION_FILTER.
 TEST(MoQFramerLocationFilter, StandaloneFetchRangeRoundTripV22) {
-  MoQFrameWriter writer;
-  writer.initializeVersion(kVersionDraft22);
-  MoQFrameParser parser;
-  parser.initializeVersion(kVersionDraft22);
+  MoQFrameWriter writer(kVersionDraft22);
+  MoQFrameParser parser(kVersionDraft22);
   MoQTokenCache tokenCache;
   parser.setTokenCache(&tokenCache);
 
@@ -3624,8 +3514,7 @@ TEST(MoQFramerSubscriptionFilter, EndGroupAbsoluteV17Roundtrip) {
 
   auto bytes = writeAbsoluteRangeSubscribe(kVersionDraft17, kStart, kEndGroup);
 
-  MoQFrameParser parser;
-  parser.initializeVersion(kVersionDraft17);
+  MoQFrameParser parser(kVersionDraft17);
   MoQTokenCache tokenCache;
   parser.setTokenCache(&tokenCache);
 
@@ -3649,8 +3538,7 @@ TEST(MoQFramerSubscriptionFilter, EndGroupDeltaOverflowRejectedV18) {
   auto bytes = writeAbsoluteRangeSubscribe(
       kVersionDraft17, AbsoluteLocation{1, 0}, kEightByteLimit);
 
-  MoQFrameParser parser;
-  parser.initializeVersion(kVersionDraft18);
+  MoQFrameParser parser(kVersionDraft18);
   MoQTokenCache tokenCache;
   parser.setTokenCache(&tokenCache);
 
@@ -3777,15 +3665,9 @@ TEST(MoQFramerTestUtils, GetDefaultMoqtProtocols) {
 
 // Test class for immutable extensions feature
 class MoQImmutableExtensionsTest : public ::testing::TestWithParam<uint64_t> {
- public:
-  void SetUp() override {
-    parser_.initializeVersion(GetParam());
-    writer_.initializeVersion(GetParam());
-  }
-
  protected:
-  MoQFrameParser parser_;
-  MoQFrameWriter writer_;
+  MoQFrameParser parser_{GetParam()};
+  MoQFrameWriter writer_{GetParam()};
 
   void writeVarintTo(folly::IOBufQueue& q, uint64_t v) {
     size_t size = 0;
@@ -4233,10 +4115,9 @@ TEST(MoQFramerTest, ParseClientSetupNoVersionArray) {
   auto buffer = writeBuf.move();
   folly::io::Cursor cursor(buffer.get());
 
-  MoQFrameParser parser;
+  MoQFrameParser parser(kVersionDraft16);
 
   // CLIENT_SETUP should not have version array in wire format
-  parser.initializeVersion(kVersionDraft16);
   auto result =
       parser.parseClientSetup(cursor, buffer->computeChainDataLength());
 
@@ -4286,8 +4167,7 @@ TEST(MoQFramerTest, ParseServerSetupNoVersionField) {
   auto buffer = writeBuf.move();
   folly::io::Cursor cursor(buffer.get());
 
-  MoQFrameParser parser;
-  parser.initializeVersion(kVersionDraft16);
+  MoQFrameParser parser(kVersionDraft16);
   auto result =
       parser.parseServerSetup(cursor, buffer->computeChainDataLength());
 
@@ -4299,8 +4179,7 @@ TEST(MoQFramerTest, WriteServerSetupNoVersionField) {
 
   auto serverSetup = moxygen::Setup{};
 
-  MoQFrameWriter writer;
-  writer.initializeVersion(kVersionDraft16);
+  MoQFrameWriter writer(kVersionDraft16);
 
   folly::IOBufQueue writeBuf{folly::IOBufQueue::cacheChainLength()};
   auto result = writeServerSetup(writeBuf, serverSetup, kVersionDraft16);
@@ -4382,8 +4261,7 @@ TEST(MoQFramerTest, WriteClientSetupUsesClientSetupFrameTypeForDraft16) {
  */
 
 TEST(MoQFramerTest, ClientSetupRejectsDelete) {
-  MoQFrameParser parser;
-  parser.initializeVersion(kVersionDraftCurrent);
+  MoQFrameParser parser(kVersionDraftCurrent);
   MoQTokenCache tokenCache;
   parser.setTokenCache(&tokenCache);
   parser.setTokenCacheMaxSize(100);
@@ -4430,8 +4308,7 @@ TEST(MoQFramerTest, ClientSetupRejectsDelete) {
 }
 
 TEST(MoQFramerTest, ClientSetupRejectsUseAlias) {
-  MoQFrameParser parser;
-  parser.initializeVersion(kVersionDraftCurrent);
+  MoQFrameParser parser(kVersionDraftCurrent);
   MoQTokenCache tokenCache;
   parser.setTokenCache(&tokenCache);
   parser.setTokenCacheMaxSize(100);
@@ -4541,8 +4418,7 @@ TEST_P(MoQFramerTest, SetupRoundtripWithAuthorityAndImplementation) {
 }
 
 TEST(MoQFramerTest, ServerSetupDeleteAliasIsNotExported) {
-  MoQFrameParser parser;
-  parser.initializeVersion(kVersionDraftCurrent);
+  MoQFrameParser parser(kVersionDraftCurrent);
   MoQTokenCache tokenCache;
   parser.setTokenCache(&tokenCache);
   parser.setTokenCacheMaxSize(100);
@@ -4645,10 +4521,8 @@ static auto parseAndCheckDatagram(
 // Test datagram types without priority
 TEST(MoQFramerTest, DatagramWithoutPriority) {
   uint64_t version = kVersionDraft16;
-  MoQFrameWriter writer;
-  writer.initializeVersion(version);
-  MoQFrameParser parser;
-  parser.initializeVersion(version);
+  MoQFrameWriter writer(version);
+  MoQFrameParser parser(version);
 
   folly::IOBufQueue writeBuf{folly::IOBufQueue::cacheChainLength()};
   auto dgType = getDatagramType(
@@ -4673,10 +4547,8 @@ TEST(MoQFramerTest, DatagramWithoutPriority) {
 // Test datagram with priority present
 TEST(MoQFramerTest, DatagramWithPriority) {
   uint64_t version = kVersionDraft16;
-  MoQFrameWriter writer;
-  writer.initializeVersion(version);
-  MoQFrameParser parser;
-  parser.initializeVersion(version);
+  MoQFrameWriter writer(version);
+  MoQFrameParser parser(version);
 
   folly::IOBufQueue writeBuf{folly::IOBufQueue::cacheChainLength()};
   auto dgType = getDatagramType(
@@ -4692,10 +4564,8 @@ TEST(MoQFramerTest, DatagramWithPriority) {
 // Test status datagram with Object ID
 TEST(MoQFramerTest, StatusDatagramWithObjectID) {
   uint64_t version = kVersionDraft16;
-  MoQFrameWriter writer;
-  writer.initializeVersion(version);
-  MoQFrameParser parser;
-  parser.initializeVersion(version);
+  MoQFrameWriter writer(version);
+  MoQFrameParser parser(version);
 
   folly::IOBufQueue writeBuf{folly::IOBufQueue::cacheChainLength()};
   auto dgType = getDatagramType(
@@ -4731,10 +4601,8 @@ TEST(MoQFramerTest, StatusDatagramWithObjectID) {
 // Test status datagram without priority
 TEST(MoQFramerTest, StatusDatagramWithoutPriority) {
   uint64_t version = kVersionDraft16;
-  MoQFrameWriter writer;
-  writer.initializeVersion(version);
-  MoQFrameParser parser;
-  parser.initializeVersion(version);
+  MoQFrameWriter writer(version);
+  MoQFrameParser parser(version);
 
   folly::IOBufQueue writeBuf{folly::IOBufQueue::cacheChainLength()};
   auto dgType = getDatagramType(
@@ -4816,10 +4684,8 @@ void testDatagramPriorityRoundTrip(
     std::optional<uint8_t> priority,
     DatagramType expectedType,
     std::optional<uint8_t> expectedPriority) {
-  MoQFrameWriter writer;
-  writer.initializeVersion(version);
-  MoQFrameParser parser;
-  parser.initializeVersion(version);
+  MoQFrameWriter writer(version);
+  MoQFrameParser parser(version);
 
   folly::IOBufQueue writeBuf{folly::IOBufQueue::cacheChainLength()};
   ObjectHeader objHeader = {
@@ -4863,10 +4729,8 @@ void testSubgroupPriorityRoundTrip(
     std::optional<uint8_t> priority,
     StreamType expectedType,
     std::optional<uint8_t> expectedPriority) {
-  MoQFrameWriter writer;
-  writer.initializeVersion(version);
-  MoQFrameParser parser;
-  parser.initializeVersion(version);
+  MoQFrameWriter writer(version);
+  MoQFrameParser parser(version);
 
   folly::IOBufQueue writeBuf{folly::IOBufQueue::cacheChainLength()};
 
@@ -4909,10 +4773,8 @@ TEST(MoQFramerTest, OptionalPrioritySubgroupRoundTripValue) {
 }
 
 TEST(MoQFramerTest, FirstObjectSubgroupHeaderRoundTripDraft18) {
-  MoQFrameWriter writer;
-  writer.initializeVersion(kVersionDraft18);
-  MoQFrameParser parser;
-  parser.initializeVersion(kVersionDraft18);
+  MoQFrameWriter writer(kVersionDraft18);
+  MoQFrameParser parser(kVersionDraft18);
 
   folly::IOBufQueue writeBuf{folly::IOBufQueue::cacheChainLength()};
   ObjectHeader objHeader = {
@@ -4943,8 +4805,7 @@ TEST(MoQFramerTest, FirstObjectSubgroupHeaderRoundTripDraft18) {
 }
 
 TEST(MoQFramerTest, FirstObjectSubgroupHeaderIgnoredBeforeDraft18) {
-  MoQFrameWriter writer;
-  writer.initializeVersion(kVersionDraft17);
+  MoQFrameWriter writer(kVersionDraft17);
 
   folly::IOBufQueue writeBuf{folly::IOBufQueue::cacheChainLength()};
   ObjectHeader objHeader = {
@@ -4967,15 +4828,9 @@ TEST(MoQFramerTest, FirstObjectSubgroupHeaderIgnoredBeforeDraft18) {
 }
 
 class MoQFramerV16PlusTest : public ::testing::TestWithParam<uint64_t> {
- public:
-  void SetUp() override {
-    parser_.initializeVersion(GetParam());
-    writer_.initializeVersion(GetParam());
-  }
-
  protected:
-  MoQFrameParser parser_;
-  MoQFrameWriter writer_;
+  MoQFrameParser parser_{GetParam()};
+  MoQFrameWriter writer_{GetParam()};
 
   size_t frameLength(folly::io::Cursor& cursor, bool checkAdvance = true) {
     if (!cursor.canAdvance(2)) {
@@ -6138,15 +5993,9 @@ INSTANTIATE_TEST_SUITE_P(
 // ===========================================================================
 
 class MoQFramerV18Test : public ::testing::Test {
- public:
-  void SetUp() override {
-    parser_.initializeVersion(kVersionDraft18);
-    writer_.initializeVersion(kVersionDraft18);
-  }
-
  protected:
-  MoQFrameParser parser_;
-  MoQFrameWriter writer_;
+  MoQFrameParser parser_{kVersionDraft18};
+  MoQFrameWriter writer_{kVersionDraft18};
 
   size_t frameLength(folly::io::Cursor& cursor) {
     if (!cursor.canAdvance(2)) {
@@ -6266,8 +6115,7 @@ TEST_F(MoQFramerV18Test, PaddingDataRejectsNonZeroBytes) {
 }
 
 TEST_F(MoQFramerV18Test, Draft17WriterRejectsPadding) {
-  MoQFrameWriter draft17Writer;
-  draft17Writer.initializeVersion(kVersionDraft17);
+  MoQFrameWriter draft17Writer(kVersionDraft17);
   folly::IOBufQueue streamBuf{folly::IOBufQueue::cacheChainLength()};
   folly::IOBufQueue datagramBuf{folly::IOBufQueue::cacheChainLength()};
 
@@ -6405,10 +6253,8 @@ TEST_F(MoQFramerV18Test, RequestOkToPublishOkRejectsNonPublishOkParams) {
 
 TEST(MoQFramerV22Test, PublishOkCarriesOnlyExpires) {
   constexpr uint64_t kExpiresMs = 1234;
-  MoQFrameWriter writer;
-  MoQFrameParser parser;
-  writer.initializeVersion(kVersionDraft22);
-  parser.initializeVersion(kVersionDraft22);
+  MoQFrameWriter writer(kVersionDraft22);
+  MoQFrameParser parser(kVersionDraft22);
 
   PublishOk publishOk;
   publishOk.requestID = RequestID(55);
@@ -6485,8 +6331,7 @@ TEST(MoQFramerV22Test, PublishOkRejectsSubscriptionParameters) {
 }
 
 TEST_F(MoQFramerV18Test, PublishOkWireTypeRejected) {
-  MoQFrameWriter draft17Writer;
-  draft17Writer.initializeVersion(kVersionDraft17);
+  MoQFrameWriter draft17Writer(kVersionDraft17);
   folly::IOBufQueue writeBuf{folly::IOBufQueue::cacheChainLength()};
 
   PublishOk publishOk;
@@ -6905,10 +6750,8 @@ TEST_F(
 // on REQUEST_OK; a TrackStatusOk with trackProperties populated must
 // roundtrip without the extra bytes.
 TEST(MoQFramerRequestOkTrackProperties, Draft17DoesNotEmitTrackProperties) {
-  MoQFrameWriter writer;
-  MoQFrameParser parser;
-  writer.initializeVersion(kVersionDraft17);
-  parser.initializeVersion(kVersionDraft17);
+  MoQFrameWriter writer(kVersionDraft17);
+  MoQFrameParser parser(kVersionDraft17);
 
   TrackStatusOk trackStatusOk;
   trackStatusOk.requestID = 1;
@@ -7154,8 +6997,7 @@ TEST_F(MoQFramerV18Test, FetchObjectDeltaRejectsDescendingGroupUnderflow) {
 }
 
 TEST(MoQFramerFetchObjectDelta, Draft17FieldsRemainAbsolute) {
-  MoQFrameParser parser;
-  parser.initializeVersion(kVersionDraft17);
+  MoQFrameParser parser(kVersionDraft17);
   folly::IOBufQueue writeBuf{folly::IOBufQueue::cacheChainLength()};
 
   writeFetchObjectWithSerializationFlags(
@@ -7384,8 +7226,7 @@ TEST_F(MoQFramerV18Test, WriteFetchObjectDeltaEncodesDescendingOrder) {
 }
 
 TEST(MoQFramerFetchObjectDelta, Draft17WriterFieldsRemainAbsolute) {
-  MoQFrameWriter writer;
-  writer.initializeVersion(kVersionDraft17);
+  MoQFrameWriter writer(kVersionDraft17);
   folly::IOBufQueue writeBuf{folly::IOBufQueue::cacheChainLength()};
   ASSERT_TRUE(writer.writeFetchHeader(writeBuf, RequestID(1)).hasValue());
 
@@ -7429,8 +7270,7 @@ TEST(MoQFramerFetchObjectDelta, Draft17WriterFieldsRemainAbsolute) {
 
 // Draft 17 must continue to use wire type 0x11 for SUBSCRIBE_NAMESPACE.
 TEST(MoQFramerWireTypeTranslation, Draft17UsesLegacyWireType) {
-  MoQFrameWriter writer;
-  writer.initializeVersion(kVersionDraft17);
+  MoQFrameWriter writer(kVersionDraft17);
   SubscribeNamespace req;
   req.requestID = RequestID(1);
   req.trackNamespacePrefix = TrackNamespace(std::vector<std::string>{"x"});
@@ -7462,8 +7302,7 @@ TEST(MoQFramerSubscribeNamespaceWireType, EnumValuesMatchSpec) {
 // tripping a v17-emitted frame through the parser still produces a valid
 // SubscribeNamespace.
 TEST(MoQFramerSubscribeNamespaceWireType, ParserAcceptsLegacyWireType) {
-  MoQFrameWriter v17Writer;
-  v17Writer.initializeVersion(kVersionDraft17);
+  MoQFrameWriter v17Writer(kVersionDraft17);
   SubscribeNamespace req;
   req.requestID = RequestID(7);
   req.trackNamespacePrefix = TrackNamespace(std::vector<std::string>{"foo"});
@@ -7476,8 +7315,7 @@ TEST(MoQFramerSubscribeNamespaceWireType, ParserAcceptsLegacyWireType) {
   ASSERT_TRUE(wireType.has_value());
   EXPECT_EQ(wireType->first, 0x11u);
 
-  MoQFrameParser v17Parser;
-  v17Parser.initializeVersion(kVersionDraft17);
+  MoQFrameParser v17Parser(kVersionDraft17);
   ASSERT_TRUE(cursor.canAdvance(2));
   size_t bodyLen = cursor.readBE<uint16_t>();
   auto parsed = v17Parser.parseSubscribeNamespace(cursor, bodyLen);
@@ -7490,8 +7328,7 @@ TEST(MoQFramerSubscribeNamespaceWireType, ParserAcceptsLegacyWireType) {
 // requestID
 TEST(MoQFramerDeathTest, PublishNamespaceDoneWithoutRequestIDDies) {
   folly::IOBufQueue writeBuf{folly::IOBufQueue::cacheChainLength()};
-  MoQFrameWriter writer;
-  writer.initializeVersion(kVersionDraft16);
+  MoQFrameWriter writer(kVersionDraft16);
 
   // Create PublishNamespaceDone without requestID set
   PublishNamespaceDone publishNamespaceDone;
@@ -7503,8 +7340,7 @@ TEST(MoQFramerDeathTest, PublishNamespaceDoneWithoutRequestIDDies) {
 
 TEST(MoQFramerDeathTest, PublishNamespaceCancelWithoutRequestIDDies) {
   folly::IOBufQueue writeBuf{folly::IOBufQueue::cacheChainLength()};
-  MoQFrameWriter writer;
-  writer.initializeVersion(kVersionDraft16);
+  MoQFrameWriter writer(kVersionDraft16);
 
   // Create PublishNamespaceCancel without requestID set
   PublishNamespaceCancel publishNamespaceCancel;
@@ -7657,10 +7493,8 @@ TEST(MoQFramerV22Test, PublishSubscriptionParamsRoundTrip) {
     }
   };
 
-  MoQFrameWriter writer;
-  MoQFrameParser parser;
-  writer.initializeVersion(kVersionDraft22);
-  parser.initializeVersion(kVersionDraft22);
+  MoQFrameWriter writer(kVersionDraft22);
+  MoQFrameParser parser(kVersionDraft22);
 
   PublishRequest publish;
   publish.requestID = RequestID(1);
@@ -7695,10 +7529,8 @@ TEST(MoQFramerV22Test, PublishSubscriptionParamsRoundTrip) {
   ASSERT_TRUE(parsedSubscribeTracks.hasValue());
   expectSubscriptionParams(*parsedSubscribeTracks);
 
-  MoQFrameWriter writerV18;
-  MoQFrameParser parserV18;
-  writerV18.initializeVersion(kVersionDraft18);
-  parserV18.initializeVersion(kVersionDraft18);
+  MoQFrameWriter writerV18(kVersionDraft18);
+  MoQFrameParser parserV18(kVersionDraft18);
   SubscribeTracks subscribeTracksV18;
   subscribeTracksV18.requestID = RequestID(5);
   subscribeTracksV18.trackNamespacePrefix = TrackNamespace({"example"});
@@ -7723,10 +7555,8 @@ TEST(MoQFramerV22Test, PublishOmitsUnsupportedSubscriptionParams) {
       LocationFilter::range(AbsoluteLocation{5, 2}, uint64_t(9));
   for (auto version : {kVersionDraft16, kVersionDraft18}) {
     SCOPED_TRACE(version);
-    MoQFrameWriter writer;
-    writer.initializeVersion(version);
-    MoQFrameParser parser;
-    parser.initializeVersion(version);
+    MoQFrameWriter writer(version);
+    MoQFrameParser parser(version);
 
     PublishRequest baseline;
     baseline.requestID = RequestID(1);
@@ -7853,10 +7683,8 @@ TEST_F(ParametersIsParamAllowedTest, IncludePropertiesIsDraft22Only) {
 }
 
 TEST(MoQFramerV22Test, IncludePropertiesFalseRoundTripsOnAllowedRequests) {
-  MoQFrameWriter writer;
-  MoQFrameParser parser;
-  writer.initializeVersion(kVersionDraft22);
-  parser.initializeVersion(kVersionDraft22);
+  MoQFrameWriter writer(kVersionDraft22);
+  MoQFrameParser parser(kVersionDraft22);
 
   const FullTrackName ftn{TrackNamespace({"ns"}), "track"};
 
@@ -7928,10 +7756,8 @@ TEST(MoQFramerV22Test, IncludePropertiesFalseRoundTripsOnAllowedRequests) {
 }
 
 TEST(MoQFramerV22Test, IncludePropertiesIsIgnoredByWriterBeforeDraft22) {
-  MoQFrameWriter writer;
-  MoQFrameParser parser;
-  writer.initializeVersion(kVersionDraft21);
-  parser.initializeVersion(kVersionDraft21);
+  MoQFrameWriter writer(kVersionDraft21);
+  MoQFrameParser parser(kVersionDraft21);
 
   auto subscribe =
       SubscribeRequest::make(FullTrackName{TrackNamespace({"ns"}), "track"});
@@ -7949,8 +7775,7 @@ TEST(MoQFramerV22Test, IncludePropertiesIsIgnoredByWriterBeforeDraft22) {
 }
 
 TEST(MoQFramerV22Test, IncludePropertiesInvalidValueIsRejectedByWriters) {
-  MoQFrameWriter writer;
-  writer.initializeVersion(kVersionDraft22);
+  MoQFrameWriter writer(kVersionDraft22);
 
   auto addInvalidIncludeProperties = [](TrackRequestParameters& params) {
     params.setMajorVersion(22);
@@ -7984,8 +7809,7 @@ TEST(MoQFramerV22Test, IncludePropertiesInvalidValueIsRejectedByWriters) {
 }
 
 TEST(MoQFramerV22Test, IncludePropertiesInvalidValueIsRejectedForParsing) {
-  MoQFrameWriter writer;
-  writer.initializeVersion(kVersionDraft22);
+  MoQFrameWriter writer(kVersionDraft22);
   auto subscribe =
       SubscribeRequest::make(FullTrackName{TrackNamespace({"ns"}), "track"});
   subscribe.includeProperties = false;
@@ -7999,8 +7823,7 @@ TEST(MoQFramerV22Test, IncludePropertiesInvalidValueIsRejectedForParsing) {
   // final byte in this request. Change its valid uint8 value from 0 to 2.
   bytes->writableData()[bytes->length() - 1] = 2;
 
-  MoQFrameParser parser;
-  parser.initializeVersion(kVersionDraft22);
+  MoQFrameParser parser(kVersionDraft22);
   folly::io::Cursor cursor(bytes.get());
   ASSERT_EQ(readVarintFrom(cursor), folly::to_underlying(FrameType::SUBSCRIBE));
   auto length = cursor.readBE<uint16_t>();
@@ -8010,16 +7833,14 @@ TEST(MoQFramerV22Test, IncludePropertiesInvalidValueIsRejectedForParsing) {
 }
 
 TEST(MoQFramerV22Test, Draft21ParserRejectsIncludeProperties) {
-  MoQFrameWriter writer;
-  writer.initializeVersion(kVersionDraft22);
+  MoQFrameWriter writer(kVersionDraft22);
   auto subscribe =
       SubscribeRequest::make(FullTrackName{TrackNamespace({"ns"}), "track"});
   subscribe.includeProperties = false;
   folly::IOBufQueue buf{folly::IOBufQueue::cacheChainLength()};
   ASSERT_TRUE(writer.writeSubscribeRequest(buf, subscribe).hasValue());
 
-  MoQFrameParser parser;
-  parser.initializeVersion(kVersionDraft21);
+  MoQFrameParser parser(kVersionDraft21);
   auto bytes = buf.move();
   folly::io::Cursor cursor(bytes.get());
   ASSERT_EQ(readVarintFrom(cursor), folly::to_underlying(FrameType::SUBSCRIBE));
@@ -8045,18 +7866,13 @@ TEST_F(ParametersIsParamAllowedTest, StableParamKeysKnownAcrossVersions) {
 
 class ParameterValidationFlowTest : public ::testing::Test {
  protected:
-  void SetUp() override {
-    writer_.initializeVersion(kVersionDraft16);
-    parser_.initializeVersion(kVersionDraft16);
-  }
-
   size_t frameLength(folly::io::Cursor& cursor) {
     size_t res = cursor.readBE<uint16_t>();
     return res;
   }
 
-  MoQFrameWriter writer_;
-  MoQFrameParser parser_;
+  MoQFrameWriter writer_{kVersionDraft16};
+  MoQFrameParser parser_{kVersionDraft16};
 };
 
 TEST_F(ParameterValidationFlowTest, SubscribeRequestMakeSkipsInvalidParam) {
@@ -8265,8 +8081,7 @@ TEST_F(UnknownParamTest, UnknownParamRejectedInV16) {
   auto data = buf.move();
   folly::io::Cursor cursor(data.get());
 
-  MoQFrameParser parser;
-  parser.initializeVersion(kVersionDraft16);
+  MoQFrameParser parser(kVersionDraft16);
 
   // Skip frame type
   auto frameType = quic::follyutils::decodeQuicInteger(cursor);
@@ -8285,10 +8100,8 @@ namespace {
 folly::Expected<SubscribeRequest, ErrorCode> roundtripSubscribeWithRendezvous(
     uint64_t version,
     uint64_t timeoutMs) {
-  MoQFrameWriter writer;
-  writer.initializeVersion(version);
-  MoQFrameParser parser;
-  parser.initializeVersion(version);
+  MoQFrameWriter writer(version);
+  MoQFrameParser parser(version);
 
   SubscribeRequest req;
   req.requestID = RequestID(1);
@@ -8379,8 +8192,7 @@ buildSubscribeWithIntParam(uint64_t /*version*/, uint64_t key, uint64_t value) {
 folly::Expected<SubscribeRequest, ErrorCode> parseFramedSubscribe(
     uint64_t version,
     folly::IOBufQueue framed) {
-  MoQFrameParser parser;
-  parser.initializeVersion(version);
+  MoQFrameParser parser(version);
   auto serialized = framed.move();
   folly::io::Cursor cursor(serialized.get());
   auto frameType = quic::follyutils::decodeQuicInteger(cursor);
@@ -8433,8 +8245,7 @@ TEST(ParamScopeTest, V18FetchWithRendezvousTimeoutIsProtocolViolation) {
   // insertParam's v18-scope check is bypassed and the writer just serializes
   // the requested key/value pair). The receiver, initialized to v18, must
   // then reject the frame per §10.2.1.
-  MoQFrameWriter writer;
-  writer.initializeVersion(kVersionDraft18);
+  MoQFrameWriter writer(kVersionDraft18);
   Fetch fetch;
   fetch.requestID = RequestID(1);
   fetch.fullTrackName = FullTrackName({TrackNamespace({"ns"}), "track"});
@@ -8453,8 +8264,7 @@ TEST(ParamScopeTest, V18FetchWithRendezvousTimeoutIsProtocolViolation) {
   auto writeRes = writer.writeFetch(writeBuf, fetch);
   ASSERT_TRUE(writeRes.hasValue());
 
-  MoQFrameParser parser;
-  parser.initializeVersion(kVersionDraft18);
+  MoQFrameParser parser(kVersionDraft18);
   auto serialized = writeBuf.move();
   folly::io::Cursor cursor(serialized.get());
   auto frameType = quic::follyutils::decodeQuicInteger(cursor);

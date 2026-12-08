@@ -19,9 +19,7 @@ namespace {
 
 class CapturingReplyContext : public ReplyContext {
  public:
-  CapturingReplyContext() : ReplyContext(folly::CancellationToken()) {
-    writer_.initializeVersion(kVersionDraft18);
-  }
+  CapturingReplyContext() : ReplyContext(folly::CancellationToken()) {}
 
   folly::IOBufQueue& writeBuf() override {
     return writeBuf_;
@@ -61,7 +59,7 @@ class CapturingReplyContext : public ReplyContext {
   folly::IOBufQueue flushedBuf_{folly::IOBufQueue::cacheChainLength()};
   bool fin_{false};
   std::optional<ResetStreamErrorCode> cancelCode_;
-  MoQFrameWriter writer_;
+  MoQFrameWriter writer_{kVersionDraft18};
 };
 
 class RecordingControlCallback : public MoQControlCodec::ControlCallback {
@@ -106,11 +104,11 @@ TEST(SubscribeTracksReplyTest, PublishBlockedBeforeOkIsSentAfterOk) {
 
   RecordingControlCallback callback;
   MoQBidiStreamCodec bidiCodec(
+      kVersionDraft18,
       &callback,
       /*allowedFrames=*/{FrameType::PUBLISH_BLOCKED},
       /*requestID=*/RequestID(7),
       /*okType=*/FrameType::REQUEST_OK);
-  bidiCodec.initializeVersion(kVersionDraft18);
 
   auto res = bidiCodec.onIngress(std::move(serialized), false);
   ASSERT_EQ(res, MoQCodec::ParseResult::CONTINUE);

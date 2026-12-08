@@ -430,8 +430,7 @@ std::unique_ptr<folly::IOBuf> containerBlock(
 }
 
 ObjectHeader parseWithMoxygen(const folly::IOBuf& prefixedBlock) {
-  MoQFrameParser parser;
-  parser.initializeVersion(kVersionDraft18);
+  MoQFrameParser parser(kVersionDraft18);
   folly::io::Cursor cursor(&prefixedBlock);
   size_t length = prefixedBlock.computeChainDataLength();
   ObjectHeader header;
@@ -442,8 +441,7 @@ ObjectHeader parseWithMoxygen(const folly::IOBuf& prefixedBlock) {
 }
 
 std::string writeWithMoxygen(const Extensions& extensions) {
-  MoQFrameWriter writer;
-  writer.initializeVersion(kVersionDraft18);
+  MoQFrameWriter writer(kVersionDraft18);
   folly::IOBufQueue out{folly::IOBufQueue::cacheChainLength()};
   size_t size = 0;
   bool error = false;
@@ -495,8 +493,7 @@ TEST(SecureObjectsCanonical, MoxygenRoundTripIsByteIdentical) {
     Extensions withMutable(
         mutableExts, header.extensions.getImmutableExtensions());
     auto reparsed = parseWithMoxygen(*[&] {
-      MoQFrameWriter writer;
-      writer.initializeVersion(kVersionDraft18);
+      MoQFrameWriter writer(kVersionDraft18);
       folly::IOBufQueue out{folly::IOBufQueue::cacheChainLength()};
       size_t size = 0;
       bool error = false;

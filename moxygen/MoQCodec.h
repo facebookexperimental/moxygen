@@ -20,6 +20,7 @@ class MoQCodec {
     ERROR_TERMINATE,
   };
 
+  explicit MoQCodec(uint64_t version) : moqFrameParser_(version) {}
   virtual ~MoQCodec() = default;
 
   class Callback {
@@ -53,11 +54,6 @@ class MoQCodec {
     }
   }
 
-  void initializeVersion(uint64_t version) {
-    negotiatedVersion_ = version;
-    moqFrameParser_.initializeVersion(version);
-  }
-
   void setMaxAuthTokenCacheSize(size_t size) {
     moqFrameParser_.setTokenCacheMaxSize(size);
   }
@@ -87,7 +83,6 @@ class MoQCodec {
   folly::IOBufQueue ingress_{folly::IOBufQueue::cacheChainLength()};
 
   std::optional<ErrorCode> connError_;
-  std::optional<uint64_t> negotiatedVersion_;
   ObjectHeader curObjectHeader_;
   MoQFrameParser moqFrameParser_;
 };
@@ -140,8 +135,8 @@ class MoQControlCodec : public MoQCodec {
   };
 
   enum class Direction { CLIENT, SERVER };
-  MoQControlCodec(Direction dir, ControlCallback* callback)
-      : dir_(dir), callback_(callback) {}
+  MoQControlCodec(uint64_t version, Direction dir, ControlCallback* callback)
+      : MoQCodec(version), dir_(dir), callback_(callback) {}
 
   void setCallback(ControlCallback* callback) {
     callback_ = callback;
@@ -167,8 +162,8 @@ class MoQControlCodec : public MoQCodec {
   virtual void setStreamRequestID(RequestID) {}
 
   virtual bool checkFrameAllowed(FrameType f) {
-    const auto major =
-        negotiatedVersion_ ? getDraftMajorVersion(*negotiatedVersion_) : 0;
+    const auto version = moqFrameParser_.getVersion();
+    const auto major = getDraftMajorVersion(version);
     switch (f) {
       case FrameType::GOAWAY:
         return true;
@@ -189,13 +184,12 @@ class MoQControlCodec : public MoQCodec {
       case FrameType::FETCH:
       case FrameType::FETCH_OK:
       case FrameType::FETCH_ERROR:
-        return negotiatedVersion_ &&
-            !useBidiRequestStreams(*negotiatedVersion_);
+        return !useBidiRequestStreams(version);
       case FrameType::CLIENT_SETUP:
       case FrameType::SERVER_SETUP:
-        return negotiatedVersion_ && major < 17;
+        return major < 17;
       case FrameType::SETUP:
-        return negotiatedVersion_ && major >= 17;
+        return major >= 17;
       // Removed in draft 18: replaced by per-stream RESET, by bidi
       // request-stream semantics, or governed by QUIC bidi stream limits.
       case FrameType::UNSUBSCRIBE:
@@ -204,8 +198,7 @@ class MoQControlCodec : public MoQCodec {
       case FrameType::REQUESTS_BLOCKED:
       case FrameType::PUBLISH_NAMESPACE_DONE:
       case FrameType::PUBLISH_NAMESPACE_CANCEL:
-        return negotiatedVersion_ &&
-            !useBidiRequestStreams(*negotiatedVersion_);
+        return !useBidiRequestStreams(version);
       case FrameType::LEGACY_SUBSCRIBE_NAMESPACE:
       case FrameType::SUBSCRIBE_NAMESPACE_OK:
       case FrameType::SUBSCRIBE_NAMESPACE_ERROR:
@@ -226,8 +219,7 @@ class MoQControlCodec : public MoQCodec {
       // in draft 18+. It shouldn't be allowed on the control stream. It is only
       // allowed on a SUBSCRIBE_TRACKS stream.
       case FrameType::TRACK_STATUS_ERROR:
-        return !negotiatedVersion_ ||
-            getDraftMajorVersion(*negotiatedVersion_) < 18;
+        return major < 18;
     }
     return false;
   }
@@ -277,11 +269,12 @@ class MoQBidiStreamCodec : public MoQControlCodec {
   // automatically, and requires the first frame to be one of them; entries
   // in `allowedFrames` are treated as post-terminal followups.
   explicit MoQBidiStreamCodec(
+      uint64_t version,
       ControlCallback* callback,
       std::vector<FrameType> allowedFrames,
       std::optional<RequestID> requestID = std::nullopt,
       std::optional<FrameType> okType = std::nullopt)
-      : MoQControlCodec(Direction::SERVER, callback),
+      : MoQControlCodec(version, Direction::SERVER, callback),
         allowedFrames_(std::move(allowedFrames)),
         streamRequestID_(requestID),
         okType_(okType),
@@ -294,11 +287,13 @@ class MoQBidiStreamCodec : public MoQControlCodec {
   }
 
   explicit MoQBidiStreamCodec(
+      uint64_t version,
       ControlCallback* callback,
       std::initializer_list<FrameType> allowedFrames,
       std::optional<RequestID> requestID = std::nullopt,
       std::optional<FrameType> okType = std::nullopt)
       : MoQBidiStreamCodec(
+            version,
             callback,
             std::vector<FrameType>(allowedFrames),
             requestID,
@@ -428,7 +423,8 @@ class MoQObjectStreamCodec : public MoQCodec {
     virtual void onEndOfStream() = 0;
   };
 
-  MoQObjectStreamCodec(ObjectCallback* callback) : callback_(callback) {}
+  MoQObjectStreamCodec(uint64_t version, ObjectCallback* callback)
+      : MoQCodec(version), callback_(callback) {}
 
   void setCallback(ObjectCallback* callback) {
     callback_ = callback;

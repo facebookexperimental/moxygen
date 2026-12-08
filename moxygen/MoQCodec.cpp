@@ -189,15 +189,15 @@ MoQCodec::ParseResult MoQObjectStreamCodec::onIngress(
         streamType_ = StreamType(type->first);
         if (streamType_ == StreamType::FETCH_HEADER) {
           parseState_ = ParseState::FETCH_HEADER;
-        } else if (isPaddingStreamType(*version, type->first)) {
+        } else if (isPaddingStreamType(version, type->first)) {
           parseState_ = ParseState::PADDING_STREAM;
           if (frameObserver_) {
             frameObserver_->onPaddingStream(
                 FrameDirection::Received, DataStream{streamId_});
           }
-        } else if (isValidSubgroupType(*version, type->first)) {
+        } else if (isValidSubgroupType(version, type->first)) {
           parseState_ = ParseState::OBJECT_STREAM;
-          subgroupOptions_ = getSubgroupOptions(*version, streamType_);
+          subgroupOptions_ = getSubgroupOptions(version, streamType_);
           streamType_ = StreamType::SUBGROUP_HEADER_SG;
         } else {
           XLOG(ERR) << "Invalid stream type: 0x" << std::setfill('0')
@@ -637,7 +637,7 @@ folly::Expected<folly::Unit, ErrorCode> MoQControlCodec::parseFrame(
         // Draft 18+: requestID is implicit. Terminal uses stream id; FIFO
         // for post-terminal handled by takeNextResponseRequestID(). On older
         // drafts the wire carries it — never overwrite what was parsed.
-        if (useBidiRequestStreams(*moqFrameParser_.getVersion())) {
+        if (useBidiRequestStreams(moqFrameParser_.getVersion())) {
           if (auto rid = takeNextResponseRequestID()) {
             res->requestID = *rid;
           }
@@ -693,9 +693,9 @@ folly::Expected<folly::Unit, ErrorCode> MoQControlCodec::parseFrame(
       break;
     }
     case FrameType::PUBLISH_OK: {
-      if (getDraftMajorVersion(*moqFrameParser_.getVersion()) >= 18) {
+      if (getDraftMajorVersion(moqFrameParser_.getVersion()) >= 18) {
         XLOG(ERR) << "Received deprecated PUBLISH_OK frame in version="
-                  << getDraftMajorVersion(*moqFrameParser_.getVersion());
+                  << getDraftMajorVersion(moqFrameParser_.getVersion());
         return folly::makeUnexpected(ErrorCode::PROTOCOL_VIOLATION);
       }
 
@@ -800,7 +800,7 @@ folly::Expected<folly::Unit, ErrorCode> MoQControlCodec::parseFrame(
         // Draft 18+: requestID is implicit. Terminal uses stream id;
         // post-terminal pops the FIFO. On older drafts the wire carries it —
         // never overwrite what was parsed.
-        if (useBidiRequestStreams(*moqFrameParser_.getVersion())) {
+        if (useBidiRequestStreams(moqFrameParser_.getVersion())) {
           if (auto rid = takeNextResponseRequestID()) {
             res->requestID = *rid;
           }
@@ -896,7 +896,7 @@ folly::Expected<folly::Unit, ErrorCode> MoQControlCodec::parseFrame(
       break;
     }
     case FrameType::TRACK_STATUS_ERROR: {
-      if (getDraftMajorVersion(*moqFrameParser_.getVersion()) >= 18) {
+      if (getDraftMajorVersion(moqFrameParser_.getVersion()) >= 18) {
         // In draft 18+, wire type 0xF is PUBLISH_BLOCKED
         auto res = moqFrameParser_.parsePublishBlocked(cursor, curFrameLength_);
         if (res) {
@@ -926,7 +926,7 @@ folly::Expected<folly::Unit, ErrorCode> MoQControlCodec::parseFrame(
       // identified by the stream carrying a RequestID; otherwise this is the
       // session-level (control-stream) GOAWAY.
       const bool onRequestStream = streamReqID.has_value() &&
-          negotiatedVersion_ && getDraftMajorVersion(*negotiatedVersion_) >= 18;
+          getDraftMajorVersion(moqFrameParser_.getVersion()) >= 18;
       auto res = moqFrameParser_.parseGoaway(
           cursor, curFrameLength_, /*onRequestStream=*/onRequestStream);
       if (res) {

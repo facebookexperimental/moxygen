@@ -65,14 +65,6 @@ using testing::_;
 // The parameter is the MoQ version
 class MoQCodecTest : public ::testing::TestWithParam<uint64_t> {
  public:
-  void SetUp() override {
-    moqFrameWriter_.initializeVersion(GetParam());
-    objectStreamCodec_.initializeVersion(GetParam());
-    serverControlCodec_.initializeVersion(GetParam());
-    clientControlCodec_.initializeVersion(GetParam());
-    subscribeNamespaceCodec_.initializeVersion(GetParam());
-  }
-
   enum class Feed { WHOLE, BYTE_AT_A_TIME };
 
   static void
@@ -192,18 +184,17 @@ class MoQCodecTest : public ::testing::TestWithParam<uint64_t> {
       SCOPED_TRACE(exchange.name);
       testing::NiceMock<MockMoQCodecCallback> responderCallback;
       MoQBidiStreamCodec responder(
-          &responderCallback, exchange.responderAllowedFrames);
-      responder.initializeVersion(GetParam());
+          GetParam(), &responderCallback, exchange.responderAllowedFrames);
       expectFrames(responderCallback, exchange.atResponder, exchange.requestID);
       feed(responder, std::move(exchange.toResponder), how);
 
       testing::NiceMock<MockMoQCodecCallback> requesterCallback;
       MoQBidiStreamCodec requester(
+          GetParam(),
           &requesterCallback,
           exchange.postTerminal,
           exchange.requestID,
           exchange.okType);
-      requester.initializeVersion(GetParam());
       requester.setResponseIDQueue(&exchange.pendingUpdateIDs);
       expectFrames(requesterCallback, exchange.atRequester, exchange.requestID);
       feed(requester, std::move(exchange.toRequester), how);
@@ -323,22 +314,27 @@ class MoQCodecTest : public ::testing::TestWithParam<uint64_t> {
   }
 
  protected:
-  MoQFrameWriter moqFrameWriter_;
+  MoQFrameWriter moqFrameWriter_{GetParam()};
   testing::NiceMock<MockMoQCodecCallback> objectStreamCodecCallback_;
-  MoQObjectStreamCodec objectStreamCodec_{&objectStreamCodecCallback_};
+  MoQObjectStreamCodec objectStreamCodec_{
+      GetParam(),
+      &objectStreamCodecCallback_};
 
   testing::NiceMock<MockMoQCodecCallback> serverControlCodecCallback_;
   MoQControlCodec serverControlCodec_{
+      GetParam(),
       MoQControlCodec::Direction::SERVER,
       &serverControlCodecCallback_};
 
   testing::NiceMock<MockMoQCodecCallback> clientControlCodecCallback_;
   MoQControlCodec clientControlCodec_{
+      GetParam(),
       MoQControlCodec::Direction::CLIENT,
       &clientControlCodecCallback_};
 
   testing::NiceMock<MockMoQCodecCallback> subNsCodecCallback_;
   MoQBidiStreamCodec subscribeNamespaceCodec_{
+      GetParam(),
       &subNsCodecCallback_,
       {FrameType::NAMESPACE,
        FrameType::NAMESPACE_DONE,
@@ -381,33 +377,10 @@ TEST_P(MoQCodecTest, AllObject) {
   objectStreamCodec_.onIngress(std::move(allMsgs), true);
 }
 
-// The version comes only from the ALPN, so a control codec that has none must
-// reject setup frames rather than parse them with a guessed version.
-TEST(MoQCodecSetupTest, SetupRejectedWithoutVersion) {
-  for (auto dir :
-       {MoQControlCodec::Direction::SERVER,
-        MoQControlCodec::Direction::CLIENT}) {
-    testing::NiceMock<MockMoQCodecCallback> callback;
-    MoQControlCodec codec(dir, &callback);
-    folly::IOBufQueue writeBuf{folly::IOBufQueue::cacheChainLength()};
-    auto result = dir == MoQControlCodec::Direction::SERVER
-        ? writeClientSetup(writeBuf, moxygen::Setup{}, kVersionDraft16)
-        : writeServerSetup(writeBuf, moxygen::Setup{}, kVersionDraft16);
-    ASSERT_TRUE(result.hasValue());
-
-    EXPECT_CALL(callback, onConnectionError(ErrorCode::PROTOCOL_VIOLATION));
-    EXPECT_EQ(
-        codec.onIngress(writeBuf.move(), false),
-        MoQCodec::ParseResult::ERROR_TERMINATE);
-  }
-}
-
 TEST(MoQCodecPaddingTest, PaddingStreamIsDiscarded) {
   testing::StrictMock<MockMoQCodecCallback> callback;
-  MoQObjectStreamCodec codec(&callback);
-  codec.initializeVersion(kVersionDraft18);
-  MoQFrameWriter writer;
-  writer.initializeVersion(kVersionDraft18);
+  MoQObjectStreamCodec codec(kVersionDraft18, &callback);
+  MoQFrameWriter writer(kVersionDraft18);
   folly::IOBufQueue writeBuf{folly::IOBufQueue::cacheChainLength()};
   auto result = writer.writePaddingStream(writeBuf, 5);
   EXPECT_TRUE(result.hasValue());
@@ -421,10 +394,8 @@ TEST(MoQCodecPaddingTest, PaddingStreamIsDiscarded) {
 
 TEST(MoQCodecPaddingTest, PaddingStreamCanArriveInChunks) {
   testing::StrictMock<MockMoQCodecCallback> callback;
-  MoQObjectStreamCodec codec(&callback);
-  codec.initializeVersion(kVersionDraft18);
-  MoQFrameWriter writer;
-  writer.initializeVersion(kVersionDraft18);
+  MoQObjectStreamCodec codec(kVersionDraft18, &callback);
+  MoQFrameWriter writer(kVersionDraft18);
   folly::IOBufQueue writeBuf{folly::IOBufQueue::cacheChainLength()};
   auto result = writer.writePaddingStream(writeBuf, 3);
   EXPECT_TRUE(result.hasValue());
@@ -444,10 +415,8 @@ TEST(MoQCodecPaddingTest, PaddingStreamCanArriveInChunks) {
 
 TEST(MoQCodecPaddingTest, ZeroLengthPaddingStreamIsDiscarded) {
   testing::StrictMock<MockMoQCodecCallback> callback;
-  MoQObjectStreamCodec codec(&callback);
-  codec.initializeVersion(kVersionDraft18);
-  MoQFrameWriter writer;
-  writer.initializeVersion(kVersionDraft18);
+  MoQObjectStreamCodec codec(kVersionDraft18, &callback);
+  MoQFrameWriter writer(kVersionDraft18);
   folly::IOBufQueue writeBuf{folly::IOBufQueue::cacheChainLength()};
   auto result = writer.writePaddingStream(writeBuf, 0);
   EXPECT_TRUE(result.hasValue());
@@ -461,10 +430,8 @@ TEST(MoQCodecPaddingTest, ZeroLengthPaddingStreamIsDiscarded) {
 
 TEST(MoQCodecPaddingTest, PaddingStreamRejectsNonZeroBytes) {
   testing::StrictMock<MockMoQCodecCallback> callback;
-  MoQObjectStreamCodec codec(&callback);
-  codec.initializeVersion(kVersionDraft18);
-  MoQFrameWriter writer;
-  writer.initializeVersion(kVersionDraft18);
+  MoQObjectStreamCodec codec(kVersionDraft18, &callback);
+  MoQFrameWriter writer(kVersionDraft18);
   folly::IOBufQueue writeBuf{folly::IOBufQueue::cacheChainLength()};
   auto result = writer.writePaddingStream(writeBuf, 0);
   EXPECT_TRUE(result.hasValue());
@@ -638,8 +605,7 @@ TEST(MoQCodecTest, RejectsOversizedIncompleteExtensionBlock) {
   }
   extensionValue.resize(kOversizedValueLength);
 
-  MoQFrameWriter writer;
-  writer.initializeVersion(kVersion);
+  MoQFrameWriter writer(kVersion);
   ObjectHeader object(2, 3, 4, 5);
   object.extensions.insertMutableExtension(
       Extension{13, folly::IOBuf::copyBuffer(extensionValue)});
@@ -665,8 +631,7 @@ TEST(MoQCodecTest, RejectsOversizedIncompleteExtensionBlock) {
   EXPECT_LT(incompleteHeader->computeChainDataLength(), 64);
 
   testing::StrictMock<MockMoQCodecCallback> callback;
-  MoQObjectStreamCodec codec(&callback);
-  codec.initializeVersion(kVersion);
+  MoQObjectStreamCodec codec(kVersion, &callback);
   EXPECT_CALL(
       callback,
       onSubgroup(TrackAlias(1), 2, 3, std::optional<uint8_t>(5), testing::_));
@@ -738,8 +703,7 @@ TEST(MoQCodecTest, FetchObjectUsesCallbackGroupOrderForV18DeltaDecode) {
       "b");
 
   testing::NiceMock<MockMoQCodecCallback> callback;
-  MoQObjectStreamCodec codec(&callback);
-  codec.initializeVersion(kVersionDraft18);
+  MoQObjectStreamCodec codec(kVersionDraft18, &callback);
 
   testing::InSequence seq;
   EXPECT_CALL(callback, onFetchHeader(RequestID(1)))
@@ -1335,8 +1299,8 @@ TEST(MoQCodecTest, ServerCodecParsesSetupAsClientSetup) {
       Parameter(folly::to_underlying(SetupKey::PATH), "/foo"));
   writeClientSetup(writeBuf, setup, kVersionDraft17);
 
-  MoQControlCodec serverCodec(MoQControlCodec::Direction::SERVER, nullptr);
-  serverCodec.initializeVersion(kVersionDraft17);
+  MoQControlCodec serverCodec(
+      kVersionDraft17, MoQControlCodec::Direction::SERVER, nullptr);
   testing::NiceMock<MockMoQCodecCallback> callback;
   serverCodec.setCallback(&callback);
 
@@ -1350,8 +1314,8 @@ TEST(MoQCodecTest, ClientCodecParsesSetupAsServerSetup) {
   moxygen::Setup setup;
   writeServerSetup(writeBuf, setup, kVersionDraft17);
 
-  MoQControlCodec clientCodec(MoQControlCodec::Direction::CLIENT, nullptr);
-  clientCodec.initializeVersion(kVersionDraft17);
+  MoQControlCodec clientCodec(
+      kVersionDraft17, MoQControlCodec::Direction::CLIENT, nullptr);
   testing::NiceMock<MockMoQCodecCallback> callback;
   clientCodec.setCallback(&callback);
 
@@ -1366,8 +1330,8 @@ TEST(MoQCodecTest, DuplicateSetupFrameIsError) {
   writeServerSetup(writeBuf, setup, kVersionDraft17);
   auto firstSetup = writeBuf.front()->clone();
 
-  MoQControlCodec clientCodec(MoQControlCodec::Direction::CLIENT, nullptr);
-  clientCodec.initializeVersion(kVersionDraft17);
+  MoQControlCodec clientCodec(
+      kVersionDraft17, MoQControlCodec::Direction::CLIENT, nullptr);
   testing::NiceMock<MockMoQCodecCallback> callback;
   clientCodec.setCallback(&callback);
 
@@ -1408,8 +1372,7 @@ SubscribeNamespace makeSubscribeNamespace() {
 TEST(MoQCodecTest, ControlStreamRejectsSubscribeTracksV18) {
   // Set up a server-side control codec at draft 18 that has already seen
   // CLIENT_SETUP, so non-setup frames are admitted into the post-setup switch.
-  MoQFrameWriter writer;
-  writer.initializeVersion(kVersionDraft18);
+  MoQFrameWriter writer(kVersionDraft18);
   folly::IOBufQueue setupBuf{folly::IOBufQueue::cacheChainLength()};
   moxygen::Setup setup;
   setup.params.insertParam(
@@ -1417,8 +1380,8 @@ TEST(MoQCodecTest, ControlStreamRejectsSubscribeTracksV18) {
   writeClientSetup(setupBuf, setup, kVersionDraft18);
 
   testing::NiceMock<MockMoQCodecCallback> callback;
-  MoQControlCodec serverCodec(MoQControlCodec::Direction::SERVER, &callback);
-  serverCodec.initializeVersion(kVersionDraft18);
+  MoQControlCodec serverCodec(
+      kVersionDraft18, MoQControlCodec::Direction::SERVER, &callback);
   EXPECT_CALL(callback, onClientSetup(testing::_));
   serverCodec.onIngress(setupBuf.move(), false);
 
@@ -1438,13 +1401,12 @@ TEST(MoQCodecTest, ControlStreamRejectsPublishOkWireTypeV18) {
   writeClientSetup(setupBuf, setup, kVersionDraft18);
 
   testing::NiceMock<MockMoQCodecCallback> callback;
-  MoQControlCodec serverCodec(MoQControlCodec::Direction::SERVER, &callback);
-  serverCodec.initializeVersion(kVersionDraft18);
+  MoQControlCodec serverCodec(
+      kVersionDraft18, MoQControlCodec::Direction::SERVER, &callback);
   EXPECT_CALL(callback, onClientSetup(testing::_));
   serverCodec.onIngress(setupBuf.move(), false);
 
-  MoQFrameWriter draft17Writer;
-  draft17Writer.initializeVersion(kVersionDraft17);
+  MoQFrameWriter draft17Writer(kVersionDraft17);
   folly::IOBufQueue publishOkBuf{folly::IOBufQueue::cacheChainLength()};
   PublishOk publishOk;
   publishOk.requestID = RequestID(1);
@@ -1458,8 +1420,7 @@ TEST(MoQCodecTest, ControlStreamRejectsPublishOkWireTypeV18) {
 // (draft 18 §10.20). It must never be accepted on the control stream, even
 // though 0xF is TRACK_STATUS_ERROR (a control-stream message) in older drafts.
 TEST(MoQCodecTest, ControlStreamRejectsPublishBlockedV18) {
-  MoQFrameWriter writer;
-  writer.initializeVersion(kVersionDraft18);
+  MoQFrameWriter writer(kVersionDraft18);
   folly::IOBufQueue setupBuf{folly::IOBufQueue::cacheChainLength()};
   moxygen::Setup setup;
   setup.params.insertParam(
@@ -1467,8 +1428,8 @@ TEST(MoQCodecTest, ControlStreamRejectsPublishBlockedV18) {
   writeClientSetup(setupBuf, setup, kVersionDraft18);
 
   testing::NiceMock<MockMoQCodecCallback> callback;
-  MoQControlCodec serverCodec(MoQControlCodec::Direction::SERVER, &callback);
-  serverCodec.initializeVersion(kVersionDraft18);
+  MoQControlCodec serverCodec(
+      kVersionDraft18, MoQControlCodec::Direction::SERVER, &callback);
   EXPECT_CALL(callback, onClientSetup(testing::_));
   serverCodec.onIngress(setupBuf.move(), false);
 
@@ -1487,16 +1448,16 @@ TEST(MoQCodecTest, ControlStreamRejectsPublishBlockedV18) {
 // SUBSCRIBE_TRACKS arriving on a fresh bidi stream — the new dispatch case in
 // MoQControlCodec::parseFrame should route it to onSubscribeTracks.
 TEST(MoQCodecTest, BidiCodecParsesSubscribeTracksV18) {
-  MoQFrameWriter writer;
-  writer.initializeVersion(kVersionDraft18);
+  MoQFrameWriter writer(kVersionDraft18);
   folly::IOBufQueue buf{folly::IOBufQueue::cacheChainLength()};
   ASSERT_TRUE(
       writer.writeSubscribeTracks(buf, makeSubscribeTracks()).hasValue());
 
   testing::NiceMock<MockMoQCodecCallback> callback;
   MoQBidiStreamCodec bidiCodec(
-      &callback, {FrameType::SUBSCRIBE_TRACKS, FrameType::REQUEST_UPDATE});
-  bidiCodec.initializeVersion(kVersionDraft18);
+      kVersionDraft18,
+      &callback,
+      {FrameType::SUBSCRIBE_TRACKS, FrameType::REQUEST_UPDATE});
 
   EXPECT_CALL(callback, onFrame(FrameType::SUBSCRIBE_TRACKS));
   EXPECT_CALL(callback, onSubscribeTracks(testing::_))
@@ -1513,16 +1474,16 @@ TEST(MoQCodecTest, BidiCodecParsesSubscribeTracksV18) {
 // bidi codec configured to accept it must dispatch a v18-serialized
 // SUBSCRIBE_NAMESPACE (which goes out as 0x50) to onSubscribeNamespace.
 TEST(MoQCodecTest, BidiCodecAcceptsSubscribeNamespaceWireV18) {
-  MoQFrameWriter writer;
-  writer.initializeVersion(kVersionDraft18);
+  MoQFrameWriter writer(kVersionDraft18);
   folly::IOBufQueue buf{folly::IOBufQueue::cacheChainLength()};
   ASSERT_TRUE(
       writer.writeSubscribeNamespace(buf, makeSubscribeNamespace()).hasValue());
 
   testing::NiceMock<MockMoQCodecCallback> callback;
   MoQBidiStreamCodec bidiCodec(
-      &callback, {FrameType::SUBSCRIBE_NAMESPACE, FrameType::REQUEST_UPDATE});
-  bidiCodec.initializeVersion(kVersionDraft18);
+      kVersionDraft18,
+      &callback,
+      {FrameType::SUBSCRIBE_NAMESPACE, FrameType::REQUEST_UPDATE});
 
   EXPECT_CALL(callback, onFrame(FrameType::SUBSCRIBE_NAMESPACE));
   EXPECT_CALL(callback, onSubscribeNamespace(testing::_))
@@ -1537,16 +1498,16 @@ TEST(MoQCodecTest, BidiCodecAcceptsSubscribeNamespaceWireV18) {
 // include LEGACY_SUBSCRIBE_NAMESPACE so checkFrameAllowed returns false and
 // the session is closed with PROTOCOL_VIOLATION.
 TEST(MoQCodecTest, BidiCodecRejectsLegacyWireWhenOnlyV18Listed) {
-  MoQFrameWriter v17Writer;
-  v17Writer.initializeVersion(kVersionDraft17);
+  MoQFrameWriter v17Writer(kVersionDraft17);
   folly::IOBufQueue buf{folly::IOBufQueue::cacheChainLength()};
   ASSERT_TRUE(v17Writer.writeSubscribeNamespace(buf, makeSubscribeNamespace())
                   .hasValue());
 
   testing::NiceMock<MockMoQCodecCallback> callback;
   MoQBidiStreamCodec bidiCodec(
-      &callback, {FrameType::SUBSCRIBE_NAMESPACE, FrameType::REQUEST_UPDATE});
-  bidiCodec.initializeVersion(kVersionDraft17);
+      kVersionDraft17,
+      &callback,
+      {FrameType::SUBSCRIBE_NAMESPACE, FrameType::REQUEST_UPDATE});
 
   EXPECT_CALL(callback, onConnectionError(ErrorCode::PROTOCOL_VIOLATION));
   bidiCodec.onIngress(buf.move(), false);
@@ -1558,17 +1519,16 @@ TEST(MoQCodecTest, BidiCodecRejectsLegacyWireWhenOnlyV18Listed) {
 // installs both enumerators, so this scenario only applies when a caller
 // constructs a bidi codec with a narrower allow-list.
 TEST(MoQCodecTest, BidiCodecRejectsV18WireWhenOnlyLegacyListed) {
-  MoQFrameWriter v18Writer;
-  v18Writer.initializeVersion(kVersionDraft18);
+  MoQFrameWriter v18Writer(kVersionDraft18);
   folly::IOBufQueue buf{folly::IOBufQueue::cacheChainLength()};
   ASSERT_TRUE(v18Writer.writeSubscribeNamespace(buf, makeSubscribeNamespace())
                   .hasValue());
 
   testing::NiceMock<MockMoQCodecCallback> callback;
   MoQBidiStreamCodec bidiCodec(
+      kVersionDraft17,
       &callback,
       {FrameType::LEGACY_SUBSCRIBE_NAMESPACE, FrameType::REQUEST_UPDATE});
-  bidiCodec.initializeVersion(kVersionDraft17);
 
   EXPECT_CALL(callback, onConnectionError(ErrorCode::PROTOCOL_VIOLATION));
   bidiCodec.onIngress(buf.move(), false);
@@ -1579,8 +1539,7 @@ TEST(MoQCodecTest, BidiCodecRejectsV18WireWhenOnlyLegacyListed) {
 // PUBLISH_DONE (a valid post-terminal frame, but not first) must be rejected
 // with PROTOCOL_VIOLATION.
 TEST(MoQCodecTest, BidiCodecRejectsPostTerminalAsFirstFrameV18) {
-  MoQFrameWriter writer;
-  writer.initializeVersion(kVersionDraft18);
+  MoQFrameWriter writer(kVersionDraft18);
   folly::IOBufQueue buf{folly::IOBufQueue::cacheChainLength()};
   ASSERT_TRUE(writer
                   .writePublishDone(
@@ -1594,11 +1553,11 @@ TEST(MoQCodecTest, BidiCodecRejectsPostTerminalAsFirstFrameV18) {
 
   testing::NiceMock<MockMoQCodecCallback> callback;
   MoQBidiStreamCodec bidiCodec(
+      kVersionDraft18,
       &callback,
       /*allowedFrames=*/{FrameType::PUBLISH_DONE},
       /*requestID=*/std::nullopt,
       /*okType=*/FrameType::SUBSCRIBE_OK);
-  bidiCodec.initializeVersion(kVersionDraft18);
 
   EXPECT_CALL(callback, onConnectionError(ErrorCode::PROTOCOL_VIOLATION));
   bidiCodec.onIngress(buf.move(), false);
@@ -1609,8 +1568,7 @@ TEST(MoQCodecTest, BidiCodecRejectsPostTerminalAsFirstFrameV18) {
 // on its own bidi). A second SUBSCRIBE here must trip PROTOCOL_VIOLATION even
 // though SUBSCRIBE is in the allow-list (it was the legal first frame).
 TEST(MoQCodecTest, BidiCodecRejectsDuplicateRequestOnSameStreamV18) {
-  MoQFrameWriter writer;
-  writer.initializeVersion(kVersionDraft18);
+  MoQFrameWriter writer(kVersionDraft18);
   folly::IOBufQueue buf{folly::IOBufQueue::cacheChainLength()};
   auto sub = SubscribeRequest::make(
       FullTrackName({TrackNamespace({"hello"}), "world"}),
@@ -1626,8 +1584,9 @@ TEST(MoQCodecTest, BidiCodecRejectsDuplicateRequestOnSameStreamV18) {
 
   testing::NiceMock<MockMoQCodecCallback> callback;
   MoQBidiStreamCodec bidiCodec(
-      &callback, {FrameType::SUBSCRIBE, FrameType::REQUEST_UPDATE});
-  bidiCodec.initializeVersion(kVersionDraft18);
+      kVersionDraft18,
+      &callback,
+      {FrameType::SUBSCRIBE, FrameType::REQUEST_UPDATE});
 
   EXPECT_CALL(callback, onFrame(FrameType::SUBSCRIBE));
   EXPECT_CALL(callback, onSubscribe(testing::_));
@@ -1636,8 +1595,7 @@ TEST(MoQCodecTest, BidiCodecRejectsDuplicateRequestOnSameStreamV18) {
 }
 
 TEST(MoQCodecTest, BidiCodecSetsExistingRequestIdOnRequestUpdateV18) {
-  MoQFrameWriter writer;
-  writer.initializeVersion(kVersionDraft18);
+  MoQFrameWriter writer(kVersionDraft18);
   folly::IOBufQueue buf{folly::IOBufQueue::cacheChainLength()};
   auto sub = SubscribeRequest::make(
       FullTrackName({TrackNamespace({"hello"}), "world"}),
@@ -1658,8 +1616,9 @@ TEST(MoQCodecTest, BidiCodecSetsExistingRequestIdOnRequestUpdateV18) {
 
   testing::NiceMock<MockMoQCodecCallback> callback;
   MoQBidiStreamCodec bidiCodec(
-      &callback, {FrameType::SUBSCRIBE, FrameType::REQUEST_UPDATE});
-  bidiCodec.initializeVersion(kVersionDraft18);
+      kVersionDraft18,
+      &callback,
+      {FrameType::SUBSCRIBE, FrameType::REQUEST_UPDATE});
 
   testing::InSequence seq;
   EXPECT_CALL(callback, onFrame(FrameType::SUBSCRIBE));
@@ -1679,8 +1638,7 @@ TEST(MoQCodecTest, BidiCodecSetsExistingRequestIdOnRequestUpdateV18) {
 }
 
 TEST(MoQCodecTest, BidiRequestSideRequestOkUsesPendingUpdateIdV18) {
-  MoQFrameWriter writer;
-  writer.initializeVersion(kVersionDraft18);
+  MoQFrameWriter writer(kVersionDraft18);
   folly::IOBufQueue buf{folly::IOBufQueue::cacheChainLength()};
 
   PublishRequest pub;
@@ -1699,12 +1657,12 @@ TEST(MoQCodecTest, BidiRequestSideRequestOkUsesPendingUpdateIdV18) {
 
   testing::NiceMock<MockMoQCodecCallback> callback;
   MoQBidiStreamCodec bidiCodec(
+      kVersionDraft18,
       &callback,
       {FrameType::PUBLISH,
        FrameType::REQUEST_UPDATE,
        FrameType::REQUEST_OK,
        FrameType::REQUEST_ERROR});
-  bidiCodec.initializeVersion(kVersionDraft18);
   std::deque<RequestID> responseIDQueue{RequestID(2)};
   bidiCodec.setResponseIDQueue(&responseIDQueue);
 
@@ -1730,8 +1688,7 @@ TEST(MoQCodecTest, BidiRequestSideRequestOkUsesPendingUpdateIdV18) {
 // SUBSCRIBE_OK-typed streams; a repeated typed terminal (SUBSCRIBE_OK twice)
 // must trip PROTOCOL_VIOLATION.
 TEST(MoQCodecTest, BidiCodecPostTerminalOkV18) {
-  MoQFrameWriter writer;
-  writer.initializeVersion(kVersionDraft18);
+  MoQFrameWriter writer(kVersionDraft18);
   auto subOkBuf = [&] {
     folly::IOBufQueue q{folly::IOBufQueue::cacheChainLength()};
     SubscribeOk subOk;
@@ -1754,8 +1711,11 @@ TEST(MoQCodecTest, BidiCodecPostTerminalOkV18) {
                  bool expectError) {
     testing::NiceMock<MockMoQCodecCallback> callback;
     MoQBidiStreamCodec codec(
-        &callback, std::move(allowedFrames), RequestID(1), okType);
-    codec.initializeVersion(kVersionDraft18);
+        kVersionDraft18,
+        &callback,
+        std::move(allowedFrames),
+        RequestID(1),
+        okType);
     // Simulate the sender having dispatched one REQUEST_UPDATE: the codec
     // FIFO-correlates post-terminal REQUEST_OK / REQUEST_ERROR against this
     // queue, so a post-terminal OK is only legal when an id is pending.
@@ -1809,8 +1769,7 @@ TEST(MoQCodecTest, BidiCodecPostTerminalOkV18) {
 TEST_P(MoQCodecTest, ObjectBeginBlockedPropagation) {
   // Use a fresh codec so state from other tests doesn't interfere
   testing::NiceMock<MockMoQCodecCallback> callback;
-  MoQObjectStreamCodec codec(&callback);
-  codec.initializeVersion(GetParam());
+  MoQObjectStreamCodec codec(GetParam(), &callback);
 
   folly::IOBufQueue writeBuf{folly::IOBufQueue::cacheChainLength()};
   auto res = moqFrameWriter_.writeSubgroupHeader(
@@ -1861,8 +1820,7 @@ TEST_P(MoQCodecTest, ObjectBeginBlockedPropagation) {
 // Test that onObjectPayload returning BLOCKED propagates through the codec
 TEST_P(MoQCodecTest, ObjectPayloadBlockedPropagation) {
   testing::NiceMock<MockMoQCodecCallback> callback;
-  MoQObjectStreamCodec codec(&callback);
-  codec.initializeVersion(GetParam());
+  MoQObjectStreamCodec codec(GetParam(), &callback);
 
   folly::IOBufQueue writeBuf{folly::IOBufQueue::cacheChainLength()};
   auto res = moqFrameWriter_.writeSubgroupHeader(
@@ -1921,8 +1879,6 @@ INSTANTIATE_TEST_SUITE_P(
 class MoQCodecV18Test : public ::testing::Test {
  public:
   void SetUp() override {
-    draft17Writer_.initializeVersion(kVersionDraft17);
-    controlCodec_.initializeVersion(kVersionDraft18);
     // The codec rejects anything before SETUP.
     folly::IOBufQueue setupBuf{folly::IOBufQueue::cacheChainLength()};
     moxygen::Setup setup;
@@ -1931,9 +1887,12 @@ class MoQCodecV18Test : public ::testing::Test {
   }
 
  protected:
-  MoQFrameWriter draft17Writer_;
+  MoQFrameWriter draft17Writer_{kVersionDraft17};
   testing::NiceMock<MockMoQCodecCallback> callback_;
-  MoQControlCodec controlCodec_{MoQControlCodec::Direction::SERVER, &callback_};
+  MoQControlCodec controlCodec_{
+      kVersionDraft18,
+      MoQControlCodec::Direction::SERVER,
+      &callback_};
 };
 
 TEST_F(MoQCodecV18Test, MaxRequestIDRejected) {

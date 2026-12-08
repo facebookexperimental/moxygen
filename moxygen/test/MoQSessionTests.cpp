@@ -478,8 +478,7 @@ CO_TEST_P_X(DisabledTokenCacheTest, SetupRegistrationsRemainUncached) {
 
   const std::string token = "uncached-setup-token";
   expectedSetupTokens_ = {{7, token, 42}, {7, token, 42}};
-  MoQFrameWriter writer;
-  writer.initializeVersion(getServerSelectedVersion());
+  MoQFrameWriter writer(getServerSelectedVersion());
   auto setup = getClientSetup(initialMaxRequestID_);
   for (size_t i = 0; i < 2; ++i) {
     setup.params.insertParam(Parameter(
@@ -1823,8 +1822,7 @@ CO_TEST_P_X(Draft18Test, PeerRequestIDAtEndOfSpaceClosesSession) {
 
 CO_TEST_P_X(Draft18Test, PaddingDatagramIsDiscarded) {
   co_await setupMoQSession();
-  MoQFrameWriter writer;
-  writer.initializeVersion(kVersionDraft18);
+  MoQFrameWriter writer(kVersionDraft18);
   folly::IOBufQueue writeBuf{folly::IOBufQueue::cacheChainLength()};
   auto result = writer.writePaddingDatagram(writeBuf, 8);
   EXPECT_TRUE(result.hasValue());
@@ -1840,8 +1838,7 @@ CO_TEST_P_X(Draft18Test, PaddingDatagramIsDiscarded) {
 }
 CO_TEST_P_X(Draft18Test, PaddingDatagramWithNonZeroByteClosesSession) {
   co_await setupMoQSession();
-  MoQFrameWriter writer;
-  writer.initializeVersion(kVersionDraft18);
+  MoQFrameWriter writer(kVersionDraft18);
   folly::IOBufQueue writeBuf{folly::IOBufQueue::cacheChainLength()};
   auto result = writer.writePaddingDatagram(writeBuf, 0);
   EXPECT_TRUE(result.hasValue());
@@ -1939,8 +1936,7 @@ class MoQBidiSetupGateTest : public MoQSessionTest {
         AbsoluteLocation{0, 100},
         true,
         {}};
-    MoQFrameWriter writer;
-    writer.initializeVersion(kVersionDraft18);
+    MoQFrameWriter writer(kVersionDraft18);
     folly::IOBufQueue bytes{folly::IOBufQueue::cacheChainLength()};
     EXPECT_TRUE(writer.writePublish(bytes, request).hasValue());
     EXPECT_TRUE(bidi.writeHandle->writeStreamData(bytes.move(), false, nullptr)
@@ -1976,11 +1972,11 @@ class MoQBidiSetupGateTest : public MoQSessionTest {
       std::optional<ErrorCode> parseError;
     } reply;
     MoQBidiStreamCodec codec(
+        kVersionDraft18,
         &reply,
         std::initializer_list<FrameType>{},
         stream.requestID,
         FrameType::REQUEST_OK);
-    codec.initializeVersion(kVersionDraft18);
     codec.onIngress(stream.response->buf_.move(), false);
     EXPECT_FALSE(reply.parseError.has_value());
     EXPECT_FALSE(reply.rejected.has_value());
@@ -2267,8 +2263,7 @@ CO_TEST_P_X(MoQUniControlTest, UniControlDataStreamBeforeSetup) {
   // buffering path and verifies initialData is preserved on replay.
   auto dataWh = CHECK_NOTNULL(serverWt_->createUniStream().value_or(nullptr));
   folly::IOBufQueue dataBuf{folly::IOBufQueue::cacheChainLength()};
-  MoQFrameWriter writer;
-  writer.initializeVersion(kVersionDraft18);
+  MoQFrameWriter writer(kVersionDraft18);
   TrackAlias trackAlias(0); // will match requestID 0
   ObjectHeader objHeader(0, 0, 0, 0, ObjectStatus::NORMAL);
   objHeader.length = 5;
@@ -2352,8 +2347,7 @@ CO_TEST_P_X(MoQUniControlTest, UnknownAliasResolvedThenRemovedAbandonsStream) {
 
   auto dataWh = CHECK_NOTNULL(serverWt_->createUniStream().value_or(nullptr));
   folly::IOBufQueue dataBuf{folly::IOBufQueue::cacheChainLength()};
-  MoQFrameWriter writer;
-  writer.initializeVersion(kVersionDraft18);
+  MoQFrameWriter writer(kVersionDraft18);
   const TrackAlias trackAlias{0};
   ObjectHeader objHeader(0, 0, 0, 0, ObjectStatus::NORMAL);
   objHeader.length = 5;
@@ -2426,8 +2420,7 @@ CO_TEST_P_X(MoQUniControlTest, UnknownAliasSessionTeardownDropsWaiter) {
 
   auto dataWh = CHECK_NOTNULL(serverWt_->createUniStream().value_or(nullptr));
   folly::IOBufQueue dataBuf{folly::IOBufQueue::cacheChainLength()};
-  MoQFrameWriter writer;
-  writer.initializeVersion(kVersionDraft18);
+  MoQFrameWriter writer(kVersionDraft18);
   const TrackAlias trackAlias{0};
   ObjectHeader objHeader(0, 0, 0, 0, ObjectStatus::NORMAL);
   objHeader.length = 5;
@@ -2960,8 +2953,7 @@ CO_TEST_P_X(MoQUniControlTest, UniControlDataStreamFinBeforeSetup) {
   auto dataWh = CHECK_NOTNULL(serverWt_->createUniStream().value_or(nullptr));
   const auto dataStreamId = dataWh->getID();
   folly::IOBufQueue dataBuf{folly::IOBufQueue::cacheChainLength()};
-  MoQFrameWriter writer;
-  writer.initializeVersion(kVersionDraft18);
+  MoQFrameWriter writer(kVersionDraft18);
   TrackAlias trackAlias(0);
   ObjectHeader objHeader(0, 0, 0, 0, ObjectStatus::NORMAL);
   objHeader.length = 5;
@@ -3067,8 +3059,7 @@ CO_TEST_P_X(MoQUniControlTest, BidiRequestBeforeClientSetupWaitsForSetup) {
   serverSession_->start();
   serverSession_->sendSetup(moxygen::Setup{});
 
-  MoQFrameWriter writer;
-  writer.initializeVersion(kVersionDraft18);
+  MoQFrameWriter writer(kVersionDraft18);
   folly::IOBufQueue writeBuf{folly::IOBufQueue::cacheChainLength()};
   auto bidi = clientWt_->createBidiStream();
   EXPECT_TRUE(bidi.hasValue());
@@ -3164,8 +3155,7 @@ CO_TEST_P_X(MoQUniControlTest, NegotiatesParameterBeforeBufferedRequest) {
         co_return makeSubscribeOkResult(sub, AbsoluteLocation{0, 0});
       });
 
-  MoQFrameWriter writer;
-  writer.initializeVersion(getServerSelectedVersion());
+  MoQFrameWriter writer(getServerSelectedVersion());
   writer.setMessageParameterExtensions(extensions);
   auto request = getSubscribe(kTestTrackName);
   request.params.insertParam(Parameter(kTestParameter, kTestValue));
@@ -3484,8 +3474,7 @@ CO_TEST_P_X(MoQUniControlTest, BidiRequestStreamFinWithFirstFrame) {
   const auto streamId = bidiResult->writeHandle->getID();
 
   folly::IOBufQueue writeBuf{folly::IOBufQueue::cacheChainLength()};
-  MoQFrameWriter writer;
-  writer.initializeVersion(kVersionDraft18);
+  MoQFrameWriter writer(kVersionDraft18);
   EXPECT_TRUE(
       writer.writeSubscribeTracks(writeBuf, getSubscribeTracks()).hasValue());
   bidiResult->writeHandle->writeStreamData(

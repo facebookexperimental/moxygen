@@ -479,8 +479,7 @@ CO_TEST_P_X(MoQSessionTest, ElidedPriorityResolvesToAdvertisedPriority) {
   // Publisher side writes a subgroup whose header carries no priority
   auto wh = CHECK_NOTNULL(clientWt_->createUniStream().value_or(nullptr));
   folly::IOBufQueue dataBuf{folly::IOBufQueue::cacheChainLength()};
-  MoQFrameWriter writer;
-  writer.initializeVersion(version);
+  MoQFrameWriter writer(version);
   ObjectHeader objHeader(0, 0, 0, std::nullopt, ObjectStatus::NORMAL);
   objHeader.length = 5;
   writer.writeSubgroupHeader(

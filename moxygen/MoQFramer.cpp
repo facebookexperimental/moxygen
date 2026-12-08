@@ -904,7 +904,7 @@ MoQFrameParser::parseSubscriptionFilter(
     }
     // In draft-18+, EndGroup is encoded as a delta from StartLocation.group.
     // In draft-17 and earlier, EndGroup is an absolute group number.
-    if (getDraftMajorVersion(*version_) >= 18) {
+    if (getDraftMajorVersion(version_) >= 18) {
       if (endGroup->first > kEightByteLimit - filter.location->group) {
         XLOG(ERR) << "parseSubscriptionFilter: EndGroup delta wraps "
                   << "(start.group=" << filter.location->group
@@ -952,7 +952,6 @@ folly::Expected<FillParameters, ErrorCode> MoQFrameParser::parseFillParameters(
     folly::io::Cursor& cursor,
     size_t& length) const noexcept {
   FillParameters fill;
-  const auto version = *version_;
   // Draft 22: a parameter count inside the length-prefixed value.
   auto numParams = decodeVarint(cursor, length);
   if (!numParams) {
@@ -967,7 +966,7 @@ folly::Expected<FillParameters, ErrorCode> MoQFrameParser::parseFillParameters(
       XLOG(DBG4) << "parseFillParameters: UNDERFLOW on param " << i;
       return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
     }
-    auto key = parseParamKey(cursor, length, version, previousKey);
+    auto key = parseParamKey(cursor, length, version_, previousKey);
     if (key.hasError()) {
       return folly::makeUnexpected(key.error());
     }
@@ -985,7 +984,7 @@ folly::Expected<FillParameters, ErrorCode> MoQFrameParser::parseFillParameters(
       continue;
     }
     auto res = parseV18ParamValue(
-        cursor, length, version, *key, paramEncodingV18(*key));
+        cursor, length, version_, *key, paramEncodingV18(*key));
     if (!res) {
       return folly::makeUnexpected(res.error());
     }
@@ -1271,11 +1270,7 @@ folly::Expected<Setup, ErrorCode> MoQFrameParser::parseClientSetup(
     folly::io::Cursor& cursor,
     size_t length) noexcept {
   Setup clientSetup;
-  if (!version_) {
-    XLOG(ERR) << "parseClientSetup: version not initialized (ALPN required)";
-    return folly::makeUnexpected(ErrorCode::VERSION_NEGOTIATION_FAILED);
-  }
-  uint64_t serializationVersion = *version_;
+  uint64_t serializationVersion = version_;
 
   // Draft-17 removed the Number-of-Options field; options span the rest of
   // the message length. Older drafts still carry an explicit count.
@@ -1309,11 +1304,7 @@ folly::Expected<Setup, ErrorCode> MoQFrameParser::parseServerSetup(
     folly::io::Cursor& cursor,
     size_t length) noexcept {
   Setup serverSetup;
-  if (!version_) {
-    XLOG(ERR) << "parseServerSetup: version not initialized (ALPN required)";
-    return folly::makeUnexpected(ErrorCode::VERSION_NEGOTIATION_FAILED);
-  }
-  uint64_t serializationVersion = *version_;
+  uint64_t serializationVersion = version_;
 
   // Draft-17 removed the Number-of-Options field; options span the rest of
   // the message length. Older drafts still carry an explicit count.
@@ -1421,7 +1412,7 @@ MoQFrameParser::parseDatagramObjectHeader(
   length -= group->second;
   objectHeader.group = group->first;
 
-  if (!datagramObjectIdZero(*version_, datagramType)) {
+  if (!datagramObjectIdZero(version_, datagramType)) {
     auto id = decodeVarint(cursor, length);
     if (!id) {
       XLOG(DBG4) << "parseDatagramObjectHeader: UNDERFLOW on id";
@@ -1434,7 +1425,7 @@ MoQFrameParser::parseDatagramObjectHeader(
     objectHeader.id = 0;
   }
 
-  if (datagramPriorityPresent(*version_, datagramType)) {
+  if (datagramPriorityPresent(version_, datagramType)) {
     if (length == 0 || !cursor.canAdvance(1)) {
       XLOG(DBG4) << "parseDatagramObjectHeader: UNDERFLOW on priority";
       return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
@@ -1445,7 +1436,7 @@ MoQFrameParser::parseDatagramObjectHeader(
     // Leave priority as std::nullopt if not present
     objectHeader.priority = std::nullopt;
   }
-  if (datagramTypeHasExtensions(*version_, datagramType)) {
+  if (datagramTypeHasExtensions(version_, datagramType)) {
     auto ext = parseExtensions(cursor, length, objectHeader);
     if (!ext) {
       XLOG(DBG4) << "parseDatagramObjectHeader: error in parseExtensions: "
@@ -1454,7 +1445,7 @@ MoQFrameParser::parseDatagramObjectHeader(
     }
   }
 
-  if (datagramTypeIsStatus(*version_, datagramType)) {
+  if (datagramTypeIsStatus(version_, datagramType)) {
     auto status = decodeVarint(cursor, length);
     if (!status) {
       XLOG(DBG4) << "parseDatagramObjectHeader: UNDERFLOW on status";
@@ -1483,7 +1474,7 @@ MoQFrameParser::parseDatagramObjectHeader(
   return DatagramObjectHeader(
       TrackAlias(trackAlias->first),
       std::move(objectHeader),
-      datagramTypeEndOfGroup(*version_, datagramType));
+      datagramTypeEndOfGroup(version_, datagramType));
 }
 
 folly::Expected<
@@ -1493,8 +1484,6 @@ MoQFrameParser::parseSubgroupHeader(
     folly::io::Cursor& cursor,
     size_t length,
     const SubgroupOptions& options) const noexcept {
-  XCHECK(version_.has_value())
-      << "The version must be set before parsing subgroup header";
   auto startLength = length;
   SubgroupHeaderResult result;
   ObjectHeader& objectHeader = result.objectHeader;
@@ -1627,7 +1616,7 @@ MoQFrameParser::parseFetchObjectHeaderImpl(
 
   // flags < 128: interpret as bit flags for normal object
   uint8_t bitFlags = static_cast<uint8_t>(flags);
-  const bool useFetchObjectDeltas = getDraftMajorVersion(*version_) >= 18;
+  const bool useFetchObjectDeltas = getDraftMajorVersion(version_) >= 18;
   const bool groupIDFieldPresent = bitFlags &
       folly::to_underlying(FetchHeaderSerializationBits::GROUP_ID_BITMASK);
   const bool objectIDFieldPresent = bitFlags &
@@ -1882,8 +1871,6 @@ MoQFrameParser::parseSubgroupObjectHeader(
   }
   length -= id->second;
   objectHeader.id = id->first;
-  XCHECK(version_.has_value())
-      << "The version must be set before parsing subgroup object header";
   // Delta encoded object ID
   uint64_t objectIDDelta = id->first;
   if (previousObjectID_.has_value()) {
@@ -1925,25 +1912,22 @@ folly::Expected<folly::Unit, ErrorCode> MoQFrameParser::parseTrackRequestParams(
     size_t numParams,
     TrackRequestParameters& params,
     std::vector<Parameter>& requestSpecificParams) const noexcept {
-  XCHECK(version_.has_value())
-      << "The version must be set before parsing track request params";
-  const auto version = *version_;
-  params.setMajorVersion(getDraftMajorVersion(version));
+  params.setMajorVersion(getDraftMajorVersion(version_));
 
   uint64_t previousKey = 0;
   for (auto i = 0u; i < numParams; i++) {
-    auto keyRes = parseParamKey(cursor, length, version, previousKey);
+    auto keyRes = parseParamKey(cursor, length, version_, previousKey);
     if (keyRes.hasError()) {
       return folly::makeUnexpected(keyRes.error());
     }
     const auto key = keyRes.value();
 
     const auto isBuiltIn =
-        Parameters::isKnownParamKey(key, getDraftMajorVersion(version));
+        Parameters::isKnownParamKey(key, getDraftMajorVersion(version_));
     const auto* extension = isBuiltIn
         ? nullptr
         : findMessageParameterExtension(
-              messageParameterExtensions_, key, getDraftMajorVersion(version));
+              messageParameterExtensions_, key, getDraftMajorVersion(version_));
     if (!isBuiltIn && !extension) {
       XLOG(ERR) << "Unknown parameter key " << key;
       return folly::makeUnexpected(ErrorCode::PROTOCOL_VIOLATION);
@@ -1955,15 +1939,15 @@ folly::Expected<folly::Unit, ErrorCode> MoQFrameParser::parseTrackRequestParams(
 
     folly::Expected<std::optional<Parameter>, ErrorCode> res;
 
-    if (getDraftMajorVersion(version) >= 18) {
+    if (getDraftMajorVersion(version_) >= 18) {
       res = parseV18ParamValue(
           cursor,
           length,
-          version,
+          version_,
           key,
           extension ? extension->encoding : paramEncodingV18(key));
     } else if ((key & 0x01) == 0) {
-      res = parseIntParam(cursor, length, version, key);
+      res = parseIntParam(cursor, length, version_, key);
     } else if (
         key == folly::to_underlying(TrackRequestParamKey::LARGEST_OBJECT)) {
       // Read length prefix (odd key = length-prefixed)
@@ -1995,12 +1979,12 @@ folly::Expected<folly::Unit, ErrorCode> MoQFrameParser::parseTrackRequestParams(
       length -= lenRes->first;
       res = Parameter(key, largestLocation.value());
     } else {
-      res = parseVariableParam(cursor, length, version, key);
+      res = parseVariableParam(cursor, length, version_, key);
     }
     if (!res) {
       XLOG(DBG4) << "parseTrackRequestParams: returning error from"
                  << " parseVariableParam/parseIntParam at param index=" << i
-                 << ", key=" << key << ", version=" << version
+                 << ", key=" << key << ", version=" << version_
                  << ", length=" << length;
       return folly::makeUnexpected(res.error());
     }
@@ -2016,7 +2000,7 @@ folly::Expected<folly::Unit, ErrorCode> MoQFrameParser::parseTrackRequestParams(
           !retainSubscriptionParam) {
         // Request-specific params bypass insertParam, so check them here.
         // TODO: also check the pre-22 tables once they are audited.
-        if (isDraft22FilterParam(trackRequestParamKey, version) &&
+        if (isDraft22FilterParam(trackRequestParamKey, version_) &&
             !params.isParamAllowed(trackRequestParamKey)) {
           XLOG(ERR) << "parseTrackRequestParams: request-specific param not"
                     << " allowed for frame type at param index=" << i
@@ -2029,7 +2013,7 @@ folly::Expected<folly::Unit, ErrorCode> MoQFrameParser::parseTrackRequestParams(
         if (insertResult.hasError()) {
           // In draft 18+, receiving parameters in a message in which it isn't
           // allowed is a protocol violation.
-          if (getDraftMajorVersion(version) >= 18) {
+          if (getDraftMajorVersion(version_) >= 18) {
             XLOG(ERR) << "parseTrackRequestParams: param not allowed for frame"
                       << " type in v18+ at param index=" << i
                       << ", key=" << key;
@@ -2044,7 +2028,7 @@ folly::Expected<folly::Unit, ErrorCode> MoQFrameParser::parseTrackRequestParams(
   }
   if (!satisfiesMessageParameterRules(
           params,
-          version,
+          version_,
           params.getFrameType(),
           messageParameterExtensions_,
           ParameterDirection::Received)) {
@@ -2057,7 +2041,7 @@ folly::Expected<folly::Unit, ErrorCode> MoQFrameParser::parseTrackRequestParams(
 
 std::optional<FillParameters> MoQFrameParser::extractFillParameters(
     const std::vector<Parameter>& requestSpecificParams) const noexcept {
-  if (!useFillFetch(*version_)) {
+  if (!useFillFetch(version_)) {
     // Below draft 22 the key is unknown, so it arrives as an opaque string
     // and carries no fill.
     return std::nullopt;
@@ -2087,8 +2071,6 @@ MoQFrameParser::parseSubscribeRequest(
     folly::io::Cursor& cursor,
     size_t length,
     FrameType semanticFrameType) const noexcept {
-  XCHECK(version_.has_value())
-      << "The version must be set before parsing a subscribe request";
   SubscribeRequest subscribeRequest;
   subscribeRequest.params = TrackRequestParameters{semanticFrameType};
   auto requestID = decodeVarint(cursor, length);
@@ -2129,7 +2111,7 @@ MoQFrameParser::parseSubscribeRequest(
     return folly::makeUnexpected(res2.error());
   }
   if (semanticFrameType == FrameType::TRACK_STATUS) {
-    if (getDraftMajorVersion(*version_) >= 18 &&
+    if (getDraftMajorVersion(version_) >= 18 &&
         !requestSpecificParams.empty()) {
       // Draft 18+ makes parameters outside their allowed message scope fatal.
       return folly::makeUnexpected(ErrorCode::PROTOCOL_VIOLATION);
@@ -2174,9 +2156,6 @@ void MoQFrameParser::handleRequestSpecificParams(
 folly::Expected<RequestUpdate, ErrorCode> MoQFrameParser::parseRequestUpdate(
     folly::io::Cursor& cursor,
     size_t length) const noexcept {
-  XCHECK(version_.has_value())
-      << "The version must be set before parsing a request update";
-
   RequestUpdate requestUpdate;
   auto requestID = decodeVarint(cursor, length);
   if (!requestID) {
@@ -2186,7 +2165,7 @@ folly::Expected<RequestUpdate, ErrorCode> MoQFrameParser::parseRequestUpdate(
   requestUpdate.requestID = requestID->first;
   length -= requestID->second;
 
-  if (getDraftMajorVersion(*version_) < 18) {
+  if (getDraftMajorVersion(version_) < 18) {
     auto existingRequestID = decodeVarint(cursor, length);
     if (!existingRequestID) {
       XLOG(DBG4) << "parseRequestUpdate: UNDERFLOW on existingRequestID";
@@ -2221,8 +2200,8 @@ folly::Expected<RequestUpdate, ErrorCode> MoQFrameParser::parseRequestUpdate(
   // tuple is a protocol violation like any other bad field. The parameter
   // value is self-contained: a short tuple inside it is malformed, not a
   // signal to wait for more bytes.
-  if (getDraftMajorVersion(*version_) >= 18 &&
-      !findTrackNamespacePrefixParam(requestUpdate.params, *version_)) {
+  if (getDraftMajorVersion(version_) >= 18 &&
+      !findTrackNamespacePrefixParam(requestUpdate.params, version_)) {
     XLOG(DBG4) << "parseRequestUpdate: malformed TRACK_NAMESPACE_PREFIX";
     return folly::makeUnexpected(ErrorCode::PROTOCOL_VIOLATION);
   }
@@ -2236,7 +2215,7 @@ void MoQFrameParser::handleRequestSpecificParams(
     RequestUpdate& requestUpdate,
     const std::vector<Parameter>& requestSpecificParams) const noexcept {
   auto filter = extractLocationFilter(requestSpecificParams);
-  if (filter && !useLocationFilter(*version_)) {
+  if (filter && !useLocationFilter(version_)) {
     // Drafts 16-19 accept only a filter with an absolute start.
     auto legacyType = toSubscriptionFilter(*filter).filterType;
     if (legacyType != LocationType::AbsoluteRange &&
@@ -2262,7 +2241,7 @@ folly::Expected<SubscribeOk, ErrorCode> MoQFrameParser::parseSubscribeOk(
     size_t length) const noexcept {
   SubscribeOk subscribeOk;
   // Draft 18+: requestID is implicit from the bidi request stream context.
-  if (getDraftMajorVersion(*version_) < 18) {
+  if (getDraftMajorVersion(version_) < 18) {
     auto requestID = decodeVarint(cursor, length);
     if (!requestID) {
       XLOG(DBG4) << "parseSubscribeOk: UNDERFLOW on requestID";
@@ -2328,7 +2307,7 @@ folly::Expected<SubscribeOk, ErrorCode> MoQFrameParser::parseSubscribeOk(
   }
 
   if (auto res =
-          validateDeliveryTimeoutExtension(subscribeOk.extensions, *version_);
+          validateDeliveryTimeoutExtension(subscribeOk.extensions, version_);
       !res) {
     XLOG(DBG4) << "parseSubscribeOk: invalid DELIVERY_TIMEOUT extension";
     return folly::makeUnexpected(res.error());
@@ -2378,7 +2357,7 @@ folly::Expected<PublishDone, ErrorCode> MoQFrameParser::parsePublishDone(
     size_t length) const noexcept {
   PublishDone publishDone;
   // Draft 18+: requestID is implicit from the bidi request stream context.
-  if (getDraftMajorVersion(*version_) < 18) {
+  if (getDraftMajorVersion(version_) < 18) {
     auto requestID = decodeVarint(cursor, length);
     if (!requestID) {
       XLOG(DBG4) << "parsePublishDone: UNDERFLOW on requestID";
@@ -2395,7 +2374,7 @@ folly::Expected<PublishDone, ErrorCode> MoQFrameParser::parsePublishDone(
   }
   length -= statusCode->second;
   publishDone.statusCode = fromWirePublishDoneStatusCode(
-      static_cast<uint32_t>(statusCode->first), version_.value());
+      static_cast<uint32_t>(statusCode->first), version_);
 
   auto streamCount = decodeVarint(cursor, length);
   if (!streamCount) {
@@ -2420,8 +2399,6 @@ folly::Expected<PublishDone, ErrorCode> MoQFrameParser::parsePublishDone(
 folly::Expected<PublishRequest, ErrorCode> MoQFrameParser::parsePublish(
     folly::io::Cursor& cursor,
     size_t length) const noexcept {
-  XCHECK(version_.has_value())
-      << "The version must be set before parsing a publish request";
   PublishRequest publish;
   auto requestID = decodeVarint(cursor, length);
   if (!requestID) {
@@ -2461,7 +2438,7 @@ folly::Expected<PublishRequest, ErrorCode> MoQFrameParser::parsePublish(
     return folly::makeUnexpected(paramRes.error());
   }
   // Subscription parameters on PUBLISH require draft 22.
-  auto majorVersion = getDraftMajorVersion(*version_);
+  auto majorVersion = getDraftMajorVersion(version_);
   if (majorVersion >= 16 && majorVersion < 22 &&
       containsPublishSubscriptionParameter(requestSpecificParams)) {
     return folly::makeUnexpected(ErrorCode::PROTOCOL_VIOLATION);
@@ -2498,7 +2475,7 @@ folly::Expected<PublishRequest, ErrorCode> MoQFrameParser::parsePublish(
   }
 
   if (auto validateRes =
-          validateDeliveryTimeoutExtension(publish.extensions, *version_);
+          validateDeliveryTimeoutExtension(publish.extensions, version_);
       !validateRes) {
     XLOG(DBG4) << "parsePublish: invalid DELIVERY_TIMEOUT extension";
     return folly::makeUnexpected(validateRes.error());
@@ -2530,9 +2507,7 @@ void MoQFrameParser::handleRequestSpecificParams(
 folly::Expected<PublishOk, ErrorCode> MoQFrameParser::parsePublishOk(
     folly::io::Cursor& cursor,
     size_t length) const noexcept {
-  XCHECK(version_.has_value())
-      << "The version must be set before parsing a publish ok";
-  if (getDraftMajorVersion(*version_) >= 18) {
+  if (getDraftMajorVersion(version_) >= 18) {
     return folly::makeUnexpected(ErrorCode::PROTOCOL_VIOLATION);
   }
   PublishOk publishOk;
@@ -2611,7 +2586,7 @@ void MoQFrameParser::handleForwardParam(
 void MoQFrameParser::handleIncludePropertiesParam(
     bool& includePropertiesField,
     const TrackRequestParameters& params) const noexcept {
-  if (getDraftMajorVersion(*version_) < 22) {
+  if (getDraftMajorVersion(version_) < 22) {
     return;
   }
   auto maybeIncludeProperties =
@@ -2685,7 +2660,7 @@ folly::Expected<PublishNamespaceOk, ErrorCode> MoQFrameParser::parseRequestOk(
     FrameType frameType) const noexcept {
   RequestOk requestOk;
   // Draft 18+: requestID is implicit from the bidi request stream context.
-  if (getDraftMajorVersion(*version_) < 18) {
+  if (getDraftMajorVersion(version_) < 18) {
     auto requestID = decodeVarint(cursor, length);
     if (!requestID) {
       XLOG(DBG4) << "parseRequestOk: UNDERFLOW on requestID";
@@ -2716,7 +2691,7 @@ folly::Expected<PublishNamespaceOk, ErrorCode> MoQFrameParser::parseRequestOk(
     return folly::makeUnexpected(res.error());
   }
 
-  if (getDraftMajorVersion(*version_) >= 18 && length > 0) {
+  if (getDraftMajorVersion(version_) >= 18 && length > 0) {
     ObjectHeader tempHeader;
     auto ext = parseExtensionKvPairs(cursor, tempHeader, length, true);
     if (!ext) {
@@ -2793,8 +2768,6 @@ MoQFrameParser::parsePublishNamespaceCancel(
 folly::Expected<TrackStatus, ErrorCode> MoQFrameParser::parseTrackStatus(
     folly::io::Cursor& cursor,
     size_t length) const noexcept {
-  XCHECK(version_.has_value())
-      << "version_ needs to be set to parse TrackStatus";
   return parseSubscribeRequest(cursor, length, FrameType::TRACK_STATUS);
 }
 
@@ -2814,7 +2787,7 @@ folly::Expected<Goaway, ErrorCode> MoQFrameParser::parseGoaway(
     return folly::makeUnexpected(res.error());
   }
   goaway.newSessionUri = std::move(res.value());
-  const auto majorVersion = getDraftMajorVersion(*version_);
+  const auto majorVersion = getDraftMajorVersion(version_);
   if (majorVersion >= 18) {
     auto timeout = decodeVarint(cursor, length);
     if (!timeout) {
@@ -2896,7 +2869,7 @@ folly::Expected<Fetch, ErrorCode> MoQFrameParser::parseFetch(
 
   // Draft 22 FETCH does not carry a Fetch Type; every fetch is standalone.
   FetchType fetchTypeEnum{FetchType::STANDALONE};
-  if (!useFillFetch(*version_)) {
+  if (!useFillFetch(version_)) {
     if (length < 1) {
       return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
     }
@@ -2922,7 +2895,7 @@ folly::Expected<Fetch, ErrorCode> MoQFrameParser::parseFetch(
     fetch.fullTrackName = std::move(ftn.value());
 
     // Draft 22 carries the range in LOCATION_FILTER.
-    if (!useLocationFilter(*version_)) {
+    if (!useLocationFilter(version_)) {
       auto start = parseAbsoluteLocation(cursor, length);
       if (!start) {
         return folly::makeUnexpected(start.error());
@@ -2999,7 +2972,7 @@ void MoQFrameParser::handleRequestSpecificParams(
       fetchRequest.includeProperties, fetchRequest.params);
 
   // A joining FETCH carries its range in the body, not in a filter.
-  if (!useLocationFilter(*version_) ||
+  if (!useLocationFilter(version_) ||
       !std::holds_alternative<StandaloneFetch>(fetchRequest.args)) {
     return;
   }
@@ -3039,7 +3012,7 @@ folly::Expected<FetchOk, ErrorCode> MoQFrameParser::parseFetchOk(
     size_t length) const noexcept {
   FetchOk fetchOk;
   // Draft 18+: requestID is implicit from the bidi request stream context.
-  if (getDraftMajorVersion(*version_) < 18) {
+  if (getDraftMajorVersion(version_) < 18) {
     auto res = decodeVarint(cursor, length);
     if (!res) {
       XLOG(DBG4) << "parseFetchOk: UNDERFLOW on requestID";
@@ -3060,7 +3033,7 @@ folly::Expected<FetchOk, ErrorCode> MoQFrameParser::parseFetchOk(
   if (!res2) {
     return folly::makeUnexpected(res2.error());
   }
-  fetchOk.endLocation = fetchOkEndIsInclusive(*version_)
+  fetchOk.endLocation = fetchOkEndIsInclusive(version_)
       ? res2->next().value_or(kLocationMax)
       : res2.value();
 
@@ -3130,7 +3103,7 @@ MoQFrameParser::parseSubscribeNamespace(
   subscribeNamespace.trackNamespacePrefix =
       TrackNamespace(std::move(res.value()));
 
-  auto majorVersion = getDraftMajorVersion(*version_);
+  auto majorVersion = getDraftMajorVersion(version_);
 
   // The SUBSCRIBE_NAMESPACE message has an "options" field only in drafts
   // 16 and 17. In draft 18+, SUBSCRIBE_NAMESPACE is NAMESPACE-only — peers
@@ -3180,7 +3153,7 @@ MoQFrameParser::parseSubscribeNamespace(
 folly::Expected<SubscribeTracks, ErrorCode>
 MoQFrameParser::parseSubscribeTracks(folly::io::Cursor& cursor, size_t length)
     const noexcept {
-  XCHECK_GE(getDraftMajorVersion(*version_), 18u)
+  XCHECK_GE(getDraftMajorVersion(version_), 18u)
       << "SUBSCRIBE_TRACKS is draft 18+ only";
   SubscribeTracks subscribeTracks;
 
@@ -3227,9 +3200,7 @@ MoQFrameParser::parseSubscribeTracks(folly::io::Cursor& cursor, size_t length)
 folly::Expected<PublishBlocked, ErrorCode> MoQFrameParser::parsePublishBlocked(
     folly::io::Cursor& cursor,
     size_t length) const noexcept {
-  XCHECK(version_)
-      << "Need to have version_ set in order to parse PUBLISH_BLOCKED";
-  XCHECK_GE(getDraftMajorVersion(*version_), 18u)
+  XCHECK_GE(getDraftMajorVersion(version_), 18u)
       << "PUBLISH_BLOCKED is draft 18+ only";
   PublishBlocked publishBlocked;
 
@@ -3281,7 +3252,7 @@ folly::Expected<RequestError, ErrorCode> MoQFrameParser::parseRequestError(
       << static_cast<int>(frameType);
 
   // Draft 18+: requestID is implicit from the bidi request stream context.
-  if (getDraftMajorVersion(*version_) < 18) {
+  if (getDraftMajorVersion(version_) < 18) {
     auto requestID = decodeVarint(cursor, length);
     if (!requestID) {
       XLOG(DBG4) << "parseRequestError: UNDERFLOW on requestID";
@@ -3317,13 +3288,13 @@ folly::Expected<RequestError, ErrorCode> MoQFrameParser::parseRequestError(
   requestError.reasonPhrase = std::move(reasonPhrase.value());
 
   if (requestError.errorCode == RequestErrorCode::REDIRECT) {
-    if (getDraftMajorVersion(*version_) < 18) {
+    if (getDraftMajorVersion(version_) < 18) {
       XLOG(DBG4) << "REDIRECT errorCode received on pre-v18 draft";
       return folly::makeUnexpected(ErrorCode::PROTOCOL_VIOLATION);
     }
   }
 
-  if (getDraftMajorVersion(*version_) >= 18 &&
+  if (getDraftMajorVersion(version_) >= 18 &&
       requestError.errorCode == RequestErrorCode::REDIRECT) {
     Redirect redirect;
 
@@ -3355,7 +3326,6 @@ folly::Expected<RequestError, ErrorCode> MoQFrameParser::parseRequestError(
 folly::Expected<Namespace, ErrorCode> MoQFrameParser::parseNamespace(
     folly::io::Cursor& cursor,
     size_t length) const noexcept {
-  XCHECK(version_) << "Need to have version_ set in order to parse NAMESPACE";
   Namespace ns;
 
   // Parse Track Namespace Suffix
@@ -3367,7 +3337,7 @@ folly::Expected<Namespace, ErrorCode> MoQFrameParser::parseNamespace(
   ns.trackNamespaceSuffix = TrackNamespace(std::move(res.value()));
 
   if (namespaceCarriesParams(
-          messageParameterExtensions_, getDraftMajorVersion(*version_))) {
+          messageParameterExtensions_, getDraftMajorVersion(version_))) {
     auto numParams = decodeVarint(cursor, length);
     if (!numParams) {
       XLOG(DBG4) << "parseNamespace: UNDERFLOW on numParams";
@@ -3393,8 +3363,6 @@ folly::Expected<Namespace, ErrorCode> MoQFrameParser::parseNamespace(
 folly::Expected<NamespaceDone, ErrorCode> MoQFrameParser::parseNamespaceDone(
     folly::io::Cursor& cursor,
     size_t length) const noexcept {
-  XCHECK(version_)
-      << "Need to have version_ set in order to parse NAMESPACE_DONE";
   NamespaceDone namespaceDone;
 
   // Parse Track Namespace Suffix
@@ -3433,9 +3401,6 @@ folly::Expected<folly::Unit, ErrorCode> MoQFrameParser::parseExtensions(
     folly::io::Cursor& cursor,
     size_t& length,
     ObjectHeader& objectHeader) const noexcept {
-  XCHECK(version_.has_value())
-      << "The version must be set before parsing extensions";
-
   // Parse the length of the extension block
   auto extLen = decodeVarint(cursor, length);
   if (!extLen) {
@@ -3631,8 +3596,7 @@ MoQFrameParser::parseTrackNamespacePrefixParam(
     const std::string& value,
     uint64_t version) {
   XCHECK_GE(getDraftMajorVersion(version), 18u);
-  MoQFrameParser parser;
-  parser.initializeVersion(version);
+  MoQFrameParser parser(version);
   auto buf = folly::IOBuf::wrapBufferAsValue(value.data(), value.size());
   folly::io::Cursor cursor(&buf);
   size_t length = value.size();
@@ -3670,8 +3634,7 @@ MoQFrameParser::findTrackNamespacePrefixParam(
     const TrackNamespace& trackNamespacePrefix,
     uint64_t version) {
   XCHECK_GE(getDraftMajorVersion(version), 18u);
-  MoQFrameWriter writer;
-  writer.initializeVersion(version);
+  MoQFrameWriter writer(version);
   folly::IOBufQueue buf{folly::IOBufQueue::cacheChainLength()};
   size_t size = 0;
   bool error = false;
@@ -4000,8 +3963,7 @@ WriteResult writeSetup(
   // Setup is version-agnostic, so we spin up a local MoQFrameWriter to
   // dispatch to version-aware writeVarint / writeFrameHeader /
   // writeFixedString.
-  MoQFrameWriter writer;
-  writer.initializeVersion(version);
+  MoQFrameWriter writer(version);
   size_t size = 0;
   bool error = false;
 
@@ -4073,7 +4035,7 @@ WriteResult MoQFrameWriter::writeSubgroupHeader(
   bool priorityPresent = objectHeader.priority.has_value();
 
   auto streamType = getSubgroupStreamType(
-      *version_,
+      version_,
       objectHeader.subgroup == 0 ? SubgroupIDFormat::Zero
                                  : options.subgroupIDFormat,
       options.hasExtensions,
@@ -4138,9 +4100,8 @@ WriteResult MoQFrameWriter::writeFetchHeader(
 WriteResult MoQFrameWriter::writePaddingStream(
     folly::IOBufQueue& writeBuf,
     uint64_t paddingLength) const noexcept {
-  XCHECK(version_.has_value()) << "The version must be set before writing";
   if (!isPaddingStreamType(
-          *version_, folly::to_underlying(StreamType::PADDING))) {
+          version_, folly::to_underlying(StreamType::PADDING))) {
     return folly::makeUnexpected(quic::TransportErrorCode::INTERNAL_ERROR);
   }
   size_t size = 0;
@@ -4159,9 +4120,8 @@ WriteResult MoQFrameWriter::writePaddingStream(
 WriteResult MoQFrameWriter::writePaddingDatagram(
     folly::IOBufQueue& writeBuf,
     uint64_t paddingLength) const noexcept {
-  XCHECK(version_.has_value()) << "The version must be set before writing";
   if (!isPaddingDatagramType(
-          *version_, folly::to_underlying(DatagramType::PADDING))) {
+          version_, folly::to_underlying(DatagramType::PADDING))) {
     return folly::makeUnexpected(quic::TransportErrorCode::INTERNAL_ERROR);
   }
   size_t size = 0;
@@ -4369,9 +4329,7 @@ void MoQFrameWriter::writeTrackRequestParams(
     const std::vector<Parameter>& requestSpecificParams,
     size_t& size,
     bool& error) const noexcept {
-  XCHECK(*version_)
-      << "Version must be set before writing track request params";
-  const auto majorVersion = getDraftMajorVersion(*version_);
+  const auto majorVersion = getDraftMajorVersion(version_);
   const auto includePropertiesKey =
       folly::to_underlying(TrackRequestParamKey::INCLUDE_PROPERTIES);
   auto includePropertiesIsInvalid = [&](const auto& paramList) {
@@ -4390,7 +4348,7 @@ void MoQFrameWriter::writeTrackRequestParams(
           messageParameterExtensions_) ||
       !satisfiesMessageParameterRules(
           allParams,
-          *version_,
+          version_,
           params.getFrameType(),
           messageParameterExtensions_,
           ParameterDirection::Sent)) {
@@ -4444,7 +4402,7 @@ void MoQFrameWriter::writeV18ParamValue(
       if (!isExtension &&
           param.key ==
               folly::to_underlying(TrackRequestParamKey::LOCATION_FILTER) &&
-          useLocationFilter(*version_)) {
+          useLocationFilter(version_)) {
         writeLocationFilter(writeBuf, param.asLocationFilter, size, error);
         return;
       }
@@ -4452,7 +4410,7 @@ void MoQFrameWriter::writeV18ParamValue(
           param.key ==
               folly::to_underlying(
                   TrackRequestParamKey::TRACK_NAMESPACE_PREFIX) &&
-          getDraftMajorVersion(*version_) >= 22) {
+          getDraftMajorVersion(version_) >= 22) {
         writeBuf.append(param.asString.data(), param.asString.size());
         size += param.asString.size();
         return;
@@ -4499,14 +4457,14 @@ void MoQFrameWriter::writeParamValue(
   const auto groupOrderKey =
       folly::to_underlying(TrackRequestParamKey::GROUP_ORDER);
 
-  if (version_.has_value() && getDraftMajorVersion(*version_) >= 18) {
+  if (getDraftMajorVersion(version_) >= 18) {
     const auto* extension =
-        Parameters::isKnownParamKey(param.key, getDraftMajorVersion(*version_))
+        Parameters::isKnownParamKey(param.key, getDraftMajorVersion(version_))
         ? nullptr
         : findMessageParameterExtension(
               messageParameterExtensions_,
               param.key,
-              getDraftMajorVersion(*version_));
+              getDraftMajorVersion(version_));
     writeV18ParamValue(
         writeBuf,
         param,
@@ -4554,8 +4512,7 @@ void MoQFrameWriter::writeParamValue(
     XCHECK(
         param.key !=
             folly::to_underlying(TrackRequestParamKey::DELIVERY_TIMEOUT) ||
-        param.asUint64 != 0 || !version_.has_value() ||
-        getDraftMajorVersion(*version_) >= 17)
+        param.asUint64 != 0 || getDraftMajorVersion(version_) >= 17)
         << "Cannot write a DELIVERY_TIMEOUT of 0 for draft versions <= 16";
     writeVarint(writeBuf, param.asUint64, size, error);
   } else if ((param.key & 0x01) == 0) {
@@ -4570,13 +4527,10 @@ void MoQFrameWriter::writeSubscriptionFilter(
     const SubscriptionFilter& filter,
     size_t& size,
     bool& error) const noexcept {
-  XCHECK(version_.has_value())
-      << "Version must be set before writing subscription filter";
-
   // Write filter type
   writeVarint(
       writeBuf,
-      getLocationTypeValue(filter.filterType, getDraftMajorVersion(*version_)),
+      getLocationTypeValue(filter.filterType, getDraftMajorVersion(version_)),
       size,
       error);
 
@@ -4597,7 +4551,7 @@ void MoQFrameWriter::writeSubscriptionFilter(
   if (filter.filterType == LocationType::AbsoluteRange) {
     if (filter.endGroup.has_value() && filter.location.has_value()) {
       uint64_t toWrite = *filter.endGroup;
-      if (getDraftMajorVersion(*version_) >= 18) {
+      if (getDraftMajorVersion(version_) >= 18) {
         if (*filter.endGroup < filter.location->group) {
           error = true;
           return;
@@ -4684,7 +4638,7 @@ WriteResult MoQFrameWriter::writeDatagramObject(
     writeVarint(
         writeBuf,
         folly::to_underlying(getDatagramType(
-            *version_,
+            version_,
             true,
             hasExtensions,
             endOfGroup,
@@ -4714,7 +4668,7 @@ WriteResult MoQFrameWriter::writeDatagramObject(
     writeVarint(
         writeBuf,
         folly::to_underlying(getDatagramType(
-            *version_,
+            version_,
             false,
             hasExtensions,
             endOfGroup,
@@ -4756,7 +4710,7 @@ void MoQFrameWriter::writeFetchObjectHeaderImpl(
     bool forwardingPreferenceIsDatagram) const noexcept {
   // FETCH object format with Serialization Flags
   uint8_t flags = 0;
-  const bool useFetchObjectDeltas = getDraftMajorVersion(*version_) >= 18;
+  const bool useFetchObjectDeltas = getDraftMajorVersion(version_) >= 18;
 
   if (forwardingPreferenceIsDatagram) {
     // Set datagram bit
@@ -4906,8 +4860,6 @@ WriteResult MoQFrameWriter::writeStreamObject(
     const ObjectHeader& objectHeader,
     std::unique_ptr<folly::IOBuf> objectPayload,
     bool forwardingPreferenceIsDatagram) const noexcept {
-  XCHECK(version_.has_value())
-      << "The version must be set before writing stream object";
   // FETCH objects carry no Object Status; a gap in Object IDs means the
   // object does not exist.
   const bool fetchOmitsStatus = streamType == StreamType::FETCH_HEADER;
@@ -5001,8 +4953,6 @@ WriteResult MoQFrameWriter::writeSetup(
 WriteResult MoQFrameWriter::writeSubscribeRequest(
     folly::IOBufQueue& writeBuf,
     const SubscribeRequest& subscribeRequest) const noexcept {
-  XCHECK(version_.has_value())
-      << "Version needs to be set to write subscribe request";
   size_t size = 0;
   bool error = false;
   auto sizePtr = writeFrameHeader(writeBuf, FrameType::SUBSCRIBE, error);
@@ -5011,7 +4961,7 @@ WriteResult MoQFrameWriter::writeSubscribeRequest(
     return res;
   }
   size += *res;
-  writeSize(sizePtr, size, error, *version_);
+  writeSize(sizePtr, size, error, version_);
   if (error) {
     return folly::makeUnexpected(quic::TransportErrorCode::INTERNAL_ERROR);
   }
@@ -5028,7 +4978,7 @@ WriteResult MoQFrameWriter::writeSubscribeRequestHelper(
   writeVarint(writeBuf, subscribeRequest.requestID.value, size, error);
   writeFullTrackName(writeBuf, subscribeRequest.fullTrackName, size, error);
 
-  const auto majorVersion = getDraftMajorVersion(*version_);
+  const auto majorVersion = getDraftMajorVersion(version_);
   const TrackRequestParameters* params = &subscribeRequest.params;
   TrackRequestParameters trackStatusParams{semanticFrameType};
   if (semanticFrameType == FrameType::TRACK_STATUS) {
@@ -5049,7 +4999,7 @@ WriteResult MoQFrameWriter::writeSubscribeRequestHelper(
     subscriptionFilterParam.asLocationFilter = subscribeRequest.filter;
     requestSpecificParams.push_back(subscriptionFilterParam);
 
-    if (subscribeRequest.fill && useFillFetch(*version_)) {
+    if (subscribeRequest.fill && useFillFetch(version_)) {
       requestSpecificParams.emplace_back(
           folly::to_underlying(TrackRequestParamKey::FILL_PARAMETERS),
           *subscribeRequest.fill);
@@ -5086,7 +5036,7 @@ WriteResult MoQFrameWriter::writeSubscribeRequestHelper(
       requestSpecificParams,
       *params,
       subscribeRequest.includeProperties,
-      *version_);
+      version_);
   writeTrackRequestParams(
       writeBuf, *params, requestSpecificParams, size, error);
   if (error) {
@@ -5098,13 +5048,11 @@ WriteResult MoQFrameWriter::writeSubscribeRequestHelper(
 WriteResult MoQFrameWriter::writeRequestUpdate(
     folly::IOBufQueue& writeBuf,
     const RequestUpdate& update) const noexcept {
-  XCHECK(version_.has_value())
-      << "Version needs to be set to write request update";
   size_t size = 0;
   bool error = false;
   auto sizePtr = writeFrameHeader(writeBuf, FrameType::SUBSCRIBE_UPDATE, error);
   writeVarint(writeBuf, update.requestID.value, size, error);
-  if (getDraftMajorVersion(*version_) < 18) {
+  if (getDraftMajorVersion(version_) < 18) {
     writeVarint(writeBuf, update.existingRequestID.value, size, error);
   }
 
@@ -5112,7 +5060,7 @@ WriteResult MoQFrameWriter::writeRequestUpdate(
   if (update.filter) {
     auto filter = *update.filter;
     // Drafts 16-19 carry only a filter with an absolute start.
-    if (!useLocationFilter(*version_)) {
+    if (!useLocationFilter(version_)) {
       auto start = filter.absoluteStartLocation().value_or(kLocationMin);
       auto endGroup = filter.legacyEndGroup();
       filter = endGroup ? LocationFilter::range(start, *endGroup)
@@ -5122,7 +5070,7 @@ WriteResult MoQFrameWriter::writeRequestUpdate(
         folly::to_underlying(TrackRequestParamKey::LOCATION_FILTER), filter);
   }
 
-  if (update.fill && useFillFetch(*version_)) {
+  if (update.fill && useFillFetch(version_)) {
     requestSpecificParams.emplace_back(
         folly::to_underlying(TrackRequestParamKey::FILL_PARAMETERS),
         *update.fill);
@@ -5151,7 +5099,7 @@ WriteResult MoQFrameWriter::writeRequestUpdate(
   }
   writeTrackRequestParams(
       writeBuf, update.params, requestSpecificParams, size, error);
-  writeSize(sizePtr, size, error, *version_);
+  writeSize(sizePtr, size, error, version_);
   if (error) {
     return folly::makeUnexpected(quic::TransportErrorCode::INTERNAL_ERROR);
   }
@@ -5162,8 +5110,6 @@ WriteResult MoQFrameWriter::writeRequestUpdate(
 WriteResult MoQFrameWriter::writeSubscribeOk(
     folly::IOBufQueue& writeBuf,
     const SubscribeOk& subscribeOk) const noexcept {
-  XCHECK(version_.has_value())
-      << "Version needs to be set to write subscribe ok";
   folly::IOBufQueue frameBuf{folly::IOBufQueue::cacheChainLength()};
   size_t size;
   bool error = false;
@@ -5173,7 +5119,7 @@ WriteResult MoQFrameWriter::writeSubscribeOk(
     return res;
   }
   size = *res;
-  writeSize(sizePtr, size, error, *version_);
+  writeSize(sizePtr, size, error, version_);
   if (error) {
     return folly::makeUnexpected(quic::TransportErrorCode::INTERNAL_ERROR);
   }
@@ -5188,7 +5134,7 @@ WriteResult MoQFrameWriter::writeSubscribeOkHelper(
   size_t size = 0;
   bool error = false;
   // Draft 18+: requestID is implicit from the bidi request stream context.
-  if (getDraftMajorVersion(*version_) < 18) {
+  if (getDraftMajorVersion(version_) < 18) {
     writeVarint(writeBuf, subscribeOk.requestID.value, size, error);
   }
   writeVarint(writeBuf, subscribeOk.trackAlias.value, size, error);
@@ -5227,13 +5173,11 @@ WriteResult MoQFrameWriter::writeSubscribeOkHelper(
 WriteResult MoQFrameWriter::writeMaxRequestID(
     folly::IOBufQueue& writeBuf,
     const MaxRequestID& maxRequestID) const noexcept {
-  XCHECK(version_.has_value())
-      << "Version needs to be set to write max requestID";
   size_t size = 0;
   bool error = false;
   auto sizePtr = writeFrameHeader(writeBuf, FrameType::MAX_REQUEST_ID, error);
   writeVarint(writeBuf, maxRequestID.requestID.value, size, error);
-  writeSize(sizePtr, size, error, *version_);
+  writeSize(sizePtr, size, error, version_);
   if (error) {
     return folly::makeUnexpected(quic::TransportErrorCode::INTERNAL_ERROR);
   }
@@ -5244,13 +5188,11 @@ WriteResult MoQFrameWriter::writeMaxRequestID(
 WriteResult MoQFrameWriter::writeRequestsBlocked(
     folly::IOBufQueue& writeBuf,
     const RequestsBlocked& subscribesBlocked) const noexcept {
-  XCHECK(version_.has_value())
-      << "Version needs to be set to write subscribes blocked";
   size_t size = 0;
   bool error = false;
   auto sizePtr = writeFrameHeader(writeBuf, FrameType::REQUESTS_BLOCKED, error);
   writeVarint(writeBuf, subscribesBlocked.maxRequestID.value, size, error);
-  writeSize(sizePtr, size, error, *version_);
+  writeSize(sizePtr, size, error, version_);
   if (error) {
     return folly::makeUnexpected(quic::TransportErrorCode::INTERNAL_ERROR);
   }
@@ -5261,13 +5203,11 @@ WriteResult MoQFrameWriter::writeRequestsBlocked(
 WriteResult MoQFrameWriter::writeUnsubscribe(
     folly::IOBufQueue& writeBuf,
     const Unsubscribe& unsubscribe) const noexcept {
-  XCHECK(version_.has_value())
-      << "Version needs to be set to write unsubscribe";
   size_t size = 0;
   bool error = false;
   auto sizePtr = writeFrameHeader(writeBuf, FrameType::UNSUBSCRIBE, error);
   writeVarint(writeBuf, unsubscribe.requestID.value, size, error);
-  writeSize(sizePtr, size, error, *version_);
+  writeSize(sizePtr, size, error, version_);
   if (error) {
     return folly::makeUnexpected(quic::TransportErrorCode::INTERNAL_ERROR);
   }
@@ -5278,23 +5218,21 @@ WriteResult MoQFrameWriter::writeUnsubscribe(
 WriteResult MoQFrameWriter::writePublishDone(
     folly::IOBufQueue& writeBuf,
     const PublishDone& publishDone) const noexcept {
-  XCHECK(version_.has_value())
-      << "Version needs to be set to write subscribe done";
   size_t size = 0;
   bool error = false;
   auto sizePtr = writeFrameHeader(writeBuf, FrameType::PUBLISH_DONE, error);
   // Draft 18+: requestID is implicit from the bidi request stream context.
-  if (getDraftMajorVersion(*version_) < 18) {
+  if (getDraftMajorVersion(version_) < 18) {
     writeVarint(writeBuf, publishDone.requestID.value, size, error);
   }
   writeVarint(
       writeBuf,
-      toWirePublishDoneStatusCode(publishDone.statusCode, *version_),
+      toWirePublishDoneStatusCode(publishDone.statusCode, version_),
       size,
       error);
   writeVarint(writeBuf, publishDone.streamCount, size, error);
   writeFixedString(writeBuf, publishDone.reasonPhrase, size, error);
-  writeSize(sizePtr, size, error, *version_);
+  writeSize(sizePtr, size, error, version_);
   if (error) {
     return folly::makeUnexpected(quic::TransportErrorCode::INTERNAL_ERROR);
   }
@@ -5305,8 +5243,7 @@ WriteResult MoQFrameWriter::writePublishDone(
 WriteResult MoQFrameWriter::writePublish(
     folly::IOBufQueue& writeBuf,
     const PublishRequest& publish) const noexcept {
-  XCHECK(version_.has_value()) << "Version needs to be set to write publish";
-  auto majorVersion = getDraftMajorVersion(*version_);
+  auto majorVersion = getDraftMajorVersion(version_);
   size_t size = 0;
   bool error = false;
   auto sizePtr = writeFrameHeader(writeBuf, FrameType::PUBLISH, error);
@@ -5354,7 +5291,7 @@ WriteResult MoQFrameWriter::writePublish(
   // Write extensions
   writeExtensions(
       writeBuf, publish.extensions, size, error, /*withLengthPrefix=*/false);
-  writeSize(sizePtr, size, error, *version_);
+  writeSize(sizePtr, size, error, version_);
   if (error) {
     return folly::makeUnexpected(quic::TransportErrorCode::INTERNAL_ERROR);
   }
@@ -5365,8 +5302,7 @@ WriteResult MoQFrameWriter::writePublish(
 WriteResult MoQFrameWriter::writePublishOk(
     folly::IOBufQueue& writeBuf,
     const PublishOk& publishOk) const noexcept {
-  XCHECK(version_.has_value()) << "Version needs to be set to write publish ok";
-  auto majorVersion = getDraftMajorVersion(*version_);
+  auto majorVersion = getDraftMajorVersion(version_);
   if (majorVersion >= 18) {
     return writeRequestOk(
         writeBuf,
@@ -5384,7 +5320,7 @@ WriteResult MoQFrameWriter::writePublishOk(
       getPublishOkRequestSpecificParams(publishOk, majorVersion);
   writeTrackRequestParams(
       frameBuf, publishOk.params, requestSpecificParams, size, error);
-  writeSize(sizePtr, size, error, *version_);
+  writeSize(sizePtr, size, error, version_);
   if (error) {
     return folly::makeUnexpected(quic::TransportErrorCode::INTERNAL_ERROR);
   }
@@ -5396,8 +5332,6 @@ WriteResult MoQFrameWriter::writePublishOk(
 WriteResult MoQFrameWriter::writePublishNamespace(
     folly::IOBufQueue& writeBuf,
     const PublishNamespace& publishNamespace) const noexcept {
-  XCHECK(version_.has_value())
-      << "Version needs to be set to write publishNamespace";
   size_t size = 0;
   bool error = false;
   auto sizePtr =
@@ -5405,7 +5339,7 @@ WriteResult MoQFrameWriter::writePublishNamespace(
   writeVarint(writeBuf, publishNamespace.requestID.value, size, error);
   writeTrackNamespace(writeBuf, publishNamespace.trackNamespace, size, error);
   writeTrackRequestParams(writeBuf, publishNamespace.params, {}, size, error);
-  writeSize(sizePtr, size, error, *version_);
+  writeSize(sizePtr, size, error, version_);
   if (error) {
     return folly::makeUnexpected(quic::TransportErrorCode::INTERNAL_ERROR);
   }
@@ -5424,7 +5358,6 @@ WriteResult MoQFrameWriter::writeRequestOk(
     folly::IOBufQueue& writeBuf,
     const RequestOk& requestOk,
     FrameType frameType) const noexcept {
-  XCHECK(version_.has_value()) << "Version needs to be set to write request ok";
   folly::IOBufQueue frameBuf{folly::IOBufQueue::cacheChainLength()};
   size_t size = 0;
   bool error = false;
@@ -5434,7 +5367,7 @@ WriteResult MoQFrameWriter::writeRequestOk(
   frameType = FrameType::REQUEST_OK;
   auto sizePtr = writeFrameHeader(frameBuf, frameType, error);
   // Draft 18+: requestID is implicit from the bidi request stream context.
-  if (getDraftMajorVersion(*version_) < 18) {
+  if (getDraftMajorVersion(version_) < 18) {
     writeVarint(frameBuf, requestOk.requestID.value, size, error);
   }
   if (semanticFrameType == FrameType::SUBSCRIBE_NAMESPACE_OK &&
@@ -5445,7 +5378,7 @@ WriteResult MoQFrameWriter::writeRequestOk(
       frameBuf, requestOk.params, requestOk.requestSpecificParams, size, error);
   // Draft 18+: Track Properties (bare key-value pairs, no length prefix) are
   // only allowed for TRACK_STATUS_OK responses.
-  if (getDraftMajorVersion(*version_) >= 18) {
+  if (getDraftMajorVersion(version_) >= 18) {
     if (semanticFrameType == FrameType::TRACK_STATUS_OK) {
       writeExtensions(
           frameBuf,
@@ -5460,7 +5393,7 @@ WriteResult MoQFrameWriter::writeRequestOk(
           quic::TransportErrorCode::PROTOCOL_VIOLATION);
     }
   }
-  writeSize(sizePtr, size, error, *version_);
+  writeSize(sizePtr, size, error, version_);
   if (error) {
     return folly::makeUnexpected(quic::TransportErrorCode::INTERNAL_ERROR);
   }
@@ -5472,8 +5405,6 @@ WriteResult MoQFrameWriter::writeRequestOk(
 WriteResult MoQFrameWriter::writePublishNamespaceDone(
     folly::IOBufQueue& writeBuf,
     const PublishNamespaceDone& publishNamespaceDone) const noexcept {
-  XCHECK(version_.has_value())
-      << "Version needs to be set to write publishNamespaceDone";
   size_t size = 0;
   bool error = false;
   auto sizePtr =
@@ -5483,7 +5414,7 @@ WriteResult MoQFrameWriter::writePublishNamespaceDone(
       << "RequestID required for PublishNamespaceDone";
   writeVarint(writeBuf, publishNamespaceDone.requestID->value, size, error);
 
-  writeSize(sizePtr, size, error, *version_);
+  writeSize(sizePtr, size, error, version_);
   if (error) {
     return folly::makeUnexpected(quic::TransportErrorCode::INTERNAL_ERROR);
   }
@@ -5494,8 +5425,6 @@ WriteResult MoQFrameWriter::writePublishNamespaceDone(
 WriteResult MoQFrameWriter::writePublishNamespaceCancel(
     folly::IOBufQueue& writeBuf,
     const PublishNamespaceCancel& publishNamespaceCancel) const noexcept {
-  XCHECK(version_.has_value())
-      << "Version needs to be set to write publishNamespace cancel";
   size_t size = 0;
   bool error = false;
   auto sizePtr =
@@ -5511,7 +5440,7 @@ WriteResult MoQFrameWriter::writePublishNamespaceCancel(
       size,
       error);
   writeFixedString(writeBuf, publishNamespaceCancel.reasonPhrase, size, error);
-  writeSize(sizePtr, size, error, *version_);
+  writeSize(sizePtr, size, error, version_);
   if (error) {
     return folly::makeUnexpected(quic::TransportErrorCode::INTERNAL_ERROR);
   }
@@ -5523,8 +5452,6 @@ WriteResult MoQFrameWriter::writePublishNamespaceCancel(
 WriteResult MoQFrameWriter::writeTrackStatus(
     folly::IOBufQueue& writeBuf,
     const TrackStatus& trackStatus) const noexcept {
-  XCHECK(version_.has_value())
-      << "version_ needs to be set to write TrackStatusRequest";
   size_t size = 0;
   bool error = false;
   auto sizePtr = writeFrameHeader(writeBuf, FrameType::TRACK_STATUS, error);
@@ -5535,7 +5462,7 @@ WriteResult MoQFrameWriter::writeTrackStatus(
     return res;
   }
   size += *res;
-  writeSize(sizePtr, size, error, *version_);
+  writeSize(sizePtr, size, error, version_);
   if (error) {
     return folly::makeUnexpected(quic::TransportErrorCode::INTERNAL_ERROR);
   }
@@ -5546,9 +5473,6 @@ WriteResult MoQFrameWriter::writeTrackStatus(
 WriteResult MoQFrameWriter::writeTrackStatusOk(
     folly::IOBufQueue& writeBuf,
     const TrackStatusOk& trackStatusOk) const noexcept {
-  XCHECK(version_.has_value())
-      << "version_ needs to be set to write TrackStatus";
-
   auto requestOk = RequestOk::fromTrackStatusOk(trackStatusOk);
   return writeRequestOk(writeBuf, requestOk, FrameType::TRACK_STATUS_OK);
 }
@@ -5564,12 +5488,11 @@ WriteResult MoQFrameWriter::writeGoaway(
     folly::IOBufQueue& writeBuf,
     const Goaway& goaway,
     bool onRequestStream) const noexcept {
-  XCHECK(version_.has_value()) << "Version needs to be set to write Goaway";
   size_t size = 0;
   bool error = false;
   auto sizePtr = writeFrameHeader(writeBuf, FrameType::GOAWAY, error);
   writeFixedString(writeBuf, goaway.newSessionUri, size, error);
-  const auto majorVersion = getDraftMajorVersion(*version_);
+  const auto majorVersion = getDraftMajorVersion(version_);
   if (majorVersion >= 18) {
     writeVarint(writeBuf, goaway.timeout, size, error);
     // Drafts 18-21 carry Request ID on the control stream. Request-stream
@@ -5582,7 +5505,7 @@ WriteResult MoQFrameWriter::writeGoaway(
       writeVarint(writeBuf, goaway.requestID->value, size, error);
     }
   }
-  writeSize(sizePtr, size, error, *version_);
+  writeSize(sizePtr, size, error, version_);
   if (error) {
     return folly::makeUnexpected(quic::TransportErrorCode::INTERNAL_ERROR);
   }
@@ -5593,9 +5516,7 @@ WriteResult MoQFrameWriter::writeGoaway(
 WriteResult MoQFrameWriter::writeSubscribeNamespace(
     folly::IOBufQueue& writeBuf,
     const SubscribeNamespace& subscribeNamespace) const noexcept {
-  XCHECK(version_.has_value())
-      << "Version needs to be set to write subscribeNamespace";
-  auto majorVersion = getDraftMajorVersion(*version_);
+  auto majorVersion = getDraftMajorVersion(version_);
   size_t size = 0;
   bool error = false;
   // Draft 18 renumbered SUBSCRIBE_NAMESPACE on the wire from 0x11 to 0x50;
@@ -5629,7 +5550,7 @@ WriteResult MoQFrameWriter::writeSubscribeNamespace(
 
   writeTrackRequestParams(
       writeBuf, subscribeNamespace.params, requestSpecificParams, size, error);
-  writeSize(sizePtr, size, error, *version_);
+  writeSize(sizePtr, size, error, version_);
   if (error) {
     return folly::makeUnexpected(quic::TransportErrorCode::INTERNAL_ERROR);
   }
@@ -5640,9 +5561,7 @@ WriteResult MoQFrameWriter::writeSubscribeNamespace(
 WriteResult MoQFrameWriter::writeSubscribeTracks(
     folly::IOBufQueue& writeBuf,
     const SubscribeTracks& subscribeTracks) const noexcept {
-  XCHECK(version_.has_value())
-      << "Version needs to be set to write subscribeTracks";
-  XCHECK_GE(getDraftMajorVersion(*version_), 18u)
+  XCHECK_GE(getDraftMajorVersion(version_), 18u)
       << "SUBSCRIBE_TRACKS is draft 18+ only";
   size_t size = 0;
   bool error = false;
@@ -5665,14 +5584,14 @@ WriteResult MoQFrameWriter::writeSubscribeTracks(
       requestSpecificParams,
       subscribeTracks.params,
       subscribeTracks.includeProperties,
-      *version_);
+      version_);
 
   writeTrackRequestParams(
       writeBuf, subscribeTracks.params, requestSpecificParams, size, error);
   if (error) {
     return folly::makeUnexpected(quic::TransportErrorCode::INTERNAL_ERROR);
   }
-  writeSize(sizePtr, size, error, *version_);
+  writeSize(sizePtr, size, error, version_);
   if (error) {
     return folly::makeUnexpected(quic::TransportErrorCode::INTERNAL_ERROR);
   }
@@ -5683,9 +5602,7 @@ WriteResult MoQFrameWriter::writeSubscribeTracks(
 WriteResult MoQFrameWriter::writePublishBlocked(
     folly::IOBufQueue& writeBuf,
     const PublishBlocked& publishBlocked) const noexcept {
-  XCHECK(version_.has_value())
-      << "Version needs to be set to write publishBlocked";
-  XCHECK_GE(getDraftMajorVersion(*version_), 18u)
+  XCHECK_GE(getDraftMajorVersion(version_), 18u)
       << "PUBLISH_BLOCKED is draft 18+ only";
   size_t size = 0;
   bool error = false;
@@ -5693,7 +5610,7 @@ WriteResult MoQFrameWriter::writePublishBlocked(
   writeTrackNamespace(
       writeBuf, publishBlocked.trackNamespaceSuffix, size, error);
   writeFixedString(writeBuf, publishBlocked.trackName, size, error);
-  writeSize(sizePtr, size, error, *version_);
+  writeSize(sizePtr, size, error, version_);
   if (error) {
     return folly::makeUnexpected(quic::TransportErrorCode::INTERNAL_ERROR);
   }
@@ -5711,11 +5628,10 @@ WriteResult MoQFrameWriter::writeSubscribeNamespaceOk(
 WriteResult MoQFrameWriter::writeNamespace(
     folly::IOBufQueue& writeBuf,
     const Namespace& ns) const noexcept {
-  XCHECK(version_.has_value()) << "Version needs to be set to write namespace";
   size_t size = 0;
   bool error = false;
   const bool carriesParams = namespaceCarriesParams(
-      messageParameterExtensions_, getDraftMajorVersion(*version_));
+      messageParameterExtensions_, getDraftMajorVersion(version_));
   if (!carriesParams && !ns.params.empty()) {
     return folly::makeUnexpected(quic::TransportErrorCode::INTERNAL_ERROR);
   }
@@ -5725,7 +5641,7 @@ WriteResult MoQFrameWriter::writeNamespace(
   if (carriesParams) {
     writeTrackRequestParams(frameBuf, ns.params, {}, size, error);
   }
-  writeSize(sizePtr, size, error, *version_);
+  writeSize(sizePtr, size, error, version_);
   if (error) {
     return folly::makeUnexpected(quic::TransportErrorCode::INTERNAL_ERROR);
   }
@@ -5737,14 +5653,12 @@ WriteResult MoQFrameWriter::writeNamespace(
 WriteResult MoQFrameWriter::writeNamespaceDone(
     folly::IOBufQueue& writeBuf,
     const NamespaceDone& namespaceDone) const noexcept {
-  XCHECK(version_.has_value())
-      << "Version needs to be set to write namespace done";
   size_t size = 0;
   bool error = false;
   auto sizePtr = writeFrameHeader(writeBuf, FrameType::NAMESPACE_DONE, error);
   writeTrackNamespace(
       writeBuf, namespaceDone.trackNamespaceSuffix, size, error);
-  writeSize(sizePtr, size, error, *version_);
+  writeSize(sizePtr, size, error, version_);
   if (error) {
     return folly::makeUnexpected(quic::TransportErrorCode::INTERNAL_ERROR);
   }
@@ -5755,14 +5669,13 @@ WriteResult MoQFrameWriter::writeNamespaceDone(
 WriteResult MoQFrameWriter::writeFetch(
     folly::IOBufQueue& writeBuf,
     const Fetch& fetch) const noexcept {
-  XCHECK(version_.has_value()) << "Version needs to be set to write fetch";
   size_t size = 0;
   bool error = false;
   auto sizePtr = writeFrameHeader(writeBuf, FrameType::FETCH, error);
   writeVarint(writeBuf, fetch.requestID.value, size, error);
 
   auto [standalone, joining] = fetchType(fetch);
-  const bool writeFetchType = !useFillFetch(*version_);
+  const bool writeFetchType = !useFillFetch(version_);
   if (standalone) {
     if (writeFetchType) {
       writeVarint(
@@ -5770,7 +5683,7 @@ WriteResult MoQFrameWriter::writeFetch(
     }
     writeFullTrackName(writeBuf, fetch.fullTrackName, size, error);
     // Draft 22 carries the range in LOCATION_FILTER.
-    if (!useLocationFilter(*version_)) {
+    if (!useLocationFilter(version_)) {
       writeVarint(writeBuf, standalone->start.group, size, error);
       writeVarint(writeBuf, standalone->start.object, size, error);
       writeVarint(writeBuf, standalone->end.group, size, error);
@@ -5789,7 +5702,7 @@ WriteResult MoQFrameWriter::writeFetch(
   }
 
   std::vector<Parameter> requestSpecificParams;
-  if (standalone && useLocationFilter(*version_)) {
+  if (standalone && useLocationFilter(version_)) {
     // A locally built Fetch carries its range in args; a parsed one already
     // has the filter the peer sent, which a relay forwards as-is.
     requestSpecificParams.emplace_back(
@@ -5814,14 +5727,14 @@ WriteResult MoQFrameWriter::writeFetch(
   }
 
   appendIncludePropertiesParam(
-      requestSpecificParams, fetch.params, fetch.includeProperties, *version_);
+      requestSpecificParams, fetch.params, fetch.includeProperties, version_);
   writeTrackRequestParams(
       writeBuf, fetch.params, requestSpecificParams, size, error);
   if (error) {
     return folly::makeUnexpected(quic::TransportErrorCode::INTERNAL_ERROR);
   }
 
-  writeSize(sizePtr, size, error, *version_);
+  writeSize(sizePtr, size, error, version_);
   if (error) {
     return folly::makeUnexpected(quic::TransportErrorCode::INTERNAL_ERROR);
   }
@@ -5832,13 +5745,11 @@ WriteResult MoQFrameWriter::writeFetch(
 WriteResult MoQFrameWriter::writeFetchCancel(
     folly::IOBufQueue& writeBuf,
     const FetchCancel& fetchCancel) const noexcept {
-  XCHECK(version_.has_value())
-      << "Version needs to be set to write fetch cancel";
   size_t size = 0;
   bool error = false;
   auto sizePtr = writeFrameHeader(writeBuf, FrameType::FETCH_CANCEL, error);
   writeVarint(writeBuf, fetchCancel.requestID.value, size, error);
-  writeSize(sizePtr, size, error, *version_);
+  writeSize(sizePtr, size, error, version_);
   if (error) {
     return folly::makeUnexpected(quic::TransportErrorCode::INTERNAL_ERROR);
   }
@@ -5849,20 +5760,19 @@ WriteResult MoQFrameWriter::writeFetchCancel(
 WriteResult MoQFrameWriter::writeFetchOk(
     folly::IOBufQueue& writeBuf,
     const FetchOk& fetchOk) const noexcept {
-  XCHECK(version_.has_value()) << "Version needs to be set to write fetch ok";
   folly::IOBufQueue frameBuf{folly::IOBufQueue::cacheChainLength()};
   size_t size = 0;
   bool error = false;
   auto sizePtr = writeFrameHeader(frameBuf, FrameType::FETCH_OK, error);
   // Draft 18+: requestID is implicit from the bidi request stream context.
-  if (getDraftMajorVersion(*version_) < 18) {
+  if (getDraftMajorVersion(version_) < 18) {
     writeVarint(frameBuf, fetchOk.requestID.value, size, error);
   }
   frameBuf.append(&fetchOk.endOfTrack, 1);
   size += 1;
   // Draft 22 can't express an empty range: End == Start comes out below Start,
   // which the receiver treats as a session error.
-  const auto wireEnd = fetchOkEndIsInclusive(*version_)
+  const auto wireEnd = fetchOkEndIsInclusive(version_)
       ? fetchOk.endLocation.prev().value_or(kLocationMin)
       : fetchOk.endLocation;
   writeVarint(frameBuf, wireEnd.group, size, error);
@@ -5872,7 +5782,7 @@ WriteResult MoQFrameWriter::writeFetchOk(
 
   writeExtensions(
       frameBuf, fetchOk.extensions, size, error, /*withLengthPrefix=*/false);
-  writeSize(sizePtr, size, error, *version_);
+  writeSize(sizePtr, size, error, version_);
   if (error) {
     return folly::makeUnexpected(quic::TransportErrorCode::INTERNAL_ERROR);
   }
@@ -5886,8 +5796,6 @@ WriteResult MoQFrameWriter::writeRequestError(
     folly::IOBufQueue& writeBuf,
     const RequestError& requestError,
     FrameType frameType) const noexcept {
-  XCHECK(version_.has_value())
-      << "Version needs to be set to write request error";
   // XCHECK that frameType is one of the allowed types for this function
   XCHECK(
       frameType == FrameType::SUBSCRIBE_ERROR ||
@@ -5902,9 +5810,9 @@ WriteResult MoQFrameWriter::writeRequestError(
       << static_cast<int>(frameType);
 
   if (requestError.errorCode == RequestErrorCode::REDIRECT) {
-    if (getDraftMajorVersion(*version_) < 18) {
+    if (getDraftMajorVersion(version_) < 18) {
       XLOG(ERR) << "REDIRECT errorCode is only valid for draft 18+, version="
-                << *version_;
+                << version_;
       return folly::makeUnexpected(quic::TransportErrorCode::INTERNAL_ERROR);
     }
     if (!requestError.redirect) {
@@ -5919,7 +5827,7 @@ WriteResult MoQFrameWriter::writeRequestError(
   auto sizePtr = writeFrameHeader(writeBuf, frameType, error);
 
   // Draft 18+: requestID is implicit from the bidi request stream context.
-  if (getDraftMajorVersion(*version_) < 18) {
+  if (getDraftMajorVersion(version_) < 18) {
     writeVarint(writeBuf, requestError.requestID.value, size, error);
   }
   writeVarint(
@@ -5932,14 +5840,14 @@ WriteResult MoQFrameWriter::writeRequestError(
       error);
   writeFixedString(writeBuf, requestError.reasonPhrase, size, error);
 
-  if (getDraftMajorVersion(*version_) >= 18 &&
+  if (getDraftMajorVersion(version_) >= 18 &&
       requestError.errorCode == RequestErrorCode::REDIRECT) {
     const Redirect& redirect = *requestError.redirect;
     writeFixedString(writeBuf, redirect.connectUri, size, error);
     writeFullTrackName(writeBuf, redirect.fullTrackName, size, error);
   }
 
-  writeSize(sizePtr, size, error, *version_);
+  writeSize(sizePtr, size, error, version_);
   if (error) {
     return folly::makeUnexpected(quic::TransportErrorCode::INTERNAL_ERROR);
   }

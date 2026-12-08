@@ -597,7 +597,8 @@ StreamPublisherImpl::StreamPublisherImpl(
           0,
           std::numeric_limits<uint64_t>::max(),
           kDefaultPriority,
-          ObjectStatus::NORMAL) {
+          ObjectStatus::NORMAL),
+      moqFrameWriter_(publisher->getVersion()) {
   deliveryCallback_ = std::move(deliveryCallback);
   egressTracker_ = publisher->getEgressTracker();
 
@@ -621,8 +622,6 @@ StreamPublisherImpl::StreamPublisherImpl(
                    "Delivery timeout was not set.";
     }
   }
-
-  moqFrameWriter_.initializeVersion(publisher->getVersion());
 }
 
 StreamPublisherImpl::StreamPublisherImpl(
@@ -3416,7 +3415,9 @@ MoQSession::MoQSession(
     : dir_(MoQControlCodec::Direction::CLIENT),
       wt_(std::move(wt)),
       exec_(std::move(exec)),
-      controlCodec_(std::make_unique<MoQControlCodec>(dir_, this)),
+      controlCodec_(
+          std::make_unique<MoQControlCodec>(negotiatedVersion, dir_, this)),
+      moqFrameWriter_(negotiatedVersion),
       negotiatedVersion_(negotiatedVersion),
       nextRequestID_(0),
       nextPeerRequestIDForGoaway_(1) {
@@ -3433,7 +3434,9 @@ MoQSession::MoQSession(
     : dir_(MoQControlCodec::Direction::SERVER),
       wt_(std::move(wt)),
       exec_(std::move(exec)),
-      controlCodec_(std::make_unique<MoQControlCodec>(dir_, this)),
+      controlCodec_(
+          std::make_unique<MoQControlCodec>(negotiatedVersion, dir_, this)),
+      moqFrameWriter_(negotiatedVersion),
       negotiatedVersion_(negotiatedVersion),
       nextRequestID_(1),
       nextPeerRequestIDForGoaway_(0),
@@ -3947,10 +3950,9 @@ MoQSession::PublisherImpl::PublisherImpl(
       requestID_(requestID),
       subPriority_(subPriority),
       groupOrder_(groupOrder),
+      moqFrameWriter_(version),
       version_(version),
-      bytesBufferedThreshold_(bytesBufferedThreshold) {
-  moqFrameWriter_.initializeVersion(version);
-}
+      bytesBufferedThreshold_(bytesBufferedThreshold) {}
 
 MoQSession::PublisherImpl::~PublisherImpl() {
   cancelGoawayResetTimer();
@@ -4356,8 +4358,11 @@ std::unique_ptr<MoQControlCodec> MoQSession::makeBidiCodec(
     std::optional<FrameType> okType,
     std::deque<RequestID>* responseIDQueue) {
   auto codec = std::make_unique<MoQBidiStreamCodec>(
-      callback, std::move(allowedFrames), requestID, okType);
-  codec->initializeVersion(negotiatedVersion_);
+      negotiatedVersion_,
+      callback,
+      std::move(allowedFrames),
+      requestID,
+      okType);
   codec->setTokenCache(&receiveTokenCache_);
   codec->setMessageParameterExtensions(messageParameterExtensions_);
   codec->setResponseIDQueue(responseIDQueue);
@@ -5400,8 +5405,7 @@ folly::coro::Task<void> MoQSession::dataStreamReadLoop(
     }
   });
 
-  MoQObjectStreamCodec codec(nullptr);
-  codec.initializeVersion(negotiatedVersion_);
+  MoQObjectStreamCodec codec(negotiatedVersion_, nullptr);
 
   // Lambda for onSubgroup
   TrackAlias deferredAlias{std::numeric_limits<uint64_t>::max()};
@@ -9063,8 +9067,7 @@ void MoQSession::handleDatagram(
 
   size_t remainingLength = readBuf.chainLength();
   folly::io::Cursor cursor(readBuf.front());
-  MoQFrameParser parser;
-  parser.initializeVersion(negotiatedVersion_);
+  MoQFrameParser parser(negotiatedVersion_);
   auto type = parser.decodeVarint(cursor);
   if (!type) {
     XLOG(ERR) << __func__ << " Bad datagram header failed to parse type l="
@@ -9252,9 +9255,7 @@ bool MoQSession::shouldFailNewLocalRequestDueToGoaway() const {
 }
 
 void MoQSession::initializeVersionState() {
-  moqFrameWriter_.initializeVersion(negotiatedVersion_);
   moqFrameWriter_.setMessageParameterExtensions(messageParameterExtensions_);
-  controlCodec_->initializeVersion(negotiatedVersion_);
   controlCodec_->setMessageParameterExtensions(messageParameterExtensions_);
   if (useBidiRequestStreams(negotiatedVersion_)) {
     receiveTokenCache_.setMaxSize(0, /*evict=*/true);
