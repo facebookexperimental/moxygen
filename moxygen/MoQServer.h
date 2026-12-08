@@ -59,7 +59,6 @@ class MoQServer : public MoQServerBase {
     // caller wanting one field changed should start from
     // defaultTransportSettings().
     std::optional<quic::TransportSettings> transportSettings;
-    std::function<bool()> useHqWtSession;
     size_t udpSendBufferBytes{0};
     size_t udpRecvBufferBytes{0};
     // Idle timeout per HTTP/3 transaction, WebTransport CONNECT included. > 0.
@@ -73,8 +72,7 @@ class MoQServer : public MoQServerBase {
       std::string cert,
       std::string key,
       std::string endpoint,
-      std::optional<quic::TransportSettings> transportSettings = std::nullopt,
-      std::function<bool()> useQuicWtSession = {});
+      std::optional<quic::TransportSettings> transportSettings = std::nullopt);
 
   // Primary constructor — use Options to configure transport and socket params.
   MoQServer(
@@ -92,8 +90,7 @@ class MoQServer : public MoQServerBase {
   MoQServer(
       std::shared_ptr<const fizz::server::FizzServerContext> fizzContext,
       std::string endpoint,
-      std::optional<quic::TransportSettings> transportSettings,
-      std::function<bool()> /*useQuicWtSession*/ = {})
+      std::optional<quic::TransportSettings> transportSettings)
       : MoQServer(
             std::move(fizzContext),
             std::move(endpoint),
@@ -227,49 +224,16 @@ class MoQServer : public MoQServerBase {
         std::unique_ptr<proxygen::HTTPMessage> req) noexcept override;
     void onBody(std::unique_ptr<folly::IOBuf>) noexcept override {}
     void onTrailers(std::unique_ptr<proxygen::HTTPHeaders>) noexcept override {}
-    void onEOM() noexcept override {
-      XLOG(DBG1) << "WebTransport session terminated";
-      onSessionEnd(folly::none);
-      if (!txn_->isEgressEOMSeen()) {
-        txn_->sendEOM();
-      }
-    }
+    void onEOM() noexcept override {}
     void onError(const proxygen::HTTPException& error) noexcept override {
       XLOG(ERR) << folly::exceptionStr(error);
-      onSessionEnd(proxygen::WebTransport::kInternalError);
     }
     void onEgressPaused() noexcept override {}
     void onEgressResumed() noexcept override {}
-    void onWebTransportBidiStream(
-        proxygen::HTTPCodec::StreamID,
-        proxygen::WebTransport::BidiStreamHandle handle) noexcept override {
-      if (clientSession_) {
-        clientSession_->onNewBidiStream(handle);
-      }
-    }
-    void onWebTransportUniStream(
-        proxygen::HTTPCodec::StreamID,
-        proxygen::WebTransport::StreamReadHandle* handle) noexcept override {
-      if (clientSession_) {
-        clientSession_->onNewUniStream(handle);
-      }
-    }
-    void onDatagram(std::unique_ptr<folly::IOBuf> datagram) noexcept override {
-      if (clientSession_) {
-        clientSession_->onDatagram(std::move(datagram));
-      }
-    }
 
    private:
-    void onSessionEnd(folly::Optional<uint32_t> err) {
-      if (clientSession_) {
-        clientSession_->onSessionEnd(std::move(err));
-        clientSession_.reset();
-      }
-    }
     MoQServer& server_;
     proxygen::HTTPTransaction* txn_{nullptr};
-    std::shared_ptr<MoQSession> clientSession_;
   };
 
   MoQEarlyDataHandler earlyDataHandler_;
@@ -281,7 +245,6 @@ class MoQServer : public MoQServerBase {
   std::unique_ptr<quic::samples::HQServerTransportFactory> factory_;
   std::unique_ptr<quic::samples::HQServer> hqServer_;
   folly::EventBaseLocal<std::shared_ptr<MoQExecutor>> executorLocal_;
-  std::function<bool()> useHqWtSession_;
 
   friend class Handler;
 };

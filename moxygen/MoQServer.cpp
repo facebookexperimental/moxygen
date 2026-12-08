@@ -14,7 +14,6 @@
 #include <proxygen/httpserver/samples/hq/FizzContext.h>
 #include <proxygen/lib/http/session/HQSession.h>
 #include <proxygen/lib/http/webtransport/HTTPWebTransport.h>
-#include <proxygen/lib/http/webtransport/QuicWebTransport.h>
 #include <proxygen/lib/http/webtransport/QuicWtSession.h>
 #include <quic/common/address/QuicSocketAddressBridge.h>
 #include <moxygen/MoQTypes.h>
@@ -61,8 +60,7 @@ MoQServer::MoQServer(
     std::string cert,
     std::string key,
     std::string endpoint,
-    std::optional<quic::TransportSettings> transportSettings,
-    std::function<bool()> /*useQuicWtSession*/)
+    std::optional<quic::TransportSettings> transportSettings)
     : MoQServer(
           quic::samples::createFizzServerContext(
               []() {
@@ -81,9 +79,7 @@ MoQServer::MoQServer(
     std::shared_ptr<const fizz::server::FizzServerContext> fizzContext,
     std::string endpoint,
     Options options)
-    : MoQServerBase(std::move(endpoint)),
-      fizzContext_(std::move(fizzContext)),
-      useHqWtSession_(std::move(options.useHqWtSession)) {
+    : MoQServerBase(std::move(endpoint)), fizzContext_(std::move(fizzContext)) {
   params_.serverThreads = 1;
   // Wangle skips scheduling a non-positive timeout, which would disable it.
   if (options.txnTimeout.count() > 0) {
@@ -423,40 +419,24 @@ void MoQServer::Handler::onHeadersComplete(
   }
   std::string authority(req->getHeaders().getSingleOrEmpty(HTTP_HEADER_HOST));
   std::string path(req->getPathAsStringPiece());
-  if (server_.useHqWtSession_ && server_.useHqWtSession_()) {
-    // Detaches and deletes this handler, so return right after.
-    txn_->sendWtHeaders(
-        resp,
-        std::make_unique<WtSessionHandler>(
-            [&server = server_,
-             // HqWtSession holds this socket too, so it outlives the handler.
-             quicSocket,
-             authority = std::move(authority),
-             path = std::move(path),
-             version = *negotiatedVersion](
-                std::shared_ptr<proxygen::WebTransport> wt) mutable {
-              return server.startWebTransportSession(
-                  folly::MaybeManagedPtr<proxygen::WebTransport>(wt),
-                  quicSocket,
-                  std::move(authority),
-                  std::move(path),
-                  version);
-            }));
-    return;
-  }
-  txn_->sendHeaders(resp);
-  auto wt = txn_->getWebTransport();
-  if (!wt) {
-    XLOG(ERR) << "Failed to get WebTransport";
-    txn_->sendAbort();
-    return;
-  }
-  clientSession_ = server_.startWebTransportSession(
-      folly::MaybeManagedPtr<proxygen::WebTransport>(wt),
-      quicSocket,
-      std::move(authority),
-      std::move(path),
-      *negotiatedVersion);
+  // Detaches and deletes this handler.
+  txn_->sendWtHeaders(
+      resp,
+      std::make_unique<WtSessionHandler>(
+          [&server = server_,
+           // HqWtSession holds this socket too, so it outlives the handler.
+           quicSocket,
+           authority = std::move(authority),
+           path = std::move(path),
+           version = *negotiatedVersion](
+              std::shared_ptr<proxygen::WebTransport> wt) mutable {
+            return server.startWebTransportSession(
+                folly::MaybeManagedPtr<proxygen::WebTransport>(wt),
+                quicSocket,
+                std::move(authority),
+                std::move(path),
+                version);
+          }));
 }
 
 std::shared_ptr<MoQSession> MoQServer::startWebTransportSession(

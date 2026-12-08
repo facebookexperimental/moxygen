@@ -173,8 +173,7 @@ int main(int argc, char* argv[]) {
       std::move(fizzContext),
       FLAGS_endpoint,
       MoQServer::Options{
-          .transportSettings = MoQServer::defaultTransportSettings(),
-          .useHqWtSession = [] { return true; }});
+          .transportSettings = MoQServer::defaultTransportSettings()});
   server->start(folly::SocketAddress("::", FLAGS_port), {&workerEvb});
 
   std::unique_ptr<SwitchOriginControlServer> controlServer;

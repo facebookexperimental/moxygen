@@ -2676,10 +2676,6 @@ TEST_P(MoQRequestStreamTest, PeerCloseAfterGoawayWithUnansweredServerRequests) {
 // stream limits, so this server cannot open streams to it.
 class MoQHqWtSessionTest : public MoQIntegrationTest {
  protected:
-  MoQServer::Options serverOptions() const override {
-    return {.useHqWtSession = [] { return true; }};
-  }
-
   folly::coro::Task<std::shared_ptr<MoQSession>> connectWebTransport(
       proxygen::HQUpstreamSession* h3) {
     // sendWebTransportRequest fails until the server's SETTINGS arrive.
@@ -2914,7 +2910,7 @@ TEST_P(MoQHqWtSessionTest, WebTransportImplClientReceivesPastDefaultCredit) {
 class MoQHqWtSessionShortIdleTest : public MoQHqWtSessionTest {
  protected:
   MoQServer::Options serverOptions() const override {
-    return {.useHqWtSession = [] { return true; }, .txnTimeout = 500ms};
+    return {.txnTimeout = 500ms};
   }
 };
 
