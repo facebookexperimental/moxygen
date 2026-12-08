@@ -66,6 +66,7 @@ moxygen_add_library(moxygen_lane_manager_moq_lane_manager
     moxygen_events_moq_executor
     moxygen_lane_manager_managed_subscription
     moxygen_lane_manager_switch_executor
+    moxygen_moq_filters
     Folly::folly_cancellation_token
     Folly::folly_coro_collect
     Folly::folly_coro_shared_promise

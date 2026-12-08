@@ -92,6 +92,7 @@ moxygen_add_library(moxygen_proxy_moq_proxy_track
     MoQProxyTrackObserver.cpp
   DEPS
     moxygen_events_moq_executor
+    moxygen_moq_filters
     moxygen_moq_location
     moxygen_proxy_moq_fetch_cache_writer
     moxygen_relay_moq_forwarder
@@ -124,7 +125,7 @@ moxygen_add_library(moxygen_proxy_moq_proxy
   SRCS
     MoQProxy.cpp
   DEPS
-    moxygen_moq_consumers
+    moxygen_moq_filters
     moxygen_proxy_moq_fetch_cache_writer
     moxygen_proxy_moq_join_replay
     Folly::folly_coro_current_executor

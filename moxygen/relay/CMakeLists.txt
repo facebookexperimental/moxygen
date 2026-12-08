@@ -33,6 +33,8 @@ moxygen_add_library(moxygen_relay_moq_cache
 moxygen_add_library(moxygen_relay_moq_relay
   SRCS
     MoQRelay.cpp
+  DEPS
+    moxygen_moq_filters
   EXPORTED_DEPS
     moxygen_moq
     moxygen_moq_consumers

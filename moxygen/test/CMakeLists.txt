@@ -79,6 +79,16 @@ moxygen_add_test(TARGET MoQTests
     testmain
 )
 
+moxygen_add_test(TARGET MoQFiltersTests
+  PREFIX "MoQFilters"
+  SOURCES
+    MoQFiltersTest.cpp
+  DEPENDS
+    moxygen_moq_filters
+    moqtestutils
+    testmain
+)
+
 moxygen_add_test(TARGET UniStreamQueueTests
   PREFIX "UniStreamQueue"
   SOURCES

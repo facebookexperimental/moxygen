@@ -158,6 +158,12 @@ moxygen_add_library(moxygen_moq_consumers
     proxygen::proxygen_http_webtransport
 )
 
+moxygen_add_library(moxygen_moq_filters
+  EXPORTED_DEPS
+    moxygen_moq
+    moxygen_moq_consumers
+)
+
 moxygen_add_library(moxygen_moq_server_base
   SRCS
     MoQServerBase.cpp
