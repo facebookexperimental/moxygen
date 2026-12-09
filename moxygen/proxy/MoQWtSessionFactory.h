@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <folly/MaybeManagedPtr.h>
 #include <folly/coro/Task.h>
 #include <proxygen/lib/http/webtransport/WebTransport.h>
 
@@ -23,6 +24,11 @@ namespace moxygen {
 // sendWtReq returns.
 class MoQWtSessionFactory {
  public:
+  using SessionFactory = std::shared_ptr<MoQSession> (*)(
+      folly::MaybeManagedPtr<proxygen::WebTransport>,
+      uint64_t,
+      std::shared_ptr<MoQExecutor>);
+
   struct StatsCallbacks {
     std::shared_ptr<MoQPublisherStatsCallback> publisher;
     std::shared_ptr<MoQSubscriberStatsCallback> subscriber;
@@ -38,7 +44,8 @@ class MoQWtSessionFactory {
   proxygen::WebTransportHandler::Ptr makeHandler(
       uint64_t negotiatedVersion,
       std::string authority,
-      std::string path);
+      std::string path,
+      SessionFactory sessionFactory = nullptr);
 
   // Waits for the peer's SETUP, for at most setupTimeout if it is set and for
   // the session's setupTimeout otherwise. Throws std::runtime_error if the

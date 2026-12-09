@@ -297,10 +297,11 @@ int main(int argc, char* argv[]) {
 
   // The sessions and the checker run on one worker.
   folly::ScopedEventBaseThread worker("MoQSwitchChecker");
-  auto& workerEvb = *worker.getEventBase();
+  auto workerEvbKeepAlive = worker.getEventBaseKeepAlive();
+  auto& workerEvb = *workerEvbKeepAlive;
   auto report = folly::coro::blockingWait(
       folly::coro::co_withExecutor(
-          &workerEvb,
+          std::move(workerEvbKeepAlive),
           folly::coro::co_invoke([&]() -> folly::coro::Task<folly::dynamic> {
             SwitchChecker checker(
                 SwitchTrackShape{

@@ -43,21 +43,25 @@ MoQWtSessionFactory::MoQWtSessionFactory(
 proxygen::WebTransportHandler::Ptr MoQWtSessionFactory::makeHandler(
     uint64_t negotiatedVersion,
     std::string authority,
-    std::string path) {
+    std::string path,
+    SessionFactory sessionFactory) {
   return std::make_unique<proxygen::SharedWebTransportHandler>(
       [this,
        negotiatedVersion,
        authority = std::move(authority),
-       path = std::move(path)](
+       path = std::move(path),
+       sessionFactory](
           std::shared_ptr<proxygen::WebTransport> webTransport) mutable
           -> std::shared_ptr<proxygen::WebTransportHandler> {
         // The WebTransport owns this session through the handler until the
         // WebTransport ends. The handle given to the caller keeps the
         // WebTransport alive and closes the session when released.
-        auto session = std::make_shared<MoQSession>(
-            folly::MaybeManagedPtr<proxygen::WebTransport>(webTransport.get()),
-            negotiatedVersion,
-            executor_);
+        folly::MaybeManagedPtr<proxygen::WebTransport> transport(
+            webTransport.get());
+        auto session = sessionFactory
+            ? sessionFactory(std::move(transport), negotiatedVersion, executor_)
+            : std::make_shared<MoQSession>(
+                  std::move(transport), negotiatedVersion, executor_);
         session->setPublisherStatsCallback(statsCallbacks_.publisher);
         session->setSubscriberStatsCallback(statsCallbacks_.subscriber);
         session->setAuthority(std::move(authority));

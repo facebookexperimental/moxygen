@@ -232,7 +232,7 @@ class MoQCacheTest : public ::testing::Test {
     testCompleted_ = std::make_shared<std::atomic<bool>>(false);
 
     folly::Baton<> baton;
-    timeoutThread_->getEventBase()->runInEventBaseThread(
+    timeoutThread_->getEventBaseKeepAlive()->runInEventBaseThread(
         [this, testName, testCompleted = testCompleted_, &baton]() {
           timeoutThread_->getEventBase()->timer().scheduleTimeoutFn(
               [testName, testCompleted]() {

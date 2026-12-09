@@ -295,7 +295,7 @@ int main(int argc, char** argv) {
     {
       folly::ScopedEventBaseThread statsThread;
       folly::coro::co_withExecutor(
-          statsThread.getEventBase(),
+          statsThread.getEventBaseKeepAlive(),
           aggregateStats(
               clients,
               cancelSource.getToken(),
