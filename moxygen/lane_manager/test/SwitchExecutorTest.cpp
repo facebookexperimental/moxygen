@@ -120,6 +120,69 @@ TEST(SwitchExecutorTest, ZeroWaitNeverHolds) {
       (Outcomes{{Kind::Cancelled, 11}}));
 }
 
+TEST(SwitchExecutorTest, HardSwitchWaitsBeyondTheFixedCutoffWithoutADeadline) {
+  SwitchExecutor executor("low", 100ms, true);
+  ASSERT_EQ(executor.onGroup("low", 41, kNow), Action::Forward);
+  ASSERT_TRUE(executor.plan(kSet, to("high", 0ms), 41));
+
+  EXPECT_EQ(executor.onGroup("low", 42, kNow), Action::Drop);
+  EXPECT_EQ(executor.onGroup("low", 43, kNow), Action::Drop);
+  EXPECT_EQ(executor.onGroup("high", 40, kNow), Action::Drop);
+  EXPECT_EQ(executor.onGroup("high", 41, kNow), Action::Drop);
+  executor.onDeadline(kNow + 1h);
+  EXPECT_TRUE(executor.pending());
+  EXPECT_EQ(executor.deadline(), std::nullopt);
+  EXPECT_TRUE(outcomes(executor).empty());
+
+  EXPECT_EQ(executor.onGroup("high", 42, kNow + 1h), Action::Forward);
+  EXPECT_EQ(outcomes(executor), (Outcomes{{Kind::Committed, 42}}));
+}
+
+TEST(SwitchExecutorTest, HardSwitchSkipsAnIncompleteTargetGroupAndSourceGap) {
+  SwitchExecutor executor("low", 100ms, true);
+  ASSERT_EQ(executor.onGroup("low", 41, kNow), Action::Forward);
+  ASSERT_TRUE(executor.plan(kSet, to("high"), 41));
+
+  EXPECT_EQ(executor.onGroup("low", 42, kNow), Action::Drop);
+  EXPECT_EQ(executor.onGroup("high", 44, kNow, false), Action::Drop);
+  EXPECT_TRUE(executor.pending());
+  EXPECT_EQ(executor.onGroup("high", 45, kNow), Action::Forward);
+  EXPECT_EQ(executor.onGroup("low", 43, kNow), Action::Drop);
+  EXPECT_EQ(executor.onGroup("low", 46, kNow), Action::Drop);
+
+  ASSERT_TRUE(executor.plan(kSet, to("low"), 41));
+  EXPECT_EQ(executor.onGroup("low", 45, kNow), Action::Drop);
+  EXPECT_EQ(executor.onGroup("low", 47, kNow), Action::Forward);
+  EXPECT_EQ(
+      outcomes(executor),
+      (Outcomes{{Kind::Committed, 45}, {Kind::Committed, 47}}));
+}
+
+TEST(
+    SwitchExecutorTest,
+    HardSwitchStillCancelsWhenTheTargetBecomesUnavailable) {
+  for (const bool ended : {false, true}) {
+    SCOPED_TRACE(ended);
+    SwitchExecutor executor("low", 100ms, true);
+    ASSERT_TRUE(executor.plan(kSet, to("high"), 41));
+    EXPECT_EQ(executor.onGroup("low", 42, kNow), Action::Drop);
+    if (ended) {
+      executor.onLaneEnded("high", kNow);
+    } else {
+      executor.onLaneUnavailable("high", kNow);
+    }
+    EXPECT_FALSE(executor.pending());
+    EXPECT_EQ(
+        outcomes(
+            executor,
+            ended ? CancelReason::TargetEnded
+                  : CancelReason::TargetUnavailable),
+        (Outcomes{{Kind::Cancelled, 41}}));
+    EXPECT_EQ(executor.onGroup("low", 43, kNow), Action::Forward);
+    EXPECT_EQ(executor.onGroup("high", 44, kNow), Action::Drop);
+  }
+}
+
 TEST(SwitchExecutorTest, RejectsPlansItCannotApply) {
   SwitchExecutor executor("low", 100ms);
 

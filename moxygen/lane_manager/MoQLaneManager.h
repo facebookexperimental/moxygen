@@ -42,6 +42,9 @@ struct LaneManagerAbrOptions {
   // Read the catalog once with a FETCH instead of subscribing to it.
   bool immutableCatalog{false};
   bool includePassthroughTracks{false};
+  // Drop new source groups and wait indefinitely for a complete target group
+  // beyond the group where the switch was planned.
+  bool hardSwitching{false};
   // PassThrough leaves initialization to the upstream payload or the client.
   InitializationMode initializationMode{InitializationMode::PrependCatalogInit};
   // Maximum wait for an initial ready lane after acquiring the catalog.

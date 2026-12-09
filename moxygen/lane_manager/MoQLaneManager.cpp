@@ -1831,7 +1831,7 @@ void MoQLaneManager::adoptBeforeData(
   const auto previous =
       set.switcher ? set.findLane(set.switcher->liveLane()) : nullptr;
   const auto name = lane.trackName;
-  set.switcher.emplace(name, defaultMaxWait_);
+  set.switcher.emplace(name, defaultMaxWait_, abr_.hardSwitching);
   set.rememberLiveLane(lanes, lane);
   set.currentLaneState = CurrentLaneState::Available;
   if (abr_.initializationMode == InitializationMode::PassThrough) {

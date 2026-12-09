@@ -25,7 +25,8 @@ class SwitchExecutor {
   // Throws std::invalid_argument if `defaultMaxWait` is negative.
   SwitchExecutor(
       std::string liveLane,
-      std::chrono::milliseconds defaultMaxWait);
+      std::chrono::milliseconds defaultMaxWait,
+      bool hardSwitching = false);
 
   const std::string& liveLane() const {
     return live_;
@@ -86,9 +87,11 @@ class SwitchExecutor {
       SwitchOutcome::CancelReason reason =
           SwitchOutcome::CancelReason::Deadline);
   Action forward(uint64_t group);
+  Action commit(std::string_view lane, uint64_t group, Clock::time_point now);
 
   std::string live_;
   std::chrono::milliseconds defaultMaxWait_;
+  bool hardSwitching_;
   std::optional<Pending> pending_;
   std::optional<uint64_t> lastSent_;
   std::vector<SwitchOutcome> outcomes_;

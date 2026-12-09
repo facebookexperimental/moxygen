@@ -21,8 +21,11 @@ std::string_view family(std::string_view codec) {
 
 SwitchExecutor::SwitchExecutor(
     std::string liveLane,
-    std::chrono::milliseconds defaultMaxWait)
-    : live_(std::move(liveLane)), defaultMaxWait_(defaultMaxWait) {
+    std::chrono::milliseconds defaultMaxWait,
+    bool hardSwitching)
+    : live_(std::move(liveLane)),
+      defaultMaxWait_(defaultMaxWait),
+      hardSwitching_(hardSwitching) {
   if (defaultMaxWait_.count() < 0) {
     throw std::invalid_argument("negative default switch wait");
   }
@@ -70,6 +73,11 @@ SwitchExecutor::Action SwitchExecutor::onGroup(
     return lane == live_ ? forward(group) : Action::Drop;
   }
   auto& pending = *pending_;
+  if (hardSwitching_) {
+    return lane == pending.plan.targetLane && groupAvailable
+        ? commit(lane, group, now)
+        : Action::Drop;
+  }
   if (lane == live_) {
     if (pending.held == group) {
       return Action::Hold;
@@ -98,6 +106,13 @@ SwitchExecutor::Action SwitchExecutor::onGroup(
                         : SwitchOutcome::CancelReason::TargetAhead);
     return onGroup(lane, group, now, groupAvailable);
   }
+  return commit(lane, group, now);
+}
+
+SwitchExecutor::Action SwitchExecutor::commit(
+    std::string_view lane,
+    uint64_t group,
+    Clock::time_point now) {
   outcomes_.push_back(
       SwitchOutcome{
           SwitchOutcome::Kind::Committed,
