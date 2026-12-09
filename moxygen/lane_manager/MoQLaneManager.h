@@ -93,13 +93,14 @@ class MoQLaneManager : public std::enable_shared_from_this<MoQLaneManager> {
   void onPolicyChanged(Role role);
 
  private:
-  void recordSwitchOutcome(const SwitchOutcome& outcome) const;
-
   class LaneConsumer;
   class PendingSubscription;
   class VirtualHandle;
   struct LaneEntry;
   struct SubscriptionSet;
+
+  void recordSwitchOutcome(SubscriptionSet& set, const SwitchOutcome& outcome)
+      const;
 
   static Publisher::SubscribeResult makeSubscribeError(
       RequestID requestID,

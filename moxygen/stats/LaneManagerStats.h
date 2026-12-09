@@ -8,7 +8,10 @@
 
 #include "moxygen/stats/ManagedSubscriptionStats.h"
 
+#include <chrono>
+#include <cstdint>
 #include <memory>
+#include <optional>
 
 namespace moxygen {
 
@@ -40,6 +43,12 @@ class LaneManagerStatsCallback {
   virtual void onCatalogReady() noexcept = 0;
   virtual void onSwitchPrepared() noexcept = 0;
   virtual void onSwitchCommitted() noexcept = 0;
+  // One sample per completed hard switch, including zero skips and lag.
+  // Lag is measured at preparation; unset means no target group was observed.
+  virtual void onHardSwitchCommitted(
+      uint64_t /*skippedGroups*/,
+      std::optional<uint64_t> /*laggingGroups*/,
+      std::chrono::milliseconds /*wait*/) noexcept {}
   virtual void onSwitchCancelled(
       lane_manager::SwitchCancelReason reason) noexcept = 0;
 

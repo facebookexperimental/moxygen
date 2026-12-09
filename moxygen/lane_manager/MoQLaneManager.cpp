@@ -577,6 +577,7 @@ struct MoQLaneManager::LaneEntry {
   const std::string name;
   std::shared_ptr<ManagedSubscription> subscription;
   folly::CancellationSource stopSource;
+  std::optional<uint64_t> largestReceivedGroup;
   std::optional<uint64_t> largestGroupWithDroppedSubgroups;
   bool retiring{false};
   bool removalRequested{false};
@@ -596,6 +597,12 @@ struct MoQLaneManager::SubscriptionSet
     Priority priority;
     BeginSubgroupOptions options;
     std::shared_ptr<HeldSubgroup> consumer;
+  };
+
+  struct HardSwitchStats {
+    uint64_t after;
+    Clock::time_point preparedAt;
+    std::optional<uint64_t> laggingGroups;
   };
 
   SubscriptionSet(
@@ -681,6 +688,7 @@ struct MoQLaneManager::SubscriptionSet
   // All requested lanes; only ready ones are offered to the policy.
   folly::F14FastMap<FullTrackName, LanePtr, FullTrackName::hash> laneSubs;
   std::optional<SwitchExecutor> switcher;
+  std::optional<HardSwitchStats> hardSwitchStats;
   std::optional<LaneInfo> committedLiveInfo;
   std::optional<int32_t> committedSetId;
   // Goes on the first object of each forwarded subgroup from the live lane.
@@ -1288,18 +1296,39 @@ MoQLaneManager::MoQLaneManager(
           abr_.stats,
           abr_.includePassthroughTracks) {}
 
-void MoQLaneManager::recordSwitchOutcome(const SwitchOutcome& outcome) const {
+void MoQLaneManager::recordSwitchOutcome(
+    SubscriptionSet& set,
+    const SwitchOutcome& outcome) const {
   if (!abr_.stats) {
     return;
   }
   switch (outcome.kind) {
     case SwitchOutcome::Kind::Prepared:
+      if (abr_.hardSwitching) {
+        std::optional<uint64_t> laggingGroups;
+        if (const auto target = set.findLane(outcome.targetLane);
+            target && target->largestReceivedGroup) {
+          laggingGroups = outcome.group > *target->largestReceivedGroup
+              ? outcome.group - *target->largestReceivedGroup
+              : 0;
+        }
+        set.hardSwitchStats = SubscriptionSet::HardSwitchStats{
+            outcome.group, outcome.at, laggingGroups};
+      }
       abr_.stats->onSwitchPrepared();
       break;
     case SwitchOutcome::Kind::Committed:
       abr_.stats->onSwitchCommitted();
+      if (auto prepared = std::exchange(set.hardSwitchStats, std::nullopt)) {
+        abr_.stats->onHardSwitchCommitted(
+            outcome.group - prepared->after - 1,
+            prepared->laggingGroups,
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                outcome.at - prepared->preparedAt));
+      }
       break;
     case SwitchOutcome::Kind::Cancelled:
+      set.hardSwitchStats.reset();
       abr_.stats->onSwitchCancelled(outcome.cancelReason);
       break;
   }
@@ -1965,6 +1994,8 @@ MoQLaneManager::beginSubgroup(
     return dropped;
   }
   const auto& name = lane->name;
+  lane->largestReceivedGroup =
+      std::max(group, lane->largestReceivedGroup.value_or(group));
   if (set.track && !set.liveGroup && set.switcher->liveLane() != name) {
     const auto live = set.findLane(set.switcher->liveLane());
     if ((!live || live->retiring || !live->subscription->ready()) &&
@@ -2368,7 +2399,7 @@ void MoQLaneManager::applyOutcomes(SubscriptionSet& set) {
   }
   auto outcomes = set.switcher->takeOutcomes();
   for (const auto& outcome : outcomes) {
-    recordSwitchOutcome(outcome);
+    recordSwitchOutcome(set, outcome);
   }
   if (outcomes.empty()) {
     return;
@@ -2563,7 +2594,7 @@ bool MoQLaneManager::prepareSwitch(
         plan.targetLane,
         *set.liveGroup,
         now};
-    recordSwitchOutcome(outcome);
+    recordSwitchOutcome(set, outcome);
     notify(set, outcome);
     return true;
   }

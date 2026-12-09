@@ -84,6 +84,11 @@ class MockLaneManagerStats : public LaneManagerStatsCallback {
   MOCK_METHOD(void, onSwitchCommitted, (), (noexcept, override));
   MOCK_METHOD(
       void,
+      onHardSwitchCommitted,
+      (uint64_t, std::optional<uint64_t>, std::chrono::milliseconds),
+      (noexcept, override));
+  MOCK_METHOD(
+      void,
       onSwitchCancelled,
       (SwitchCancelReason),
       (noexcept, override));
@@ -1780,6 +1785,7 @@ TEST_F(LaneManagerTest, HooksSeeTheStartAndEachOutcome) {
   EXPECT_CALL(*stats, onVirtualStarted()).Times(1);
   EXPECT_CALL(*stats, onVirtualClosed()).Times(1);
   EXPECT_CALL(*stats, onStartupFailed()).Times(1);
+  EXPECT_CALL(*stats, onHardSwitchCommitted(_, _, _)).Times(0);
   std::vector<Kind> measured;
   EXPECT_CALL(*stats, onSwitchPrepared()).WillRepeatedly([&] {
     measured.push_back(Kind::Prepared);
@@ -4137,11 +4143,63 @@ TEST_F(LaneManagerTest, BackgroundLaneEndOnlyRemovesTheLane) {
   EXPECT_EQ(subscribeAttempts_.at("video1"), 1);
 }
 
+TEST_F(LaneManagerTest, HardSwitchStatsMeasureThePreparedLagAndCommittedGap) {
+  for (const auto targetGroup :
+       {std::optional<uint64_t>{},
+        std::optional<uint64_t>{38},
+        std::optional<uint64_t>{41},
+        std::optional<uint64_t>{44}}) {
+    SCOPED_TRACE(targetGroup.value_or(0));
+    LaneManagerAbrOptions abr;
+    abr.hardSwitching = true;
+    auto stats = std::make_shared<NiceMock<MockLaneManagerStats>>();
+    abr.stats = stats;
+    manager_ =
+        std::make_shared<MoQLaneManager>(proxy_, kBroadcast, kMaxWait, abr);
+    auto video = subscribe(Role::Video);
+    ASSERT_TRUE(video.hasValue());
+    if (targetGroup) {
+      publish("video1", *targetGroup);
+    }
+    ON_CALL(*policy_, select(_, "video0", 41, _, CurrentLaneState::Available))
+        .WillByDefault(Return(planTo("video1", 0ms)));
+    const auto committedGroup = targetGroup == 44 ? 45 : 42;
+    const auto lag = targetGroup
+        ? std::optional<uint64_t>{targetGroup == 38 ? 3u : 0u}
+        : std::nullopt;
+    EXPECT_CALL(
+        *stats,
+        onHardSwitchCommitted(committedGroup - 42, lag, testing::Ge(1ms)))
+        .Times(1);
+    publish("video0", 41);
+    // Advancing the source while pending must not move the measured cutoff.
+    publish("video0", 42);
+    if (targetGroup == 38) {
+      for (uint64_t group = 39; group <= 41; ++group) {
+        publish("video1", group);
+      }
+    }
+    evb_.runAfterDelay([&] { publish("video1", committedGroup); }, 10);
+    evb_.loop();
+    publish("video1", committedGroup + 1);
+    video.value()->unsubscribe();
+  }
+}
+
 TEST_F(LaneManagerTest, HardSwitchPreservesAcceptedStreamsAcrossCommitAndEnd) {
   for (const bool trackEnded : {false, true}) {
     SCOPED_TRACE(trackEnded);
     LaneManagerAbrOptions abr;
     abr.hardSwitching = true;
+    auto stats = std::make_shared<NiceMock<MockLaneManagerStats>>();
+    abr.stats = stats;
+    if (trackEnded) {
+      EXPECT_CALL(*stats, onHardSwitchCommitted(_, _, _)).Times(0);
+    } else {
+      EXPECT_CALL(
+          *stats, onHardSwitchCommitted(3, testing::Eq(std::nullopt), _))
+          .Times(1);
+    }
     manager_ =
         std::make_shared<MoQLaneManager>(proxy_, kBroadcast, kMaxWait, abr);
     sent_.clear();
