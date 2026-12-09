@@ -1566,6 +1566,177 @@ INSTANTIATE_TEST_SUITE_P(
     ValuesIn(faultCases()),
     caseName);
 
+// A track no viewer subscribed to before the hub went away.
+const FullTrackName kNewTrack{TrackNamespace{{"live"}}, "audio"};
+
+// Holds one session and connects a fresh one in its place once it has received
+// a GOAWAY, is draining or has closed, as MoQUpstreamProvider asks. A call made
+// while it connects would connect again; a provider for many tracks would share
+// the one connection.
+class ReconnectingUpstreamProvider : public MoQUpstreamProvider {
+ public:
+  using Connect =
+      folly::Function<folly::coro::Task<std::shared_ptr<MoQSession>>()>;
+
+  explicit ReconnectingUpstreamProvider(Connect connect)
+      : connect_(std::move(connect)) {}
+
+  folly::coro::Task<MoQUpstreamSessionResult> getSession(
+      const FullTrackName&,
+      const TrackRequestParameters&,
+      bool) override {
+    if (!session_ || session_->hasReceivedGoaway() || session_->isDraining() ||
+        session_->isClosed()) {
+      session_ = co_await connect_();
+      ++connections_;
+    }
+    co_return session_;
+  }
+
+  size_t connections() const {
+    return connections_;
+  }
+
+ private:
+  Connect connect_;
+  std::shared_ptr<MoQSession> session_;
+  size_t connections_{0};
+};
+
+// The proxy's one provider holds one session to the hub, which drains with a
+// session GOAWAY with no timeout, as a relay restarting does.
+class MoQProxyOneProviderGoawayTest : public MoQProxyGracefulSwitchTest {
+ protected:
+  // A SUBSCRIBE that may be refused, from a viewer of its own.
+  folly::coro::Task<Publisher::SubscribeResult> trySubscribe(
+      FullTrackName track) {
+    auto* link = co_await links_.connect(proxy_);
+    viewerSessions_.push_back(link->client);
+    auto request = SubscribeRequest::make(track);
+    request.filter = LocationFilter::nextObject();
+    co_return co_await link->client->subscribe(
+        std::move(request), std::make_shared<CheckingViewer>(origin_, track));
+  }
+
+  // A session to the newest hub, as a connection to a relay's address reaches
+  // the process that took over from the one draining.
+  folly::coro::Task<std::shared_ptr<MoQSession>> connectToNewestHub() {
+    auto hub = hubs_.back();
+    auto* link = co_await links_.connect(hub);
+    hub->attach(link->server);
+    co_return link->client;
+  }
+};
+
+// The provider returns the session it holds until that session closes. The
+// session refuses every track subscribed after the GOAWAY, within the switch
+// deadline and after it, so no SUBSCRIBE for one reaches the hub. The switch
+// of the track already served gets only the session it is leaving and fails
+// at its deadline, and the hub serves that track on.
+TEST_P(
+    MoQProxyOneProviderGoawayTest,
+    AProviderKeepingTheSessionFailsNewTracksAndTheSwitch) {
+  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+    co_await start(/*hubCount=*/1);
+    auto viewer = co_await subscribeViewer();
+    hubs_[0]->publishGroup(kTrack, 0);
+    co_await settle();
+
+    const auto goawayAt = std::chrono::steady_clock::now();
+    hubs_[0]->sendGoaway(Goaway{});
+    co_await settle();
+    auto withinDeadline = co_await trySubscribe(kNewTrack);
+    EXPECT_EQ(proxy_->switchStats().gracefulSwitches.failed, 0);
+    co_await waitUntil(
+        [&] { return proxy_->switchStats().gracefulSwitches.failed == 1; });
+    EXPECT_GE(std::chrono::steady_clock::now() - goawayAt, kSwitchDeadline);
+    auto afterDeadline = co_await trySubscribe(kNewTrack);
+    hubs_[0]->publishGroup(kTrack, 1);
+    co_await settle();
+
+    for (const auto* refused : {&withinDeadline, &afterDeadline}) {
+      CO_ASSERT_TRUE(refused->hasError());
+      EXPECT_EQ(refused->error().errorCode, SubscribeErrorCode::GOING_AWAY);
+      EXPECT_EQ(
+          refused->error().reasonPhrase,
+          "upstream subscribe failed: Session received GOAWAY");
+    }
+    EXPECT_THAT(hubs_[0]->subscribeFilters(kNewTrack), IsEmpty());
+    expectIntact(*viewer);
+    const std::map<uint64_t, uint64_t> hubOfGroup{{0, 0}, {1, 0}};
+    EXPECT_EQ(viewer->hubOfGroup(), hubOfGroup);
+    const auto& stats = proxy_->switchStats();
+    EXPECT_EQ(stats.gracefulSwitches.started, 1);
+    EXPECT_EQ(stats.gracefulSwitches.completed, 0);
+    EXPECT_EQ(stats.upstreamsLost, 0);
+    co_await leaveAndExpectIdle({kTrack, kNewTrack});
+  }));
+}
+
+// The provider connects a fresh session in place of the one that received the
+// GOAWAY, and the connection reaches hub 1, the newest hub. The track already
+// served switches to it within the deadline and hands over, and a track
+// subscribed after the GOAWAY is served through it.
+TEST_P(
+    MoQProxyOneProviderGoawayTest,
+    AProviderThatReconnectsServesNewTracksAndTheSwitch) {
+  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+    addHub();
+    auto provider = std::make_shared<ReconnectingUpstreamProvider>(
+        [this] { return connectToNewestHub(); });
+    proxy_ = makeProxy({provider});
+    auto viewer = co_await subscribeViewer();
+    addHub();
+    for (uint64_t group = 0; group < 2; group++) {
+      hubs_[0]->publishGroup(kTrack, group);
+      hubs_[1]->publishGroup(kTrack, group);
+    }
+    co_await settle();
+
+    const auto goawayAt = std::chrono::steady_clock::now();
+    hubs_[0]->sendGoaway(Goaway{});
+    co_await waitForSubscribe(*hubs_[1], 1);
+    EXPECT_THAT(
+        hubs_[1]->subscribeTimes(kTrack),
+        ElementsAre(Lt(goawayAt + kSwitchDeadline)));
+    auto newViewer = co_await subscribeViewer(kNewTrack);
+    hubs_[1]->publishGroup(kTrack, 2);
+    hubs_[1]->publishGroup(kNewTrack, 0);
+    co_await settle();
+    hubs_[0]->publishGroup(kTrack, 2);
+    co_await waitForHandover();
+    hubs_[1]->publishGroup(kTrack, 3);
+    co_await settle();
+
+    expectHandedOver(*viewer, {{0, 0}, {1, 0}, {2, 1}, {3, 1}});
+    EXPECT_EQ(proxy_->switchStats().gracefulSwitches.failed, 0);
+    expectIntact(*newViewer);
+    const std::map<uint64_t, uint64_t> newTrackHubOfGroup{{0, 1}};
+    EXPECT_EQ(newViewer->hubOfGroup(), newTrackHubOfGroup);
+    EXPECT_THAT(hubs_[0]->subscribeFilters(kNewTrack), IsEmpty());
+    EXPECT_EQ(provider->connections(), 2);
+    co_await leaveAndExpectIdle({kTrack, kNewTrack});
+  }));
+}
+
+// One hop, on the drafts where a session that received a GOAWAY refuses new
+// requests.
+std::vector<SwitchCase> oneProviderGoawayCases() {
+  std::vector<SwitchCase> cases;
+  for (auto version : kSupportedVersions) {
+    if (getDraftMajorVersion(version) >= 18) {
+      cases.push_back(SwitchCase{version, Hops::One, "OneSubgroup", {}});
+    }
+  }
+  return cases;
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Draft18AndLater,
+    MoQProxyOneProviderGoawayTest,
+    ValuesIn(oneProviderGoawayCases()),
+    caseName);
+
 class MoQProxyChainSwitchTest : public MoQProxyUpstreamSwitchTest {};
 
 // viewer <-> edge proxy <-> proxy 0 or proxy 1 <-> hub. Proxy 0 shuts down
