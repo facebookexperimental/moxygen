@@ -310,6 +310,8 @@ class MoQSession : public Subscriber,
       SessionCloseErrorCode error,
       folly::Optional<uint32_t> wtError = folly::none);
 
+  // Before SETUP completes this closes the session, except from the server's
+  // CLIENT_SETUP callbacks, where it is held until SETUP completes.
   void goaway(Goaway goaway) override;
 
   // Draft-18 request-stream GOAWAY (per-request migration): ask the peer to
@@ -1709,6 +1711,8 @@ class MoQSession : public Subscriber,
       std::make_shared<MessageParameterExtensions>()};
   std::vector<std::shared_ptr<MoQExtension>> extensions_;
   bool setupComplete_{false};
+  bool inClientSetup_{false};
+  std::optional<Goaway> goawayAfterSetup_;
   using SetupWaiters = folly::F14FastMap<uint64_t, folly::coro::Promise<void>>;
   std::shared_ptr<SetupWaiters> setupWaiters_;
   bool peerControlStreamReceived_{false};

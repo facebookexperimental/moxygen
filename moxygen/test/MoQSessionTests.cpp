@@ -1067,6 +1067,79 @@ CO_TEST_P_X(GoawayTimeoutTest, ClosingPeerSubscriptionCancelsTimeout) {
   clientSession_->close(SessionCloseErrorCode::NO_ERROR);
 }
 
+// The server sends GOAWAY from its CLIENT_SETUP callback, as a relay does when
+// it redirects a new session.
+class GoawayDuringSetupTest : public MoQSessionTest {
+ public:
+  static constexpr std::string_view kNewSessionUri = "moqt://relay-b.example";
+
+  folly::Expected<folly::Unit, SessionCloseErrorCode> validateAuthority(
+      const moxygen::Setup& /* clientSetup */,
+      uint64_t /* negotiatedVersion */,
+      std::shared_ptr<MoQSession> session) override {
+    Goaway goaway;
+    goaway.newSessionUri = kNewSessionUri;
+    session->goaway(std::move(goaway));
+    return folly::unit;
+  }
+};
+
+INSTANTIATE_TEST_SUITE_P(
+    GoawayDuringSetupTest,
+    GoawayDuringSetupTest,
+    testing::ValuesIn(getSupportedVersionParams()),
+    versionParamsName);
+
+CO_TEST_P_X(GoawayDuringSetupTest, SentOnceSetupCompletes) {
+  folly::coro::Baton goawayReceived;
+  std::string newSessionUri;
+  EXPECT_CALL(*clientPublisher, goaway(_)).WillOnce([&](const Goaway& goaway) {
+    newSessionUri = goaway.newSessionUri;
+    goawayReceived.post();
+  });
+  // With nothing open, the server closes once the GOAWAY is flushed, which can
+  // cancel the client's setup() before it returns.
+  co_await folly::coro::co_awaitTry(setupMoQSession());
+  co_await goawayReceived;
+  EXPECT_EQ(newSessionUri, kNewSessionUri);
+  clientSession_->close(SessionCloseErrorCode::NO_ERROR);
+}
+
+// Draft 16 carries requests on the control stream, so a request can arrive in
+// the same read as CLIENT_SETUP.
+using LegacyGoawayDuringSetupTest = GoawayDuringSetupTest;
+INSTANTIATE_TEST_SUITE_P(
+    LegacyGoawayDuringSetupTest,
+    LegacyGoawayDuringSetupTest,
+    testing::Values(VersionParams{{kVersionDraft16}, kVersionDraft16}),
+    versionParamsName);
+
+CO_TEST_P_X(LegacyGoawayDuringSetupTest, RefusesRequestSentWithSetup) {
+  RecordingSessionCloseCallback closeCallback;
+  serverSession_->setSessionCloseCallback(&closeCallback);
+  serverSession_->setPublishHandler(serverPublisher);
+  serverSession_->start();
+  EXPECT_CALL(*serverPublisher, subscribe(_, _)).Times(0);
+
+  MoQFrameWriter writer;
+  writer.initializeVersion(getServerSelectedVersion());
+  folly::IOBufQueue writeBuf{folly::IOBufQueue::cacheChainLength()};
+  EXPECT_TRUE(writeClientSetup(
+                  writeBuf,
+                  getClientSetup(initialMaxRequestID_),
+                  getServerSelectedVersion())
+                  .hasValue());
+  EXPECT_TRUE(
+      writer.writeSubscribeRequest(writeBuf, getSubscribe(kTestTrackName))
+          .hasValue());
+  auto bidi = clientWt_->createBidiStream();
+  EXPECT_TRUE(bidi.hasValue());
+  bidi->writeHandle->writeStreamData(writeBuf.move(), false, nullptr);
+
+  co_await closeCallback.closed;
+  EXPECT_EQ(closeCallback.errorCode, SessionCloseErrorCode::NO_ERROR);
+}
+
 CO_TEST_P_X(GoawayTimeoutTest, ZeroTimeoutDoesNotCloseOpenPeerSubscription) {
   auto subscription = co_await openPeerSubscription();
   if (!subscription) {

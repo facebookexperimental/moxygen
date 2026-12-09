@@ -3750,6 +3750,10 @@ void MoQSession::goaway(Goaway goaway) {
   if (!draining_) {
     // GOAWAY is a control message, which may only follow SETUP.
     if (!setupComplete_) {
+      if (inClientSetup_) {
+        goawayAfterSetup_ = std::move(goaway);
+        return;
+      }
       close(SessionCloseErrorCode::NO_ERROR);
       return;
     }
@@ -4270,6 +4274,16 @@ void MoQSession::onServerSetup(Setup serverSetup) {
 void MoQSession::onClientSetup(Setup clientSetup) {
   XCHECK(dir_ == MoQControlCodec::Direction::SERVER);
   XLOG(DBG1) << __func__ << " sess=" << this;
+  inClientSetup_ = true;
+  // Request streams wait for SETUP and resume on the executor, so this
+  // GOAWAY precedes every request.
+  auto sendGoawayAfterSetup = folly::makeGuard([this] {
+    inClientSetup_ = false;
+    auto held = std::exchange(goawayAfterSetup_, std::nullopt);
+    if (held && setupComplete_ && !closed_) {
+      goaway(std::move(*held));
+    }
+  });
 
   auto moqtImplementation = getMoQTImplementationIfPresent(clientSetup.params);
   if (moqtImplementation) {
