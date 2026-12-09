@@ -1,0 +1,109 @@
+Add FOLLY_ENABLE_ATOMIC_128, on by default. When it is off, the libatomic link
+probe skips the 16-byte case and atomic_shared_ptr uses its fallback, so GCC
+builds do not need libatomic.
+
+diff --git a/cmake/folly-config.h.cmake b/cmake/folly-config.h.cmake
+index 7c19bbf..19d9612 100644
+--- a/cmake/folly-config.h.cmake
++++ b/cmake/folly-config.h.cmake
+@@ -57,6 +57,7 @@
+ #cmakedefine FOLLY_HAVE_LINUX_VDSO 1
+ #cmakedefine FOLLY_HAVE_MALLOC_USABLE_SIZE 1
+ #cmakedefine FOLLY_HAVE_INT128_T 1
++#cmakedefine01 FOLLY_ENABLE_ATOMIC_128
+ #cmakedefine FOLLY_HAVE_WCHAR_SUPPORT 1
+ #cmakedefine FOLLY_HAVE_EXTRANDOM_SFMT19937 1
+ #cmakedefine HAVE_VSNPRINTF_ERRORS 1
+diff --git a/cmake/folly-deps.cmake b/cmake/folly-deps.cmake
+index a0f6702..499cbd1 100644
+--- a/cmake/folly-deps.cmake
++++ b/cmake/folly-deps.cmake
+@@ -601,22 +601,40 @@ message(STATUS "Setting FOLLY_USE_SYMBOLIZER: ${FOLLY_USE_SYMBOLIZER}")
+ message(STATUS "Setting FOLLY_HAVE_ELF: ${FOLLY_HAVE_ELF}")
+ message(STATUS "Setting FOLLY_HAVE_DWARF: ${FOLLY_HAVE_DWARF}")
+ 
+-# Using clang with libstdc++ requires explicitly linking against libatomic
+-check_cxx_source_compiles(
++option(
++  FOLLY_ENABLE_ATOMIC_128
++  "If enabled, folly::atomic_shared_ptr uses 16-byte atomics, which may \
++  require linking against libatomic."
++  ON
++)
++if (FOLLY_ENABLE_ATOMIC_128)
++  set(FOLLY_ATOMIC_PROBE_TYPE
++    "struct alignas(16) Test { uint64_t lo; uint64_t hi; };")
++  set(FOLLY_ATOMIC_PROBE_SUFFIX "")
++else ()
++  set(FOLLY_ATOMIC_PROBE_TYPE "struct Test { bool val; };")
++  set(FOLLY_ATOMIC_PROBE_SUFFIX "_NO_128")
++endif ()
++set(FOLLY_ATOMIC_PROBE_SOURCE
+   "
+   #include <atomic>
++  #include <cstdint>
+   int main(int argc, char** argv) {
+     std::atomic<uint8_t> a1;
+     std::atomic<uint16_t> a2;
+     std::atomic<uint32_t> a4;
+     std::atomic<uint64_t> a8;
+-    struct alignas(16) Test { uint64_t lo; uint64_t hi; };
++    ${FOLLY_ATOMIC_PROBE_TYPE}
+     std::atomic<Test> s(Test{});
+     s.store(s.load());
+     return a1++ + a2++ + a4++ + a8++ + unsigned(s.is_lock_free());
+-  }"
+-  FOLLY_CPP_ATOMIC_BUILTIN)
+-if (NOT FOLLY_CPP_ATOMIC_BUILTIN)
++  }")
++
++# Using clang with libstdc++ requires explicitly linking against libatomic
++check_cxx_source_compiles(
++  "${FOLLY_ATOMIC_PROBE_SOURCE}"
++  FOLLY_CPP_ATOMIC_BUILTIN${FOLLY_ATOMIC_PROBE_SUFFIX})
++if (NOT FOLLY_CPP_ATOMIC_BUILTIN${FOLLY_ATOMIC_PROBE_SUFFIX})
+   find_library(ATOMIC_LIBRARY NAMES libatomic.so.1 atomic)
+   if (NOT ATOMIC_LIBRARY)
+     set(ATOMIC_LIBRARY atomic)
+@@ -624,20 +642,9 @@ if (NOT FOLLY_CPP_ATOMIC_BUILTIN)
+   list(APPEND CMAKE_REQUIRED_LIBRARIES ${ATOMIC_LIBRARY})
+   list(APPEND FOLLY_LINK_LIBRARIES ${ATOMIC_LIBRARY})
+   check_cxx_source_compiles(
+-    "
+-    #include <atomic>
+-    int main(int argc, char** argv) {
+-      std::atomic<uint8_t> a1;
+-      std::atomic<uint16_t> a2;
+-      std::atomic<uint32_t> a4;
+-      std::atomic<uint64_t> a8;
+-      struct alignas(16) Test { uint64_t lo; uint64_t hi; };
+-      std::atomic<Test> s(Test{});
+-      s.store(s.load());
+-      return a1++ + a2++ + a4++ + a8++ + unsigned(s.is_lock_free());
+-    }"
+-    FOLLY_CPP_ATOMIC_WITH_LIBATOMIC)
+-  if (NOT FOLLY_CPP_ATOMIC_WITH_LIBATOMIC)
++    "${FOLLY_ATOMIC_PROBE_SOURCE}"
++    FOLLY_CPP_ATOMIC_WITH_LIBATOMIC${FOLLY_ATOMIC_PROBE_SUFFIX})
++  if (NOT FOLLY_CPP_ATOMIC_WITH_LIBATOMIC${FOLLY_ATOMIC_PROBE_SUFFIX})
+     message(FATAL_ERROR "unable to link C++ std::atomic code: you may need \
+       to install GNU libatomic")
+   endif ()
+diff --git a/folly/concurrency/AtomicSharedPtr.h b/folly/concurrency/AtomicSharedPtr.h
+index 2730b1f..70982a1 100644
+--- a/folly/concurrency/AtomicSharedPtr.h
++++ b/folly/concurrency/AtomicSharedPtr.h
+@@ -28,8 +28,12 @@
+ #include <folly/memory/SanitizeLeak.h>
+ #include <folly/synchronization/AtomicUtil.h>
+ 
++#ifndef FOLLY_ENABLE_ATOMIC_128
++#define FOLLY_ENABLE_ATOMIC_128 1
++#endif
++
+ #if (defined(__GLIBCXX__) || FOLLY_HAS_ATOMIC_SHARED_PTR_HOOKED_LIBCXX) && \
+-    FOLLY_HAS_PACKED_SYNC_PTR
++    FOLLY_HAS_PACKED_SYNC_PTR && FOLLY_ENABLE_ATOMIC_128
+ #define FOLLY_HAS_ATOMIC_SHARED_PTR_HOOKED 1
+ #else
+ #define FOLLY_HAS_ATOMIC_SHARED_PTR_HOOKED 0

@@ -6,9 +6,9 @@
 
 #include <iomanip>
 #include <memory>
+#include <sstream>
 #include <vector>
 
-#include <fmt/format.h>
 #include <folly/coro/Sleep.h>
 #include <folly/executors/IOThreadPoolExecutor.h>
 #include <folly/init/Init.h>
@@ -16,6 +16,7 @@
 #include <folly/logging/xlog.h>
 
 #include "moxygen/moqtest/MoQPerfTestClient.h"
+#include "moxygen/moqtest/PromMetrics.h"
 #include "moxygen/samples/util/Utils.h"
 
 // Declared in MoQPerfTestClient.cpp.
@@ -53,6 +54,12 @@ DEFINE_uint32(
     object_interval_ms,
     33,
     "Interval between objects in milliseconds");
+DEFINE_string(
+    metrics_out,
+    "",
+    "If set, write Prometheus .prom metrics (including the end-to-end latency "
+    "histogram) to this path once per second, for a node_exporter textfile "
+    "collector to scrape");
 
 namespace {
 
@@ -72,6 +79,8 @@ struct Totals {
   uint64_t latencySumMs{0};
   uint64_t latencyObjects{0};
   moxygen::AtomicLatency::Interval interval;
+  moxygen::LatencyQuantiles quantiles;
+  moxygen::LatencyHistogram latency;
 
   double avgLatencyMs() const {
     return latencyObjects > 0 ? static_cast<double>(latencySumMs) /
@@ -96,13 +105,54 @@ Totals sumResults(const Clients& clients) {
     t.latencySumMs += r.totalLatencyMs;
     t.latencyObjects += r.latencyObjects;
     t.interval.merge(r.intervalLatency);
+    t.quantiles.merge(r.intervalQuantiles);
+    t.latency.merge(r.latency);
   }
   return t;
 }
 
+// Whole-run latency built from the drained intervals.
+struct RunLatency {
+  moxygen::LatencyQuantiles quantiles;
+  moxygen::AtomicLatency::Interval interval;
+
+  void add(const Totals& t) {
+    quantiles.merge(t.quantiles);
+    interval.merge(t.interval);
+  }
+};
+
+// Rewrite the whole .prom file each tick.
+void writePromFile(
+    const std::string& path,
+    const std::string& labels,
+    const Totals& t,
+    double throughputMbps) {
+  moxygen::PromWriter w(labels);
+  w.gauge("moqperf_subscribers", "Active subscribers", t.currentSubscribers);
+  w.gauge(
+      "moqperf_throughput_mbps", "Interval throughput in Mbps", throughputMbps);
+  w.counter("moqperf_objects_total", "Objects received", t.objects);
+  w.counter("moqperf_bytes_total", "Bytes received", t.bytes);
+  w.counter("moqperf_resets_total", "Subgroup resets", t.resets);
+  w.counter("moqperf_failures_total", "Subscribe failures", t.failures);
+  w.gauge(
+      "moqperf_latency_avg_ms",
+      "Run-average end-to-end object latency in ms",
+      t.avgLatencyMs());
+  w.histogram(
+      "moqperf_object_latency_seconds",
+      "End-to-end object latency in seconds",
+      {{"", t.latency}});
+  w.writeFile(path);
+}
+
 folly::coro::Task<void> aggregateStats(
     const Clients& clients,
-    folly::CancellationToken cancelToken) {
+    folly::CancellationToken cancelToken,
+    std::string metricsOut,
+    std::string promLabels,
+    RunLatency& runLatency) {
   auto startTime = std::chrono::steady_clock::now();
   Totals last;
 
@@ -136,6 +186,15 @@ folly::coro::Task<void> aggregateStats(
                << " | Failures: " << t.failures - last.failures << "/s, "
                << t.failures << " total"
                << " | Done: " << t.completed << "/" << clients.size();
+    if (t.quantiles.count() > 0) {
+      XLOG(INFO) << "[LATENCY_HIST] [" << elapsed << "s] "
+                 << t.quantiles.toString();
+    }
+    runLatency.add(t);
+
+    if (!metricsOut.empty()) {
+      writePromFile(metricsOut, promLabels, t, mbps);
+    }
     last = t;
 
     if (t.completed >= clients.size()) {
@@ -188,6 +247,17 @@ int main(int argc, char** argv) {
              << "/sec; Max subscribers (per thread): "
              << subscriberMaxPerThread;
 
+  std::string versionsLabel = FLAGS_versions.empty() ? "all" : FLAGS_versions;
+  std::ostringstream labelStream;
+  labelStream << "transport=\"" << moxygen::escapeLabelValue(transportName)
+              << "\""
+              << ",subs=\"" << FLAGS_subscriber_max << "\""
+              << ",first_object_size=\"" << FLAGS_first_object_size << "\""
+              << ",other_object_size=\"" << FLAGS_other_object_size << "\""
+              << ",versions=\"" << moxygen::escapeLabelValue(versionsLabel)
+              << "\"";
+  std::string promLabels = labelStream.str();
+
   try {
     auto url = proxygen::URL(FLAGS_relay_url);
     folly::CancellationSource cancelSource;
@@ -221,11 +291,17 @@ int main(int argc, char** argv) {
       clients.push_back(std::move(client));
     }
 
+    RunLatency runLatency;
     {
       folly::ScopedEventBaseThread statsThread;
       folly::coro::co_withExecutor(
           statsThread.getEventBaseKeepAlive(),
-          aggregateStats(clients, cancelSource.getToken()))
+          aggregateStats(
+              clients,
+              cancelSource.getToken(),
+              FLAGS_metrics_out,
+              promLabels,
+              runLatency))
           .start();
 
       // Wait for all client tasks to complete
@@ -234,6 +310,7 @@ int main(int argc, char** argv) {
     }
 
     auto t = sumResults(clients);
+    runLatency.add(t);
     auto duration = t.durationSeconds;
     double throughputMbps = duration > 0
         ? t.bytes * 8.0 / kBitsPerMbit / static_cast<double>(duration)
@@ -254,10 +331,27 @@ int main(int argc, char** argv) {
                  << fmt::format("{:.1f}", t.avgLatencyMs()) << " ms ("
                  << t.latencyObjects << " objects measured)";
     }
+    if (runLatency.quantiles.count() > 0) {
+      const auto& q = runLatency.quantiles;
+      XLOG(INFO) << fmt::format(
+          "  Object Latency p50/p90/p95/p99/p99.9/max: {}/{}/{}/{}/{}/{} ms",
+          *q.quantile(0.5),
+          *q.quantile(0.9),
+          *q.quantile(0.95),
+          *q.quantile(0.99),
+          *q.quantile(0.999),
+          runLatency.interval.maxMs);
+    }
     XLOG(INFO) << "  Result: "
                << (t.completed == clients.size()
                        ? "SUCCESS - Track ended naturally"
                        : "Test stopped");
+
+    // Client threads are already joined, so this snapshot captures the final
+    // tail.
+    if (!FLAGS_metrics_out.empty()) {
+      writePromFile(FLAGS_metrics_out, promLabels, t, throughputMbps);
+    }
     return 0;
   } catch (const std::exception& ex) {
     XLOG(ERR) << "Exception: " << ex.what();

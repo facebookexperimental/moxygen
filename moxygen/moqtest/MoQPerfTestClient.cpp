@@ -342,8 +342,9 @@ MoQPerfTestClient::MoQPerfTestClient(
   // end within the test.  A group longer than the whole test still gets one
   // group.
   uint64_t groupMs = uint64_t(objectsPerGroup) * objectIntervalMs;
-  uint64_t groups = groupMs > 0 ? uint64_t(durationSeconds) * 1000 / groupMs
-                                : durationSeconds;
+  uint64_t groups = groupMs > 0
+      ? uint64_t(durationSeconds) * 1000 / groupMs
+      : durationSeconds;
   params_.lastGroupInTrack = groups > 0 ? groups - 1 : 0;
 }
 
@@ -532,6 +533,7 @@ void MoQPerfTestClient::recordObject(
   bytes_.fetch_add(bytes, std::memory_order_relaxed);
   if (latencyMs) {
     latency_.record(*latencyMs);
+    latencyQuantiles_.record(*latencyMs);
   }
 }
 
@@ -547,6 +549,8 @@ MoQPerfTestClient::TestResults MoQPerfTestClient::getResults() const {
   results.totalLatencyMs = latency_.sumMs();
   results.latencyObjects = latency_.count();
   results.intervalLatency = latency_.takeInterval();
+  results.intervalQuantiles = latencyQuantiles_.takeInterval();
+  results.latency = latency_.snapshot();
   results.durationSeconds =
       std::chrono::duration_cast<std::chrono::seconds>(
           std::chrono::steady_clock::now() - startTime_.load())

@@ -218,6 +218,12 @@ class StreamPublisherImpl
   folly::Expected<folly::Unit, MoQPublishError> endOfSubgroup() override;
   void reset(ResetStreamErrorCode error) override;
 
+  // A session-side reset. Later writes return CANCELLED.
+  void cancel(ResetStreamErrorCode error) {
+    cancelled_ = true;
+    reset(error);
+  }
+
   // Null for a subgroup stream, whose counts belong to its track.
   std::shared_ptr<const MoQTrackStats> getTrackStats() const override {
     if (streamType_ != StreamType::FETCH_HEADER) {
@@ -400,6 +406,12 @@ class StreamPublisherImpl
   }
 
   MoQPublishError stopForwarding() {
+    // The session can drop a subgroup during a pause. A later resume does not
+    // reach the dropped subgroup.
+    if (cancelled_) {
+      return MoQPublishError(
+          MoQPublishError::CANCELLED, "Write after stream cancelled");
+    }
     reset(ResetStreamErrorCode::INTERNAL_ERROR);
     return MoQPublishError(
         MoQPublishError::API_ERROR, "shouldForward is false");
@@ -1585,7 +1597,7 @@ class MoQSession::TrackPublisherImpl : public MoQSession::PublisherImpl,
       }
     }
     for (auto& subgroup : waiting) {
-      subgroup->reset(code);
+      subgroup->cancel(code);
     }
   }
 
@@ -1815,6 +1827,8 @@ class MoQSession::TrackPublisherImpl : public MoQSession::PublisherImpl,
     if (pendingPauseID_ == requestID) {
       pendingPauseID_.reset();
       setForward(false);
+      // A subgroup still waiting for credit has not reached the wire.
+      resetWaitingSubgroups(ResetStreamErrorCode::CANCELLED);
     }
   }
 
@@ -5737,6 +5751,15 @@ folly::coro::Task<void> MoQSession::handleSubscribe(
   //// publishHandler_
   params.eraseAllParamsOfType(TrackRequestParamKey::DELIVERY_TIMEOUT);
 
+  // The application can clear the handler while this request is queued.
+  if (!publishHandler_) {
+    subscribeError(
+        {requestID,
+         SubscribeErrorCode::INTERNAL_ERROR,
+         "No publisher callback set"},
+        *replyContext);
+    co_return;
+  }
   auto token = co_await folly::coro::co_current_cancellation_token;
   // Must run before subscribe(). The handler of a FETCH held for this
   // SUBSCRIBE is suspended on the dependency's future, so it resumes through
@@ -6527,6 +6550,13 @@ folly::coro::Task<void> MoQSession::handlePublish(
       PublishError{requestID, PublishErrorCode::INTERNAL_ERROR, ""};
   auto token = co_await folly::coro::co_current_cancellation_token;
 
+  // The application can clear the handler while this request is queued.
+  if (!subscribeHandler_) {
+    publishErr.errorCode = PublishErrorCode::NOT_SUPPORTED;
+    publishErr.reasonPhrase = "Not a subscriber";
+    publishError(publishErr, *replyContext);
+    co_return;
+  }
   try {
     // Call publish handler synchronously (now returns PublishResult)
     auto publishResult =
@@ -7188,6 +7218,16 @@ folly::coro::Task<void> MoQSession::handleTrackStatus(
   const bool sendTrackProperties =
       getDraftMajorVersion(getNegotiatedVersion()) < 22 ||
       trackStatus.includeProperties;
+  // The application can clear the handler while this request is queued.
+  if (!publishHandler_) {
+    trackStatusError(
+        {trackStatus.requestID,
+         TrackStatusErrorCode::INTERNAL_ERROR,
+         "No publisher callback set"},
+        *replyContext);
+    retireRequestID(/*signalWriteLoop=*/false);
+    co_return;
+  }
   auto token = co_await folly::coro::co_current_cancellation_token;
   auto trackStatusResult =
       co_await co_awaitTry(publishHandler_->trackStatus(trackStatus));
@@ -9284,7 +9324,7 @@ std::optional<std::string> MoQSession::getMoQTImplementationIfPresent(
 
 /*static*/
 std::string MoQSession::getMoQTImplementationString(uint64_t version) {
-  return fmt::format("Meta moxygen draft-{}", getDraftMajorVersion(version));
+  return fmt::format("openmoq moxygen draft-{}", getDraftMajorVersion(version));
 }
 
 uint64_t MoQSession::getMaxAuthTokenCacheSizeIfPresent(
