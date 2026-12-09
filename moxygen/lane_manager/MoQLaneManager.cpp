@@ -1285,7 +1285,8 @@ MoQLaneManager::MoQLaneManager(
           std::chrono::seconds(5),
           abr_.immutableCatalog ? CatalogReader::Mode::ImmutableSnapshot
                                 : CatalogReader::Mode::Live,
-          abr_.stats) {}
+          abr_.stats,
+          abr_.includePassthroughTracks) {}
 
 void MoQLaneManager::recordSwitchOutcome(const SwitchOutcome& outcome) const {
   if (!abr_.stats) {

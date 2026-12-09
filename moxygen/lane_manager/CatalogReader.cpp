@@ -139,11 +139,12 @@ bool equalSet(
 std::optional<SwitchingSet> CatalogReader::makeSet(
     const MediaCatalog& catalog,
     std::string_view role,
-    std::optional<CohortSelection>& selection) {
+    std::optional<CohortSelection>& selection) const {
   std::optional<SwitchingSet> set;
   for (const auto& track : catalog.tracks) {
-    // FBMS passthrough ("live-pst-*") is not a switchable lane.
-    if (track.role != role || track.name.find("-pst-") != std::string::npos) {
+    if (track.role != role ||
+        (!includePassthroughTracks_ &&
+         track.name.find("-pst-") != std::string::npos)) {
       continue;
     }
     if (!selection) {
@@ -230,13 +231,15 @@ CatalogReader::CatalogReader(
     TrackNamespace broadcast,
     std::chrono::milliseconds firstCatalogWait,
     Mode mode,
-    std::shared_ptr<LaneManagerStatsCallback> stats)
+    std::shared_ptr<LaneManagerStatsCallback> stats,
+    bool includePassthroughTracks)
     : proxy_(std::move(proxy)),
       track_{std::move(broadcast), std::string(kCatalogTrackName)},
       callback_(std::make_shared<Callback>(this)),
       acquisition_(std::make_shared<Acquisition>(std::move(stats))),
       firstCatalogWait_(firstCatalogWait),
-      mode_(mode) {}
+      mode_(mode),
+      includePassthroughTracks_(includePassthroughTracks) {}
 
 CatalogReader::~CatalogReader() {
   close();

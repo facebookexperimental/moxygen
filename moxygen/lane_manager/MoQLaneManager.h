@@ -41,6 +41,7 @@ struct LaneManagerAbrOptions {
   HoldLimits holdLimits;
   // Read the catalog once with a FETCH instead of subscribing to it.
   bool immutableCatalog{false};
+  bool includePassthroughTracks{false};
   // PassThrough leaves initialization to the upstream payload or the client.
   InitializationMode initializationMode{InitializationMode::PrependCatalogInit};
   // Maximum wait for an initial ready lane after acquiring the catalog.

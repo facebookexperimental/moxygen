@@ -38,7 +38,8 @@ class CatalogReader {
       TrackNamespace broadcast,
       std::chrono::milliseconds firstCatalogWait = std::chrono::seconds(5),
       Mode mode = Mode::Live,
-      std::shared_ptr<LaneManagerStatsCallback> stats = nullptr);
+      std::shared_ptr<LaneManagerStatsCallback> stats = nullptr,
+      bool includePassthroughTracks = false);
   ~CatalogReader();
 
   CatalogReader(const CatalogReader&) = delete;
@@ -77,10 +78,10 @@ class CatalogReader {
     std::string ungroupedTrack;
   };
 
-  static std::optional<SwitchingSet> makeSet(
+  std::optional<SwitchingSet> makeSet(
       const MediaCatalog& catalog,
       std::string_view role,
-      std::optional<CohortSelection>& selection);
+      std::optional<CohortSelection>& selection) const;
   void startSubscription(
       RequestID requestID,
       const TrackRequestParameters& params);
@@ -117,6 +118,7 @@ class CatalogReader {
   std::optional<SwitchingSet> audio_;
   std::chrono::milliseconds firstCatalogWait_;
   Mode mode_;
+  bool includePassthroughTracks_;
   std::function<void()> onUpdate_;
   std::function<void(PublishDoneStatusCode)> onTerminal_;
   std::optional<AbsoluteLocation> latestCatalogLocation_;

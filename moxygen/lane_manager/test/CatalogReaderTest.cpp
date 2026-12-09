@@ -958,21 +958,35 @@ TEST_F(CatalogReaderTest, OrdersLanesByResolutionWithoutBitrates) {
       std::vector<std::string>{"audio0"});
 }
 
-TEST_F(CatalogReaderTest, LeavesThePassthroughLaneOut) {
-  expectSubscribe();
-  expectFetch(R"({"tracks":[
+TEST_F(CatalogReaderTest, PassthroughLanesAreOptIn) {
+  for (const bool includePassthrough : {false, true}) {
+    SCOPED_TRACE(includePassthrough);
+    CatalogReader reader(
+        publisher_,
+        kBroadcast,
+        5s,
+        CatalogReader::Mode::Live,
+        nullptr,
+        includePassthrough);
+    expectSubscribe();
+    expectFetch(R"({"tracks":[
 {"name":"live-pst-v_0","role":"video","altGroup":2,"width":504,"height":896},
 {"name":"live-hd-v_0","role":"video","altGroup":2,"width":480,"height":852},
 {"name":"live-pst-a_0","role":"audio","altGroup":1,"samplerate":44100},
 {"name":"live-hd-a_0","role":"audio","altGroup":1,"samplerate":44100}]})");
-  EXPECT_TRUE(run(reader_.subscribe(kRequestID)));
+    EXPECT_TRUE(run(reader.subscribe(kRequestID)));
 
-  EXPECT_EQ(
-      names(reader_.switchingSet(Role::Video)),
-      std::vector<std::string>{"live-hd-v_0"});
-  EXPECT_EQ(
-      names(reader_.switchingSet(Role::Audio)),
-      std::vector<std::string>{"live-hd-a_0"});
+    EXPECT_EQ(
+        names(reader.switchingSet(Role::Video)),
+        includePassthrough
+            ? (std::vector<std::string>{"live-hd-v_0", "live-pst-v_0"})
+            : (std::vector<std::string>{"live-hd-v_0"}));
+    EXPECT_EQ(
+        names(reader.switchingSet(Role::Audio)),
+        includePassthrough
+            ? (std::vector<std::string>{"live-pst-a_0", "live-hd-a_0"})
+            : (std::vector<std::string>{"live-hd-a_0"}));
+  }
 }
 
 TEST_F(CatalogReaderTest, TakesBitratesFromLaterCatalogs) {
