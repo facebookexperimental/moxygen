@@ -18,7 +18,7 @@ using namespace moxygen::test;
 namespace {
 using testing::_;
 
-class Draft18RequestUpdateGoawayTest : public MoQSessionTest {
+class RequestUpdateGoawayTest : public MoQSessionTest {
  protected:
   struct OpenSubscription {
     SubscribeRequest subscribeRequest;
@@ -153,20 +153,17 @@ class Draft18RequestUpdateGoawayTest : public MoQSessionTest {
 };
 
 INSTANTIATE_TEST_SUITE_P(
-    Draft18RequestUpdateGoawayTest,
-    Draft18RequestUpdateGoawayTest,
-    testing::Values(VersionParams{{kVersionDraft18}, kVersionDraft18}),
+    RequestUpdateGoawayTest,
+    RequestUpdateGoawayTest,
+    testing::Values(
+        VersionParams{{kVersionDraft16}, kVersionDraft16},
+        VersionParams{{kVersionDraft18}, kVersionDraft18},
+        VersionParams{{kVersionDraft22}, kVersionDraft22}),
     versionParamsName);
 
-INSTANTIATE_TEST_SUITE_P(
-    Draft22RequestUpdateGoawayTest,
-    Draft18RequestUpdateGoawayTest,
-    testing::Values(VersionParams{{kVersionDraft22}, kVersionDraft22}),
-    versionParamsName);
-
-CO_TEST_P_X(
-    Draft18RequestUpdateGoawayTest,
-    DrainingRejectsInboundRequestUpdate) {
+// After the server's GOAWAY, neither side refuses an update to the client's
+// subscription.
+CO_TEST_P_X(RequestUpdateGoawayTest, GoawayAcceptsSubscribeUpdate) {
   auto subscription = co_await openSubscription();
   if (!subscription.clientHandle || !subscription.serverConsumer) {
     co_return;
@@ -175,27 +172,12 @@ CO_TEST_P_X(
   if (!keepAlive) {
     co_return;
   }
+  co_await sendGoawayToClient();
 
-  // A drain-rejected REQUEST_UPDATE is unsuccessful, so per spec the publisher
-  // MUST also terminate the subscription with PUBLISH_DONE(UPDATE_FAILED).
-  std::optional<PublishDoneStatusCode> publishDoneStatusCode;
-  folly::coro::Baton publishDone;
-  EXPECT_CALL(*subscribeCallback_, publishDone(_))
-      .WillOnce(
-          [&publishDoneStatusCode, &publishDone](const PublishDone& done) {
-            publishDoneStatusCode = done.statusCode;
-            publishDone.post();
-            return folly::Expected<folly::Unit, MoQPublishError>(folly::unit);
-          });
-
-  // GOAWAY sets draining_; use drain() directly so the client can still send
-  // REQUEST_UPDATE and exercise the peer-side rejection path.
-  serverSession_->drain();
-
+  folly::coro::Baton updateProcessed;
+  expectSubscribeUpdate(subscription.serverHandle, updateProcessed);
   EXPECT_CALL(*clientSubscriberStatsCallback_, onRequestUpdate());
   EXPECT_CALL(*serverPublisherStatsCallback_, onRequestUpdate());
-  EXPECT_CALL(*subscription.serverHandle, requestUpdateCalled).Times(0);
-  EXPECT_CALL(*subscription.serverHandle, requestUpdateResult()).Times(0);
 
   SubscribeUpdate update{
       subscription.subscribeRequest.requestID,
@@ -203,57 +185,9 @@ CO_TEST_P_X(
       LocationFilter::range({1, 0}, {2, 0}),
       kDefaultPriority + 1,
       true};
-
   auto result = co_await subscription.clientHandle->requestUpdate(update);
-  EXPECT_TRUE(result.hasError());
-  if (result.hasError()) {
-    EXPECT_EQ(result.error().requestID, RequestID(getRequestIDMultiplier()));
-    EXPECT_EQ(result.error().errorCode, RequestErrorCode::GOING_AWAY);
-  }
-  co_await publishDone;
-  EXPECT_EQ(publishDoneStatusCode, PublishDoneStatusCode::UPDATE_FAILED);
-  clientSession_->close(SessionCloseErrorCode::NO_ERROR);
-}
-
-CO_TEST_P_X(
-    Draft18RequestUpdateGoawayTest,
-    ReceivedGoawayRejectsLocalRequestUpdate) {
-  auto subscription = co_await openSubscription();
-  if (!subscription.clientHandle || !subscription.serverConsumer) {
-    co_return;
-  }
-  auto keepAlive = co_await openServerSubscriptionToKeepDrainOpen();
-  if (!keepAlive) {
-    co_return;
-  }
-
-  folly::coro::Baton goawayReceived;
-  EXPECT_CALL(*clientPublisher, goaway(_))
-      .WillOnce(testing::Invoke([&goawayReceived](Goaway /* goaway */) {
-        goawayReceived.post();
-      }));
-  serverSession_->goaway(Goaway{});
-  co_await goawayReceived;
-
-  EXPECT_CALL(*clientSubscriberStatsCallback_, onRequestUpdate()).Times(0);
-  EXPECT_CALL(*serverPublisherStatsCallback_, onRequestUpdate()).Times(0);
-  EXPECT_CALL(*subscription.serverHandle, requestUpdateCalled).Times(0);
-  EXPECT_CALL(*subscription.serverHandle, requestUpdateResult()).Times(0);
-
-  SubscribeUpdate update{
-      subscription.subscribeRequest.requestID,
-      RequestID(0),
-      LocationFilter::range({1, 0}, {2, 0}),
-      kDefaultPriority + 1,
-      true};
-
-  auto result = co_await subscription.clientHandle->requestUpdate(update);
-  EXPECT_TRUE(result.hasError());
-  if (result.hasError()) {
-    EXPECT_EQ(result.error().requestID, MoQSession::failedLocalRequestID());
-    EXPECT_EQ(result.error().errorCode, RequestErrorCode::GOING_AWAY);
-  }
-  co_await rescheduleN(4);
+  EXPECT_TRUE(result.hasValue());
+  co_await updateProcessed;
 
   std::optional<PublishDoneStatusCode> publishDoneStatusCode;
   folly::coro::Baton publishDone;
@@ -265,49 +199,12 @@ CO_TEST_P_X(
   clientSession_->close(SessionCloseErrorCode::NO_ERROR);
 }
 
-CO_TEST_P_X(
-    Draft18RequestUpdateGoawayTest,
-    ReceivedGoawayRejectsInboundRequestUpdate) {
+// The same for an update from the server to the client's PUBLISH.
+CO_TEST_P_X(RequestUpdateGoawayTest, GoawayAcceptsPublishUpdate) {
   auto publish = co_await openClientPublish();
   if (!publish.serverHandle || !publish.serverConsumer) {
     co_return;
   }
-  co_await sendGoawayToClient();
-
-  std::optional<PublishDoneStatusCode> publishDoneStatusCode;
-  folly::coro::Baton publishDone;
-  EXPECT_CALL(*publish.serverConsumer, publishDone(_))
-      .WillOnce(
-          [&publishDoneStatusCode, &publishDone](const PublishDone& done) {
-            publishDoneStatusCode = done.statusCode;
-            publishDone.post();
-            return folly::Expected<folly::Unit, MoQPublishError>(folly::unit);
-          });
-  EXPECT_CALL(*serverSubscriberStatsCallback_, onRequestUpdate());
-  EXPECT_CALL(*clientPublisherStatsCallback_, onRequestUpdate());
-  EXPECT_CALL(*publish.clientHandle, requestUpdateCalled).Times(0);
-
-  auto result =
-      co_await publish.serverHandle->requestUpdate(stopForwardingUpdate());
-  EXPECT_TRUE(result.hasError());
-  if (result.hasError()) {
-    EXPECT_EQ(result.error().errorCode, RequestErrorCode::GOING_AWAY);
-  }
-  co_await publishDone;
-  EXPECT_EQ(publishDoneStatusCode, PublishDoneStatusCode::UPDATE_FAILED);
-  clientSession_->close(SessionCloseErrorCode::NO_ERROR);
-}
-
-CO_TEST_P_X(
-    Draft18RequestUpdateGoawayTest,
-    ReceivedGoawayAcceptsInboundRequestUpdateWhenEnabled) {
-  auto publish = co_await openClientPublish();
-  if (!publish.serverHandle || !publish.serverConsumer) {
-    co_return;
-  }
-  MoQSettings moqSettings;
-  moqSettings.acceptRequestUpdatesAfterReceivedGoaway = true;
-  clientSession_->setMoqSettings(moqSettings);
   co_await sendGoawayToClient();
 
   folly::coro::Baton updateProcessed;
@@ -322,52 +219,6 @@ CO_TEST_P_X(
 
   EXPECT_CALL(*publish.serverConsumer, publishDone(_))
       .WillOnce(testing::Return(folly::unit));
-  clientSession_->close(SessionCloseErrorCode::NO_ERROR);
-}
-
-CO_TEST_P_X(
-    Draft18RequestUpdateGoawayTest,
-    DrainingRejectsInboundRequestUpdateWhenAcceptingAfterGoaway) {
-  auto subscription = co_await openSubscription();
-  if (!subscription.clientHandle || !subscription.serverConsumer) {
-    co_return;
-  }
-  auto keepAlive = co_await openServerSubscriptionToKeepDrainOpen();
-  if (!keepAlive) {
-    co_return;
-  }
-  MoQSettings moqSettings;
-  moqSettings.acceptRequestUpdatesAfterReceivedGoaway = true;
-  serverSession_->setMoqSettings(moqSettings);
-
-  std::optional<PublishDoneStatusCode> publishDoneStatusCode;
-  folly::coro::Baton publishDone;
-  EXPECT_CALL(*subscribeCallback_, publishDone(_))
-      .WillOnce(
-          [&publishDoneStatusCode, &publishDone](const PublishDone& done) {
-            publishDoneStatusCode = done.statusCode;
-            publishDone.post();
-            return folly::Expected<folly::Unit, MoQPublishError>(folly::unit);
-          });
-  serverSession_->drain();
-
-  EXPECT_CALL(*clientSubscriberStatsCallback_, onRequestUpdate());
-  EXPECT_CALL(*serverPublisherStatsCallback_, onRequestUpdate());
-  EXPECT_CALL(*subscription.serverHandle, requestUpdateCalled).Times(0);
-
-  SubscribeUpdate update{
-      subscription.subscribeRequest.requestID,
-      RequestID(0),
-      LocationFilter::range({1, 0}, uint64_t(1)),
-      kDefaultPriority + 1,
-      true};
-  auto result = co_await subscription.clientHandle->requestUpdate(update);
-  EXPECT_TRUE(result.hasError());
-  if (result.hasError()) {
-    EXPECT_EQ(result.error().errorCode, RequestErrorCode::GOING_AWAY);
-  }
-  co_await publishDone;
-  EXPECT_EQ(publishDoneStatusCode, PublishDoneStatusCode::UPDATE_FAILED);
   clientSession_->close(SessionCloseErrorCode::NO_ERROR);
 }
 

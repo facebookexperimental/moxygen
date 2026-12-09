@@ -67,7 +67,6 @@ struct MoQSettings {
   std::chrono::milliseconds joiningDependencyTimeout{std::chrono::seconds(2)};
   // Joining FETCHes held while the SUBSCRIBE they reference is unseen.
   size_t maxDeferredJoiningFetches{16};
-  bool acceptRequestUpdatesAfterReceivedGoaway{false};
   bool closeOnControlStreamFailure{false};
   // Subgroups that may wait for peer uni stream credit. beginSubgroup fails
   // with BLOCKED past this limit.
@@ -1246,12 +1245,13 @@ class MoQSession : public Subscriber,
       bool skipCheck,
       bool isNewRequest,
       bool parityMatters = true);
+  // After a GOAWAY in either direction. A REQUEST_UPDATE is not a new request.
   bool shouldRejectNewPeerRequestDueToGoaway() const;
+  RequestErrorCode goawayRequestErrorCode() const;
   bool shouldFailNewLocalRequestDueToGoaway() const;
   // The error for a new local request that must not start: the session is
-  // closed, or draining unless allowedWhileDraining, or got a GOAWAY.
-  std::optional<RequestError> refuseNewLocalRequest(
-      bool allowedWhileDraining = false) const;
+  // closed, draining, or got a GOAWAY.
+  std::optional<RequestError> refuseNewLocalRequest() const;
   uint8_t getRequestIDMultiplier() const {
     return 2;
   }
