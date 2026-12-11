@@ -18,11 +18,11 @@ moxygen_add_library(moxygen_proxy_moq_wt_session_factory
     MoQWtSessionFactory.cpp
   DEPS
     proxygen::proxygen_http_webtransport_shared_handler
-    Folly::folly_maybe_managed_ptr
   EXPORTED_DEPS
     moxygen_moq
     proxygen::proxygen_http_webtransport
     Folly::folly_coro_task
+    Folly::folly_maybe_managed_ptr
 )
 
 moxygen_add_library(moxygen_proxy_moq_group_cache
