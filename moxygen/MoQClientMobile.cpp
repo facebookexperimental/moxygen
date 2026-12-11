@@ -88,13 +88,8 @@ MoQClientMobile::MoQClientMobile(
     std::shared_ptr<MoQLibevExecutorImpl> moqEvb,
     proxygen::URL url,
     std::shared_ptr<fizz::CertificateVerifier> verifier,
-    bool useQuicWtSession,
     std::shared_ptr<MoQQuicAddressResolver> addressResolver)
-    : MoQClientBase(
-          moqEvb,
-          std::move(url),
-          std::move(verifier),
-          useQuicWtSession),
+    : MoQClientBase(moqEvb, std::move(url), std::move(verifier)),
       moqlibevEvb_(std::move(moqEvb)),
       addressResolver_(std::move(addressResolver)) {
   if (!addressResolver_) {
@@ -105,14 +100,8 @@ MoQClientMobile::MoQClientMobile(
 MoQClientMobile::MoQClientMobile(
     std::shared_ptr<MoQLibevExecutorImpl> moqEvb,
     proxygen::URL url,
-    std::shared_ptr<quic::QuicClientTransport> transport,
-    bool useQuicWtSession)
-    : MoQClientBase(
-          moqEvb,
-          std::move(url),
-          /*verifier=*/nullptr,
-          useQuicWtSession),
-      moqlibevEvb_(std::move(moqEvb)) {
+    std::shared_ptr<quic::QuicClientTransport> transport)
+    : MoQClientBase(moqEvb, std::move(url)), moqlibevEvb_(std::move(moqEvb)) {
   if (!transport) {
     throw std::invalid_argument(
         "MoQClientMobile requires a non-null adopted transport");

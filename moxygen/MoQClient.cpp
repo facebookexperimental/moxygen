@@ -9,6 +9,20 @@
 #include <moxygen/util/QuicConnector.h>
 
 namespace moxygen {
+
+MoQClient::~MoQClient() {
+  // Close the session while quicWebTransport_ is still alive: ~MoQClientBase
+  // runs after this class's members are gone, and the session need not own
+  // the transport.
+  if (moqSession_) {
+    moqSession_->close(SessionCloseErrorCode::NO_ERROR);
+    moqSession_.reset();
+  }
+  if (quicWebTransport_) {
+    quicWebTransport_->setHandler(nullptr);
+  }
+}
+
 folly::coro::Task<std::shared_ptr<quic::QuicClientTransport>>
 MoQClient::connectQuic(
     std::chrono::milliseconds timeoutMs,
@@ -35,6 +49,24 @@ MoQClient::connectQuic(
       clientCertificates_);
 
   co_return quicClient;
+}
+
+folly::MaybeManagedPtr<proxygen::WebTransport> MoQClient::wrapQuicTransport(
+    std::shared_ptr<quic::QuicClientTransport> quicClient) {
+  if (useQuicWtSession_) {
+    return MoQClientBase::wrapQuicTransport(std::move(quicClient));
+  }
+  quicWebTransport_ =
+      std::make_shared<proxygen::QuicWebTransport>(std::move(quicClient));
+  return quicWebTransport_;
+}
+
+void MoQClient::setWebTransportHandler(proxygen::WebTransportHandler* handler) {
+  if (quicWebTransport_) {
+    quicWebTransport_->setHandler(handler);
+    return;
+  }
+  MoQClientBase::setWebTransportHandler(handler);
 }
 
 } // namespace moxygen

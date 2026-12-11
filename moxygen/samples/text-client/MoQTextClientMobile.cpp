@@ -196,7 +196,6 @@ class MoQTextClientMobile
                 evb,
                 std::move(url),
                 std::move(verifier),
-                /*useQuicWtSession=*/true,
                 std::move(addressResolver))),
         fullTrackName_(std::move(ftn)) {}
 

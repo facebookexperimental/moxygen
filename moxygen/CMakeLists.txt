@@ -245,7 +245,6 @@ moxygen_add_library(moxygen_moqclient_base
     moxygen_moq_early_data_handler
     proxygen::proxygen_http_webtransport
     proxygen::proxygen_http_webtransport_quic_wt_session
-    proxygen::proxygen_http_webtransport_quicwebtransport
     proxygen::proxygen_utils_parse_url
     mvfst::mvfst_client
     mvfst::mvfst_fizz_client_handshake_psk_cache
@@ -262,6 +261,7 @@ moxygen_add_library(moxygen_moqclient
     moxygen_util_quic_connector
   EXPORTED_DEPS
     moxygen_moqclient_base
+    proxygen::proxygen_http_webtransport_quicwebtransport
     proxygen::proxygen_utils_parse_url
     Folly::folly_coro_task
 )

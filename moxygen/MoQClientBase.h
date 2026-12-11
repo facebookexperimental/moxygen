@@ -8,7 +8,6 @@
 
 #include <fizz/protocol/CertificateVerifier.h>
 #include <folly/coro/Promise.h>
-#include <proxygen/lib/http/webtransport/QuicWebTransport.h>
 #include <proxygen/lib/http/webtransport/QuicWtSession.h>
 #include <proxygen/lib/http/webtransport/WebTransport.h>
 #include <proxygen/lib/utils/URL.h>
@@ -42,33 +41,26 @@ class MoQClientBase {
   MoQClientBase(
       std::shared_ptr<MoQExecutor> exec,
       proxygen::URL url,
-      std::shared_ptr<fizz::CertificateVerifier> verifier = nullptr,
-      bool useQuicWtSession = false)
+      std::shared_ptr<fizz::CertificateVerifier> verifier = nullptr)
       : exec_(std::move(exec)),
         url_(std::move(url)),
         sessionFactory_(defaultSessionFactory()),
-        verifier_(std::move(verifier)),
-        useQuicWtSession_(useQuicWtSession) {}
+        verifier_(std::move(verifier)) {}
 
   MoQClientBase(
       std::shared_ptr<MoQExecutor> exec,
       proxygen::URL url,
       SessionFactory sessionFactory,
-      std::shared_ptr<fizz::CertificateVerifier> verifier = nullptr,
-      bool useQuicWtSession = false)
+      std::shared_ptr<fizz::CertificateVerifier> verifier = nullptr)
       : exec_(std::move(exec)),
         url_(std::move(url)),
         sessionFactory_(std::move(sessionFactory)),
-        verifier_(std::move(verifier)),
-        useQuicWtSession_(useQuicWtSession) {}
+        verifier_(std::move(verifier)) {}
 
   virtual ~MoQClientBase() {
     if (moqSession_) {
       moqSession_->close(SessionCloseErrorCode::NO_ERROR);
       moqSession_.reset();
-    }
-    if (quicWebTransport_) {
-      quicWebTransport_->setHandler(nullptr);
     }
     if (quicWtSession_) {
       quicWtSession_->setHandler(nullptr);
@@ -204,6 +196,14 @@ class MoQClientBase {
       folly::MaybeManagedPtr<proxygen::WebTransport> wt,
       uint64_t negotiatedVersion);
 
+  // Wraps the connected QUIC transport in the WebTransport the session runs
+  // over. The default is a QuicWtSession.
+  virtual folly::MaybeManagedPtr<proxygen::WebTransport> wrapQuicTransport(
+      std::shared_ptr<quic::QuicClientTransport> quicClient);
+
+  // Points the transport made by wrapQuicTransport() at the new session.
+  virtual void setWebTransportHandler(proxygen::WebTransportHandler* handler);
+
   static SessionFactory defaultSessionFactory();
 
   void completeSetupMoQSession(
@@ -216,7 +216,6 @@ class MoQClientBase {
   std::shared_ptr<MoQExecutor> exec_;
   proxygen::URL url_;
   SessionFactory sessionFactory_;
-  std::shared_ptr<proxygen::QuicWebTransport> quicWebTransport_;
   std::shared_ptr<proxygen::QuicWtSession> quicWtSession_;
   std::optional<std::string> negotiatedProtocol_;
   std::shared_ptr<fizz::CertificateVerifier> verifier_;
@@ -227,7 +226,6 @@ class MoQClientBase {
   // first session setup.
   std::shared_ptr<quic::QuicClientTransport> adoptedTransport_;
   std::vector<std::shared_ptr<MoQExtension>> extensions_;
-  bool useQuicWtSession_{false};
   std::chrono::milliseconds transportConnectTime_{0};
   std::chrono::milliseconds moqHandshakeTime_{0};
 

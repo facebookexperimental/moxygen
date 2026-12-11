@@ -3747,6 +3747,8 @@ TEST(MoQClientBaseTest, AdoptedTransportSkipsConnectQuic) {
           quic::TransportSettings{})));
 
   EXPECT_EQ(client.connectQuicCalls, 0);
+  // A direct MoQClientBase subclass wraps the transport in a QuicWtSession.
+  EXPECT_TRUE(client.usesQuicWtSession());
 }
 
 // A protocol that names no supported version closes the transport instead of
@@ -3846,6 +3848,46 @@ TEST(MoQClientTest, TransportStatsUnavailableAfterSocketClose) {
   auto flowControl = client.getConnectionFlowControl();
   ASSERT_FALSE(flowControl.has_value());
   EXPECT_EQ(flowControl.error(), quic::LocalErrorCode::CONNECTION_CLOSED);
+}
+
+// A custom SessionFactory may build the session from a raw pointer to the
+// transport, so the client must keep its QuicWebTransport alive until the
+// session is closed.
+TEST(MoQClientTest, DestructorClosesSessionWhileQuicWebTransportAlive) {
+  folly::EventBase evb;
+  auto exec = std::make_shared<MoQFollyExecutorImpl>(&evb);
+
+  auto quicWebTransport = makeTestQuicWebTransport();
+  std::weak_ptr<proxygen::QuicWebTransport> weakWt = quicWebTransport;
+  struct ExpectTransportAlive : MoQSession::MoQSessionCloseCallback {
+    explicit ExpectTransportAlive(std::weak_ptr<proxygen::QuicWebTransport> wt)
+        : wt(std::move(wt)) {}
+    void onMoQSessionClosed(
+        SessionCloseErrorCode /*error*/,
+        folly::Optional<uint32_t> /*wtError*/) override {
+      ++closes;
+      EXPECT_FALSE(wt.expired());
+    }
+    std::weak_ptr<proxygen::QuicWebTransport> wt;
+    size_t closes{0};
+  } callback(weakWt);
+  auto session = std::make_shared<MoQSession>(
+      folly::MaybeManagedPtr<proxygen::WebTransport>(
+          static_cast<proxygen::WebTransport*>(quicWebTransport.get())),
+      kVersionDraftCurrent,
+      exec);
+  session->setSessionCloseCallback(&callback);
+
+  auto client = std::make_unique<TestMoQClient>(
+      exec, proxygen::URL("https://example.com:443/"));
+  client->moqSession_ = session;
+  client->setQuicWebTransport(std::move(quicWebTransport));
+
+  client.reset();
+
+  EXPECT_EQ(callback.closes, 1);
+  EXPECT_TRUE(session->isClosed());
+  EXPECT_TRUE(weakWt.expired());
 }
 
 TEST(MoQRelayClientTest, ShutdownClearsHandlersAndResetsSession) {

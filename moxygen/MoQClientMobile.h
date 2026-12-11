@@ -22,7 +22,6 @@ class MoQClientMobile : public MoQClientBase {
       std::shared_ptr<MoQLibevExecutorImpl> moqEvb,
       proxygen::URL url,
       std::shared_ptr<fizz::CertificateVerifier> verifier,
-      bool useQuicWtSession,
       std::shared_ptr<MoQQuicAddressResolver> addressResolver);
 
   // Adopts an already-connected transport. Nothing is resolved or dialled, so
@@ -30,8 +29,7 @@ class MoQClientMobile : public MoQClientBase {
   MoQClientMobile(
       std::shared_ptr<MoQLibevExecutorImpl> moqEvb,
       proxygen::URL url,
-      std::shared_ptr<quic::QuicClientTransport> transport,
-      bool useQuicWtSession = false);
+      std::shared_ptr<quic::QuicClientTransport> transport);
 
  protected:
   folly::coro::Task<std::shared_ptr<quic::QuicClientTransport>> connectQuic(

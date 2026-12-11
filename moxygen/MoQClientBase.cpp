@@ -65,21 +65,9 @@ folly::coro::Task<void> MoQClientBase::connectAndSendSetup(
     XLOG(DBG1) << "Client: Negotiated ALPN: " << *negotiatedProtocol_;
   }
 
-  // Make WebTransport object
   quicSocket_ = quicClient;
-  folly::MaybeManagedPtr<proxygen::WebTransport> wt(nullptr);
-  if (useQuicWtSession_) {
-    quicWtSession_ = std::make_shared<proxygen::QuicWtSession>(
-        std::move(quicClient), /*wtHandler=*/nullptr);
-    wt = quicWtSession_;
-  } else {
-    quicWebTransport_ =
-        std::make_shared<proxygen::QuicWebTransport>(std::move(quicClient));
-    wt = quicWebTransport_;
-  }
-
   completeSetupMoQSession(
-      std::move(wt),
+      wrapQuicTransport(std::move(quicClient)),
       url_.getPath(),
       std::move(publishHandler),
       std::move(subscribeHandler));
@@ -164,11 +152,7 @@ void MoQClientBase::completeSetupMoQSession(
   for (const auto& extension : extensions_) {
     moqSession_->addExtension(extension);
   }
-  if (quicWebTransport_) {
-    quicWebTransport_->setHandler(moqSession_.get());
-  } else if (quicWtSession_) {
-    quicWtSession_->setHandler(moqSession_.get());
-  }
+  setWebTransportHandler(moqSession_.get());
   moqSession_->setLogger(logger_);
 
   moqSession_->setPath(url_.getPath());
@@ -242,6 +226,20 @@ std::shared_ptr<MoQSession> MoQClientBase::createSession(
     folly::MaybeManagedPtr<proxygen::WebTransport> wt,
     uint64_t negotiatedVersion) {
   return sessionFactory_(std::move(wt), negotiatedVersion, exec_);
+}
+
+folly::MaybeManagedPtr<proxygen::WebTransport> MoQClientBase::wrapQuicTransport(
+    std::shared_ptr<quic::QuicClientTransport> quicClient) {
+  quicWtSession_ = std::make_shared<proxygen::QuicWtSession>(
+      std::move(quicClient), /*wtHandler=*/nullptr);
+  return quicWtSession_;
+}
+
+void MoQClientBase::setWebTransportHandler(
+    proxygen::WebTransportHandler* handler) {
+  if (quicWtSession_) {
+    quicWtSession_->setHandler(handler);
+  }
 }
 
 } // namespace moxygen
