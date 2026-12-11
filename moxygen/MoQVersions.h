@@ -89,6 +89,9 @@ bool useFillFetch(uint64_t version);
 // True if the request range is carried in LOCATION_FILTER (draft 22+).
 bool useLocationFilter(uint64_t version);
 
+// True if REQUEST_ERROR has a GOING_AWAY code (draft 18+).
+bool hasGoingAwayRequestError(uint64_t version);
+
 // Returns a comma-separated list of supported versions, useful for logging.
 std::string getSupportedVersionsString();
 
