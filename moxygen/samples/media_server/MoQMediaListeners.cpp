@@ -50,11 +50,13 @@ quic::samples::FizzServerContextPtr makeFizzContext(
 std::shared_ptr<MoQMediaServer> startQuicServer(
     std::shared_ptr<MoQBroadcastDispatcher> dispatcher,
     const folly::SocketAddress& addr,
-    const MediaListenerOptions& options) {
+    const MediaListenerOptions& options,
+    const MoQMediaServer::SubscribeHandlerFactory& subscribeHandlerFactory) {
   auto* evb = dispatcher->eventBase();
   auto server = std::make_shared<MoQMediaServer>(
       std::move(dispatcher), makeFizzContext(quicAlpns(), options), kEndpoint);
   server->setMoqSettings(options.moqSettings);
+  server->setSubscribeHandlerFactory(subscribeHandlerFactory);
   server->start(addr, {evb});
   server->waitUntilInitialized();
   return server;
@@ -82,12 +84,14 @@ std::shared_ptr<MoQMediaQmuxServer> startQmuxServer(
 MediaListeners startOnce(
     const std::shared_ptr<MoQBroadcastDispatcher>& dispatcher,
     const folly::SocketAddress& addr,
-    const MediaListenerOptions& options) {
+    const MediaListenerOptions& options,
+    const MoQMediaServer::SubscribeHandlerFactory& subscribeHandlerFactory) {
   MediaListeners listeners;
   listeners.evb = dispatcher->eventBase();
   auto bindAddr = addr;
   if (options.quic) {
-    listeners.quic = startQuicServer(dispatcher, bindAddr, options);
+    listeners.quic =
+        startQuicServer(dispatcher, bindAddr, options, subscribeHandlerFactory);
     // Clients dial the same port for both transports, so with port 0 QMUX
     // takes the port QUIC was assigned.
     bindAddr.setPort(listeners.quic->getAddress().getPort());
@@ -129,13 +133,14 @@ void MediaListeners::stop() {
 MediaListeners startMediaListeners(
     std::shared_ptr<MoQBroadcastDispatcher> dispatcher,
     const folly::SocketAddress& addr,
-    const MediaListenerOptions& options) {
+    const MediaListenerOptions& options,
+    const MoQMediaServer::SubscribeHandlerFactory& subscribeHandlerFactory) {
   // The TCP port matching QUIC's ephemeral UDP port can already be in use;
   // start over on a fresh port when it is.
   const bool pickPort = addr.getPort() == 0 && options.quic && options.qmux;
   for (int attempt = 1;; ++attempt) {
     try {
-      return startOnce(dispatcher, addr, options);
+      return startOnce(dispatcher, addr, options, subscribeHandlerFactory);
     } catch (const std::system_error& ex) {
       if (!pickPort || ex.code() != std::errc::address_in_use) {
         throw;

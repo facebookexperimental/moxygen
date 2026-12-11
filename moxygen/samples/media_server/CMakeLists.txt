@@ -54,6 +54,7 @@ moxygen_add_library(moxygen_samples_media_server
 add_executable(
   moq_media_server
   MoQMediaServerMain.cpp
+  MoQMediaServerSubscribeHandler.cpp
 )
 set_target_properties(
   moq_media_server

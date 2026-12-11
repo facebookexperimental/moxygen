@@ -54,6 +54,8 @@ struct MediaListeners {
 MediaListeners startMediaListeners(
     std::shared_ptr<MoQBroadcastDispatcher> dispatcher,
     const folly::SocketAddress& addr,
-    const MediaListenerOptions& options);
+    const MediaListenerOptions& options,
+    const MoQMediaServer::SubscribeHandlerFactory& subscribeHandlerFactory =
+        {});
 
 } // namespace moxygen::media_server

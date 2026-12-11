@@ -12,6 +12,7 @@
 
 #include <folly/logging/xlog.h>
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -35,8 +36,15 @@ class MoQMediaServerImpl : public ServerBase {
       : ServerBase(std::forward<BaseArgs>(baseArgs)...),
         publisher_(std::move(publisher)) {}
 
+  using SubscribeHandlerFactory = std::function<std::shared_ptr<Subscriber>(
+      const std::shared_ptr<MoQSession>&)>;
+
   void setMoqSettings(MoQSettings settings) {
     moqSettings_ = std::move(settings);
+  }
+
+  void setSubscribeHandlerFactory(SubscribeHandlerFactory factory) {
+    subscribeHandlerFactory_ = std::move(factory);
   }
 
   void onNewSession(std::shared_ptr<MoQSession> clientSession) override {
@@ -44,6 +52,11 @@ class MoQMediaServerImpl : public ServerBase {
                << "] onNewSession sess=" << clientSession.get();
     clientSession->setMoqSettings(moqSettings_);
     clientSession->setPublishHandler(publisher_);
+    if (subscribeHandlerFactory_) {
+      if (auto handler = subscribeHandlerFactory_(clientSession)) {
+        clientSession->setSubscribeHandler(std::move(handler));
+      }
+    }
   }
 
   void terminateClientSession(std::shared_ptr<MoQSession> session) override {
@@ -63,9 +76,13 @@ class MoQMediaServerImpl : public ServerBase {
 
   std::shared_ptr<MoQBroadcastDispatcher> publisher_;
   MoQSettings moqSettings_;
+  SubscribeHandlerFactory subscribeHandlerFactory_;
 };
 
 using MoQMediaServer = MoQMediaServerImpl<MoQServer>;
 using MoQMediaQmuxServer = MoQMediaServerImpl<MoQQmuxServer>;
+
+std::shared_ptr<Subscriber> makeMediaServerSubscribeHandler(
+    const std::shared_ptr<MoQSession>& session);
 
 } // namespace moxygen::media_server

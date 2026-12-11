@@ -4,7 +4,10 @@
  * LICENSE file in the root directory of this source tree.
  */
 
+#include <moxygen/facebook/client_state/MoQClientStateReceiver.h>
 #include <moxygen/samples/media_server/MoQMediaListeners.h>
+
+#include <folly/portability/GFlags.h>
 
 #include <moxygen/MoQVersions.h>
 #include <moxygen/ObjectReceiver.h>
@@ -29,6 +32,8 @@
 #include <string>
 #include <system_error>
 #include <vector>
+
+DECLARE_bool(client_state_updates);
 
 using namespace std::chrono_literals;
 
@@ -324,6 +329,73 @@ TEST_F(MoQMediaListenersTest, QmuxBindFailureStopsQuicAndThrows) {
     folly::netops::close(udp);
   }
   folly::netops::close(tcp);
+}
+
+TEST_F(
+    MoQMediaListenersTest,
+    FreshClientStateHandlersAlongsideDefaultDispatcher) {
+  gflags::FlagSaver flags;
+  FLAGS_client_state_updates = true;
+  std::vector<std::shared_ptr<clientstate::MoQClientStateReceiver>> receivers;
+  listeners_ = startMediaListeners(
+      dispatcher_,
+      folly::SocketAddress("127.0.0.1", 0),
+      MediaListenerOptions{
+          .quic = true,
+          .qmux = false,
+          .insecure = true,
+          .moqSettings = {.rankOldestFirstGroups = true}},
+      [&receivers](const std::shared_ptr<MoQSession>& session) {
+        EXPECT_TRUE(session->getMoqSettings().rankOldestFirstGroups);
+        auto handler = makeMediaServerSubscribeHandler(session);
+        auto receiver =
+            std::dynamic_pointer_cast<clientstate::MoQClientStateReceiver>(
+                handler);
+        EXPECT_TRUE(receiver);
+        receivers.push_back(std::move(receiver));
+        return handler;
+      });
+  const auto address = listeners_.quic->getAddress();
+  EXPECT_EQ(
+      subscribeToCatalog(address, samples::TransportType::QUIC), kCatalogDoc);
+  EXPECT_EQ(
+      subscribeToCatalog(address, samples::TransportType::QUIC), kCatalogDoc);
+  serverThread_.getEventBase()->runInEventBaseThreadAndWait([&] {
+    ASSERT_EQ(receivers.size(), 2);
+    ASSERT_TRUE(receivers[0]);
+    ASSERT_TRUE(receivers[1]);
+    EXPECT_NE(receivers[0], receivers[1]);
+    EXPECT_NE(receivers[0]->getSession(), receivers[1]->getSession());
+    EXPECT_NE(receivers[0]->boundSessionId(), receivers[1]->boundSessionId());
+  });
+  EXPECT_EQ(factory_->broadcastsMade, 1);
+  listeners_.stop();
+}
+
+TEST_F(MoQMediaListenersTest, NullSubscriberFactoryPreservesDispatcherAndQmux) {
+  std::atomic<int> handlerCalls{0};
+  listeners_ = startMediaListeners(
+      dispatcher_,
+      folly::SocketAddress("127.0.0.1", 0),
+      MediaListenerOptions{
+          .quic = true,
+          .qmux = true,
+          .insecure = true,
+          .moqSettings = {.rankOldestFirstGroups = true}},
+      [&handlerCalls](const std::shared_ptr<MoQSession>& session) {
+        EXPECT_TRUE(session->getMoqSettings().rankOldestFirstGroups);
+        ++handlerCalls;
+        return std::shared_ptr<Subscriber>{};
+      });
+  ASSERT_TRUE(listeners_.quic);
+  ASSERT_TRUE(listeners_.qmux);
+  const auto address = listeners_.quic->getAddress();
+  EXPECT_EQ(
+      subscribeToCatalog(address, samples::TransportType::QUIC), kCatalogDoc);
+  EXPECT_EQ(
+      subscribeToCatalog(address, samples::TransportType::QMUX), kCatalogDoc);
+  EXPECT_EQ(handlerCalls, 1);
+  EXPECT_EQ(factory_->broadcastsMade, 1);
 }
 
 } // namespace moxygen::media_server::test

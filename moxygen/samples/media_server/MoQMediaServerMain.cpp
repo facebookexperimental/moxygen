@@ -120,8 +120,9 @@ int main(int argc, char* argv[]) {
             .cert = FLAGS_cert,
             .key = FLAGS_key,
             .insecure = FLAGS_insecure,
-            .moqSettings = {
-                .rankOldestFirstGroups = FLAGS_rank_oldest_first_groups}});
+            .moqSettings =
+                {.rankOldestFirstGroups = FLAGS_rank_oldest_first_groups}},
+        makeMediaServerSubscribeHandler);
   } catch (const std::exception& ex) {
     XLOG(ERR) << "[main] failed to start listeners: " << ex.what();
     return EXIT_FAILURE;
