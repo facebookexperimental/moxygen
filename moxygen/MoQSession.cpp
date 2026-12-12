@@ -3253,6 +3253,28 @@ class MoQSession::FetchTrackReceiveState
   RequestID owningSubscribeID_{0};
 };
 
+class MoQSession::JoiningDependencyTimeout : public quic::QuicTimerCallback {
+ public:
+  JoiningDependencyTimeout(
+      std::weak_ptr<MoQSession> session,
+      std::weak_ptr<JoiningDependency> dependency)
+      : session_(std::move(session)), dependency_(std::move(dependency)) {}
+
+  void timeoutExpired() noexcept override {
+    auto session = session_.lock();
+    auto dependency = dependency_.lock();
+    if (session && dependency) {
+      session->onJoiningDependencyTimeout(dependency);
+    }
+  }
+
+  void callbackCanceled() noexcept override {}
+
+ private:
+  std::weak_ptr<MoQSession> session_;
+  std::weak_ptr<JoiningDependency> dependency_;
+};
+
 // Links a held joining FETCH to the SUBSCRIBE it references. `future`
 // completes with the track when that SUBSCRIBE is handed to the publisher, or
 // with the FETCH's error. A dependency is bound once the SUBSCRIBE is read,
@@ -3280,28 +3302,6 @@ struct MoQSession::JoiningDependency {
   std::unique_ptr<JoiningDependencyTimeout> unseenTimer;
   bool bound{false};
   bool resolved{false};
-};
-
-class MoQSession::JoiningDependencyTimeout : public quic::QuicTimerCallback {
- public:
-  JoiningDependencyTimeout(
-      std::weak_ptr<MoQSession> session,
-      std::weak_ptr<JoiningDependency> dependency)
-      : session_(std::move(session)), dependency_(std::move(dependency)) {}
-
-  void timeoutExpired() noexcept override {
-    auto session = session_.lock();
-    auto dependency = dependency_.lock();
-    if (session && dependency) {
-      session->onJoiningDependencyTimeout(dependency);
-    }
-  }
-
-  void callbackCanceled() noexcept override {}
-
- private:
-  std::weak_ptr<MoQSession> session_;
-  std::weak_ptr<JoiningDependency> dependency_;
 };
 
 const std::shared_ptr<BidiStreamControl>&
