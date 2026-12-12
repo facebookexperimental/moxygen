@@ -301,7 +301,8 @@ class MoQSession : public Subscriber,
 
   // Refuses new requests. Once the open requests end, waits up to
   // MoQSettings::drainFlushTimeout for the peer to ack everything written,
-  // then closes with NO_ERROR.
+  // then closes with NO_ERROR. A GOAWAY's timeout that passes first closes
+  // with GOAWAY_TIMEOUT.
   void drain();
 
   void close(
@@ -1633,7 +1634,8 @@ class MoQSession : public Subscriber,
   MoQTokenCache receiveTokenCache_;
 
  private:
-  class GoawayTimeoutCallback;
+  enum class DrainTimeout { Goaway, DrainFlush };
+  class DrainTimerCallback;
   class ControlStreamLossTimeoutCallback;
 
   // A data stream read loop that is waiting for an unknown track alias.  The
@@ -1660,9 +1662,9 @@ class MoQSession : public Subscriber,
   bool negotiateMessageParameters();
   void markSetupComplete();
   void pruneBufferedSubgroups(TrackAlias alias);
-  void scheduleGoawayTimeout(uint64_t timeoutMs);
-  void cancelGoawayTimeout();
-  void onGoawayTimeoutExpired();
+  void scheduleDrainTimer(uint64_t timeoutMs, DrainTimeout drainTimeout);
+  void cancelDrainTimer();
+  void onDrainTimerExpired(DrainTimeout drainTimeout);
   bool hasOpenRequests() const;
   bool egressIdle() const;
 
@@ -1738,7 +1740,7 @@ class MoQSession : public Subscriber,
   // Cached transport info to avoid expensive getTransportInfo calls
   mutable quic::TransportInfo cachedTransportInfo_;
   mutable std::chrono::steady_clock::time_point lastTransportInfoUpdate_{};
-  std::unique_ptr<GoawayTimeoutCallback> goawayTimeout_;
+  std::unique_ptr<DrainTimerCallback> drainTimer_;
   std::unique_ptr<ControlStreamLossTimeoutCallback> controlStreamLossTimeout_;
   std::optional<CloseResult> closeResult_;
   bool closed_{false};
