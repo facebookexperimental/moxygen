@@ -2114,8 +2114,8 @@ WriteResult SubscribeTracksReply::ok(const RequestOk& okMsg) {
   if (errorSent_ || okSent_) {
     return folly::makeUnexpected(quic::TransportErrorCode::PROTOCOL_VIOLATION);
   }
-  auto res = replyContext_->writer().writeRequestOk(
-      replyContext_->writeBuf(), okMsg, FrameType::REQUEST_OK);
+  auto res = replyContext_->writer().writeSubscribeTracksOk(
+      replyContext_->writeBuf(), okMsg);
   if (!res) {
     return res;
   }

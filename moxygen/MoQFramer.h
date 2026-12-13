@@ -727,6 +727,16 @@ class MoQFrameWriter {
       folly::IOBufQueue& writeBuf,
       const PublishNamespaceOk& publishNamespaceOk) const noexcept;
 
+  WriteResult writeRequestUpdateOk(
+      folly::IOBufQueue& writeBuf,
+      const RequestOk& requestUpdateOk) const noexcept;
+
+  WriteResult writeSubscribeTracksOk(
+      folly::IOBufQueue& writeBuf,
+      const SubscribeTracksOk& subscribeTracksOk) const noexcept;
+
+  // Writes the params as given. The writers for specific responses remove an
+  // EXPIRES that the negotiated draft does not allow.
   WriteResult writeRequestOk(
       folly::IOBufQueue& writeBuf,
       const RequestOk& requestOk,

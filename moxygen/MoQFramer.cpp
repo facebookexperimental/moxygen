@@ -631,6 +631,19 @@ void appendZeroPadding(
   }
 }
 
+// A peer treats EXPIRES in a message its draft does not allow as a protocol
+// violation.
+moxygen::RequestOk dropExpiresUnless(bool allowed, moxygen::RequestOk ok) {
+  if (!allowed) {
+    constexpr auto kExpires = moxygen::TrackRequestParamKey::EXPIRES;
+    std::erase_if(ok.requestSpecificParams, [](const auto& param) {
+      return param.key == folly::to_underlying(kExpires);
+    });
+    ok.params.eraseAllParamsOfType(kExpires);
+  }
+  return ok;
+}
+
 } // namespace
 
 namespace moxygen {
@@ -5351,7 +5364,29 @@ WriteResult MoQFrameWriter::writePublishNamespaceOk(
     folly::IOBufQueue& writeBuf,
     const PublishNamespaceOk& publishNamespaceOk) const noexcept {
   return writeRequestOk(
-      writeBuf, publishNamespaceOk, FrameType::PUBLISH_NAMESPACE_OK);
+      writeBuf,
+      dropExpiresUnless(
+          getDraftMajorVersion(version_) >= 22, publishNamespaceOk),
+      FrameType::PUBLISH_NAMESPACE_OK);
+}
+
+WriteResult MoQFrameWriter::writeRequestUpdateOk(
+    folly::IOBufQueue& writeBuf,
+    const RequestOk& requestUpdateOk) const noexcept {
+  return writeRequestOk(
+      writeBuf,
+      dropExpiresUnless(getDraftMajorVersion(version_) >= 18, requestUpdateOk),
+      FrameType::REQUEST_OK);
+}
+
+WriteResult MoQFrameWriter::writeSubscribeTracksOk(
+    folly::IOBufQueue& writeBuf,
+    const SubscribeTracksOk& subscribeTracksOk) const noexcept {
+  return writeRequestOk(
+      writeBuf,
+      dropExpiresUnless(
+          getDraftMajorVersion(version_) >= 22, subscribeTracksOk),
+      FrameType::REQUEST_OK);
 }
 
 WriteResult MoQFrameWriter::writeRequestOk(
@@ -5473,8 +5508,13 @@ WriteResult MoQFrameWriter::writeTrackStatus(
 WriteResult MoQFrameWriter::writeTrackStatusOk(
     folly::IOBufQueue& writeBuf,
     const TrackStatusOk& trackStatusOk) const noexcept {
-  auto requestOk = RequestOk::fromTrackStatusOk(trackStatusOk);
-  return writeRequestOk(writeBuf, requestOk, FrameType::TRACK_STATUS_OK);
+  // The editor's copy after draft 22 allows EXPIRES in every OK.
+  return writeRequestOk(
+      writeBuf,
+      dropExpiresUnless(
+          getDraftMajorVersion(version_) >= 23,
+          RequestOk::fromTrackStatusOk(trackStatusOk)),
+      FrameType::TRACK_STATUS_OK);
 }
 
 WriteResult MoQFrameWriter::writeTrackStatusError(
@@ -5622,7 +5662,10 @@ WriteResult MoQFrameWriter::writeSubscribeNamespaceOk(
     folly::IOBufQueue& writeBuf,
     const SubscribeNamespaceOk& subscribeNamespaceOk) const noexcept {
   return writeRequestOk(
-      writeBuf, subscribeNamespaceOk, FrameType::SUBSCRIBE_NAMESPACE_OK);
+      writeBuf,
+      dropExpiresUnless(
+          getDraftMajorVersion(version_) >= 22, subscribeNamespaceOk),
+      FrameType::SUBSCRIBE_NAMESPACE_OK);
 }
 
 WriteResult MoQFrameWriter::writeNamespace(
@@ -5778,7 +5821,12 @@ WriteResult MoQFrameWriter::writeFetchOk(
   writeVarint(frameBuf, wireEnd.group, size, error);
   writeVarint(frameBuf, wireEnd.object, size, error);
 
-  writeTrackRequestParams(frameBuf, fetchOk.params, {}, size, error);
+  auto sent = fetchOk;
+  // The editor's copy after draft 22 allows EXPIRES in every OK.
+  if (getDraftMajorVersion(version_) < 23) {
+    sent.params.eraseAllParamsOfType(TrackRequestParamKey::EXPIRES);
+  }
+  writeTrackRequestParams(frameBuf, sent.params, {}, size, error);
 
   writeExtensions(
       frameBuf, fetchOk.extensions, size, error, /*withLengthPrefix=*/false);
@@ -5787,7 +5835,7 @@ WriteResult MoQFrameWriter::writeFetchOk(
     return folly::makeUnexpected(quic::TransportErrorCode::INTERNAL_ERROR);
   }
   writeBuf.append(frameBuf.move());
-  notifySent(&MoQFrameObserver::onFetchOk, fetchOk);
+  notifySent(&MoQFrameObserver::onFetchOk, sent);
   return size;
 }
 

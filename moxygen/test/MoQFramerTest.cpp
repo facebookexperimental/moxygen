@@ -2293,7 +2293,8 @@ TEST_P(MoQFramerTest, ParseTrackStatusOk) {
   }
   EXPECT_EQ(parseResult->largest->group, 19);
   EXPECT_EQ(parseResult->largest->object, 77);
-  EXPECT_EQ(parseResult->expires, std::chrono::milliseconds(1000));
+  // No supported draft allows EXPIRES in TRACK_STATUS_OK.
+  EXPECT_EQ(parseResult->expires, std::chrono::milliseconds(0));
   EXPECT_TRUE(
       std::none_of(
           result->requestSpecificParams.begin(),
@@ -2302,6 +2303,58 @@ TEST_P(MoQFramerTest, ParseTrackStatusOk) {
             return param.key ==
                 folly::to_underlying(TrackRequestParamKey::GROUP_ORDER);
           }));
+}
+
+namespace {
+bool hasExpires(const std::vector<Parameter>& params) {
+  return getFirstIntParam(params, TrackRequestParamKey::EXPIRES).has_value();
+}
+} // namespace
+
+// Each response carries EXPIRES only from the draft that allows it there.
+TEST_P(MoQFramerTest, RequestOkExpiresFollowsTheDraft) {
+  const auto major = getDraftMajorVersion(GetParam());
+  RequestOk ok;
+  ok.requestID = 3;
+  ok.requestSpecificParams.emplace_back(
+      folly::to_underlying(TrackRequestParamKey::EXPIRES), uint64_t(1000));
+  using Writer = WriteResult (MoQFrameWriter::*)(
+      folly::IOBufQueue&, const RequestOk&) const noexcept;
+  const std::vector<std::pair<Writer, bool>> cases = {
+      {&MoQFrameWriter::writeRequestUpdateOk, major >= 18},
+      {&MoQFrameWriter::writePublishNamespaceOk, major >= 22},
+      {&MoQFrameWriter::writeSubscribeNamespaceOk, major >= 22},
+      {&MoQFrameWriter::writeSubscribeTracksOk, major >= 22},
+  };
+  for (const auto& [write, allowed] : cases) {
+    folly::IOBufQueue writeBuf{folly::IOBufQueue::cacheChainLength()};
+    ASSERT_TRUE((writer_.*write)(writeBuf, ok).hasValue());
+    auto serialized = writeBuf.move();
+    folly::io::Cursor cursor(serialized.get());
+    quic::follyutils::decodeQuicInteger(cursor);
+    auto parsed = parser_.parseRequestOk(
+        cursor, frameLength(cursor), FrameType::REQUEST_OK);
+    ASSERT_TRUE(parsed.hasValue());
+    EXPECT_EQ(hasExpires(parsed->requestSpecificParams), allowed);
+  }
+}
+
+// No supported draft allows EXPIRES in FETCH_OK, and a peer would reject it.
+TEST_P(MoQFramerTest, FetchOkDropsExpires) {
+  FetchOk plain;
+  plain.requestID = RequestID(7);
+  plain.endLocation = AbsoluteLocation{1, 0};
+  auto withExpires = plain;
+  ASSERT_TRUE(withExpires.params
+                  .insertParam(Parameter(
+                      folly::to_underlying(TrackRequestParamKey::EXPIRES),
+                      uint64_t(1000)))
+                  .hasValue());
+  folly::IOBufQueue plainBuf{folly::IOBufQueue::cacheChainLength()};
+  folly::IOBufQueue expiresBuf{folly::IOBufQueue::cacheChainLength()};
+  ASSERT_TRUE(writer_.writeFetchOk(plainBuf, plain).hasValue());
+  ASSERT_TRUE(writer_.writeFetchOk(expiresBuf, withExpires).hasValue());
+  EXPECT_TRUE(folly::IOBufEqualTo()(plainBuf.move(), expiresBuf.move()));
 }
 
 static std::string encodeToken(
@@ -6641,7 +6694,7 @@ TEST_F(MoQFramerV18Test, RequestOkTrackPropertiesRoundtrip) {
 
   auto parsed = result->toTrackStatusOk();
   // Draft 18+ removed requestID from REQUEST_OK; codec sets it from stream ctx.
-  EXPECT_EQ(parsed.expires, std::chrono::milliseconds(2500));
+  EXPECT_EQ(parsed.expires, std::chrono::milliseconds(0));
   ASSERT_TRUE(parsed.largest.has_value());
   EXPECT_EQ(parsed.largest->group, 3);
   EXPECT_EQ(parsed.largest->object, 7);

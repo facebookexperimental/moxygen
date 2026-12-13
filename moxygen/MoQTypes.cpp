@@ -536,7 +536,8 @@ static const folly::F14FastSet<FrameType>& allowedFramesForExpires() {
       FrameType::SUBSCRIBE_OK,
       FrameType::PUBLISH,
       FrameType::PUBLISH_OK,
-      FrameType::REQUEST_OK};
+      FrameType::REQUEST_OK,
+      FrameType::FETCH_OK};
   return value;
 }
 
