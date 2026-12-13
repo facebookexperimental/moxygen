@@ -7,7 +7,6 @@
 #include "moxygen/MoQQmuxServer.h"
 #include "moxygen/MoQRelaySession.h"
 #include "moxygen/MoQServer.h"
-#include "moxygen/QmuxUtils.h"
 #include "moxygen/relay/MoQRelay.h"
 
 #include <folly/init/Init.h>
@@ -185,15 +184,8 @@ int main(int argc, char* argv[]) {
               fizz::server::ClientAuthMode::Optional,
               FLAGS_cert,
               FLAGS_key);
-    MoQRelayQmuxServer::Config config;
-    config.selfTransportParams =
-        qmuxParamsFromTransportSettings(quic::TransportSettings{});
     qmuxServer = std::make_shared<MoQRelayQmuxServer>(
-        relay,
-        sessions,
-        FLAGS_endpoint,
-        std::move(fizzContext),
-        std::move(config));
+        relay, sessions, FLAGS_endpoint, std::move(fizzContext));
     servers.push_back(qmuxServer);
   }
 

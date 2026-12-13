@@ -38,8 +38,13 @@ class MoQQmuxServer : public MoQServerBase {
     using milliseconds = std::chrono::milliseconds;
     static constexpr auto kDefaultHandshakeTimeout = milliseconds(5'000);
 
-    proxygen::qmux::QxTransportParams selfTransportParams{
-        qmuxParamsFromTransportSettings(quic::TransportSettings{})};
+    // A MoQ track may send its objects in datagrams, so the server declares
+    // max_datagram_frame_size as moxygen's QUIC server and QMux client do.
+    proxygen::qmux::QxTransportParams selfTransportParams{[] {
+      quic::TransportSettings settings;
+      settings.datagramConfig.enabled = true;
+      return qmuxParamsFromTransportSettings(settings);
+    }()};
     milliseconds handshakeTimeout{kDefaultHandshakeTimeout};
     proxygen::qmux::QmuxSession::Config sessionConfig{};
     // Default to one worker.

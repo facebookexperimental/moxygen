@@ -14,7 +14,6 @@
 #include <moxygen/MoQLocation.h>
 #include <moxygen/MoQQmuxServer.h>
 #include <moxygen/MoQServer.h>
-#include <moxygen/QmuxUtils.h>
 #include <moxygen/events/MoQFollyExecutorImpl.h>
 #include <moxygen/mlog/FileMLogger.h>
 #include <moxygen/mlog/FileMLoggerFactory.h>
@@ -715,11 +714,8 @@ int main(int argc, char* argv[]) {
               fizz::server::ClientAuthMode::None,
               FLAGS_cert,
               FLAGS_key);
-    MoQDateQmuxServer::Config config;
-    config.selfTransportParams =
-        qmuxParamsFromTransportSettings(quic::TransportSettings{});
     qmuxServer = std::make_shared<MoQDateQmuxServer>(
-        publisher, "/moq-date", std::move(fizzContext), std::move(config));
+        publisher, "/moq-date", std::move(fizzContext));
     servers.push_back(qmuxServer);
   }
 

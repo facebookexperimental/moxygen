@@ -5,6 +5,11 @@
  */
 
 #include <fizz/server/FizzServerContext.h>
+#include <folly/Expected.h>
+#include <folly/Optional.h>
+#include <folly/ScopeGuard.h>
+#include <folly/io/Cursor.h>
+#include <folly/io/IOBufQueue.h>
 #include <folly/io/async/AsyncSocket.h>
 #include <folly/io/async/AsyncTransport.h>
 #include <folly/io/async/EventBase.h>
@@ -13,10 +18,19 @@
 #include <folly/portability/GTest.h>
 #include <folly/synchronization/Baton.h>
 #include <proxygen/httpserver/samples/hq/FizzContext.h>
+#include <proxygen/lib/transport/qmux/QmuxFramer.h>
+#include <quic/QuicConstants.h>
+#include <quic/folly_utils/Utils.h>
+#include <quic/state/TransportSettings.h>
 #include <moxygen/MoQQmuxServer.h>
 #include <moxygen/MoQVersions.h>
+#include <moxygen/QmuxUtils.h>
 
+#include <array>
+#include <cerrno>
+#include <cstdint>
 #include <memory>
+#include <string>
 #include <system_error>
 #include <thread>
 #include <utility>
@@ -26,9 +40,9 @@ using namespace std::chrono_literals;
 namespace moxygen::test {
 namespace {
 
-// MoQServerBase::onNewSession is pure-virtual. The Fizz handshake never
-// completes in these tests, so the override never runs — it just satisfies
-// the abstract-class requirement.
+// MoQServerBase::onNewSession is pure-virtual. No Fizz handshake or QMux
+// parameter exchange completes in these tests, so the override never runs — it
+// just satisfies the abstract-class requirement.
 class NopMoQQmuxServer : public MoQQmuxServer {
  public:
   using MoQQmuxServer::MoQQmuxServer;
@@ -124,6 +138,124 @@ void expectStopReturnsWithin(
                   << "ms";
     stopThread.detach();
   }
+}
+
+// Reads `fd` until it holds the first whole QMux record or `timeout` passes,
+// and parses that record's first frame, which must be QX_TRANSPORT_PARAMETERS.
+folly::Expected<proxygen::qmux::QxTransportParams, std::string> readFirstParams(
+    folly::NetworkSocket fd,
+    std::chrono::milliseconds timeout) {
+  const auto deadline = std::chrono::steady_clock::now() + timeout;
+  folly::IOBufQueue received{folly::IOBufQueue::cacheChainLength()};
+  while (true) {
+    if (!received.empty()) {
+      folly::io::Cursor cursor(received.front());
+      const uint64_t available = received.chainLength();
+      auto recordSize = quic::follyutils::decodeQuicInteger(cursor, available);
+      if (recordSize.has_value() &&
+          available - recordSize->second >= recordSize->first) {
+        uint64_t remaining = recordSize->first;
+        auto frameType = quic::follyutils::decodeQuicInteger(cursor, remaining);
+        if (!frameType.has_value()) {
+          return folly::makeUnexpected(
+              std::string("the first record holds no frame type"));
+        }
+        if (frameType->first !=
+            proxygen::qmux::qval(
+                proxygen::QmuxFrameType::QX_TRANSPORT_PARAMS)) {
+          return folly::makeUnexpected(
+              "the first frame has type " + std::to_string(frameType->first) +
+              ", not QX_TRANSPORT_PARAMETERS");
+        }
+        remaining -= frameType->second;
+        auto payloadLength =
+            quic::follyutils::decodeQuicInteger(cursor, remaining);
+        if (!payloadLength.has_value()) {
+          return folly::makeUnexpected(
+              std::string("the first frame holds no payload length"));
+        }
+        auto params =
+            proxygen::qmux::parseTransportParams(cursor, payloadLength->first);
+        if (params.hasError()) {
+          return folly::makeUnexpected(
+              std::string("the transport parameters do not parse"));
+        }
+        return std::move(params.value());
+      }
+    }
+    const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+        deadline - std::chrono::steady_clock::now());
+    if (left.count() <= 0) {
+      return folly::makeUnexpected(
+          "no whole QMux record within " + std::to_string(timeout.count()) +
+          "ms; " + std::to_string(received.chainLength()) + " bytes read");
+    }
+    folly::netops::PollDescriptor ready{fd, POLLIN, 0};
+    const int polled =
+        folly::netops::poll(&ready, 1, static_cast<int>(left.count()));
+    if (polled < 0 && errno != EINTR) {
+      return folly::makeUnexpected(
+          "poll failed with errno " + std::to_string(errno));
+    }
+    if (polled <= 0) {
+      continue;
+    }
+    std::array<char, 4096> buf{};
+    const auto got = folly::netops::recv(fd, buf.data(), buf.size(), 0);
+    if (got == 0) {
+      return folly::makeUnexpected(
+          "the server's end closed after " +
+          std::to_string(received.chainLength()) + " bytes");
+    }
+    if (got < 0) {
+      if (errno == EINTR || errno == EAGAIN) {
+        continue;
+      }
+      return folly::makeUnexpected(
+          "recv failed with errno " + std::to_string(errno));
+    }
+    received.append(buf.data(), static_cast<size_t>(got));
+  }
+}
+
+// Feeds a server with `config` one end of a connected socket pair through its
+// externally-fed path, and returns the transport parameters it writes first.
+// The server writes its parameters before it reads anything from the peer.
+folly::Expected<proxygen::qmux::QxTransportParams, std::string> firstParamsSent(
+    MoQQmuxServer::Config config) {
+  folly::ScopedEventBaseThread workerThread("test-worker");
+  auto* workerEvb = workerThread.getEventBase();
+  auto server = std::make_unique<NopMoQQmuxServer>(
+      "/test", makeTestFizzContext(), std::move(config));
+  server->initExternallyFed({workerEvb});
+  SCOPE_EXIT {
+    expectStopReturnsWithin(*server, 5s);
+  };
+
+  std::array<folly::NetworkSocket, 2> fds;
+  if (folly::netops::socketpair(AF_UNIX, SOCK_STREAM, 0, fds.data()) != 0) {
+    return folly::makeUnexpected(
+        "socketpair failed with errno " + std::to_string(errno));
+  }
+  const auto peer = fds[1];
+  SCOPE_EXIT {
+    folly::netops::close(peer);
+  };
+
+  bool dispatched = false;
+  workerEvb->runInEventBaseThreadAndWait([&] {
+    dispatched = server->dispatchExternallyFedSession(
+        folly::AsyncSocket::newSocket(workerEvb, fds[0]), "moqt-16");
+  });
+  if (!dispatched) {
+    return folly::makeUnexpected(
+        std::string("dispatchExternallyFedSession refused the session"));
+  }
+  return readFirstParams(peer, 5s);
+}
+
+std::string describe(const folly::Optional<uint64_t>& value) {
+  return value.has_value() ? std::to_string(*value) : "absent";
 }
 
 } // namespace
@@ -228,6 +360,57 @@ TEST(MoQQmuxServerTest, StartThrowsWhenPortIsTaken) {
 
   EXPECT_THROW(server->start(taken.address()), std::system_error);
   EXPECT_TRUE(server->getWorkerEvbs().empty());
+}
+
+// A MoQ track may send its objects in datagrams, so the server's default
+// parameters declare max_datagram_frame_size and otherwise keep the
+// transport's defaults.
+TEST(MoQQmuxServerTest, DefaultParamsDeclareMaxDatagramFrameSize) {
+  const auto sent = firstParamsSent(MoQQmuxServer::Config{});
+  ASSERT_TRUE(sent.hasValue()) << sent.error();
+  const auto defaults =
+      qmuxParamsFromTransportSettings(quic::TransportSettings{});
+  EXPECT_EQ(sent->maxIdleTimeout, defaults.maxIdleTimeout);
+  EXPECT_EQ(sent->initialMaxData, defaults.initialMaxData);
+  EXPECT_EQ(
+      sent->initialMaxStreamDataBidiLocal,
+      defaults.initialMaxStreamDataBidiLocal);
+  EXPECT_EQ(
+      sent->initialMaxStreamDataBidiRemote,
+      defaults.initialMaxStreamDataBidiRemote);
+  EXPECT_EQ(sent->initialMaxStreamDataUni, defaults.initialMaxStreamDataUni);
+  EXPECT_EQ(sent->initialMaxStreamsBidi, defaults.initialMaxStreamsBidi);
+  EXPECT_EQ(sent->initialMaxStreamsUni, defaults.initialMaxStreamsUni);
+  EXPECT_EQ(sent->maxRecordSize, defaults.maxRecordSize);
+  EXPECT_EQ(
+      sent->maxDatagramFrameSize,
+      folly::Optional<uint64_t>(quic::kMaxDatagramFrameSize))
+      << "max_datagram_frame_size sent: "
+      << describe(sent->maxDatagramFrameSize);
+}
+
+// A caller's own parameters are sent as given: the server adds no
+// max_datagram_frame_size to parameters that leave it out, and sends the
+// caller's value when they set it.
+TEST(MoQQmuxServerTest, CallerParamsAreSentAsGiven) {
+  MoQQmuxServer::Config without;
+  without.selfTransportParams =
+      qmuxParamsFromTransportSettings(quic::TransportSettings{});
+  const auto sentWithout = firstParamsSent(std::move(without));
+  ASSERT_TRUE(sentWithout.hasValue()) << sentWithout.error();
+  EXPECT_FALSE(sentWithout->maxDatagramFrameSize.has_value())
+      << "max_datagram_frame_size sent: "
+      << describe(sentWithout->maxDatagramFrameSize);
+
+  MoQQmuxServer::Config with;
+  with.selfTransportParams =
+      qmuxParamsFromTransportSettings(quic::TransportSettings{});
+  with.selfTransportParams.maxDatagramFrameSize = 1200;
+  const auto sentWith = firstParamsSent(std::move(with));
+  ASSERT_TRUE(sentWith.hasValue()) << sentWith.error();
+  EXPECT_EQ(sentWith->maxDatagramFrameSize, folly::Optional<uint64_t>(1200))
+      << "max_datagram_frame_size sent: "
+      << describe(sentWith->maxDatagramFrameSize);
 }
 
 } // namespace moxygen::test

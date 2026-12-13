@@ -7,7 +7,6 @@
 #include <folly/io/async/ScopedEventBaseThread.h>
 #include <proxygen/httpserver/samples/hq/FizzContext.h>
 #include <iostream>
-#include "moxygen/QmuxUtils.h"
 #include "moxygen/mlog/FileMLogger.h"
 #include "moxygen/mlog/FileMLoggerFactory.h"
 #include "moxygen/moqtest/MoQTestServer.h"
@@ -95,11 +94,8 @@ int main(int argc, char** argv) {
             fizz::server::ClientAuthMode::None,
             FLAGS_cert,
             FLAGS_key);
-    moxygen::MoQTestQmuxServer::Config config;
-    config.selfTransportParams =
-        moxygen::qmuxParamsFromTransportSettings(quic::TransportSettings{});
     qmuxServer = std::make_shared<moxygen::MoQTestQmuxServer>(
-        publisher, "/test", std::move(fizzContext), std::move(config));
+        publisher, "/test", std::move(fizzContext));
   }
 
   // Publisher state is single-threaded; share one worker EB across stacks
