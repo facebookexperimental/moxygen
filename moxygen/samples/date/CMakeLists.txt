@@ -5,6 +5,7 @@
 # Date
 add_executable(
   moqdateserver
+  MoQDateServerMain.cpp
   MoQDateServer.cpp
 )
 set_target_properties(

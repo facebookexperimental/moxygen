@@ -1,0 +1,141 @@
+/*
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ * This source code is licensed under the Apache 2.0 license found in the
+ * LICENSE file in the root directory of this source tree.
+ */
+
+#pragma once
+
+#include <folly/CancellationToken.h>
+#include <folly/coro/Task.h>
+#include <moxygen/FillFetch.h>
+#include <moxygen/relay/MoQForwarder.h>
+#include <chrono>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+#include <utility>
+
+namespace moxygen {
+
+class MoQRelayClient;
+
+// DatePublisher - Publisher logic with no server dependencies
+class DatePublisher : public Publisher,
+                      public std::enable_shared_from_this<DatePublisher> {
+ public:
+  enum class Mode { STREAM_PER_GROUP, STREAM_PER_OBJECT, DATAGRAM };
+
+  explicit DatePublisher(
+      Mode mode,
+      std::string ns = "moq-date",
+      std::function<std::chrono::system_clock::time_point()> clock = [] {
+        return std::chrono::system_clock::now();
+      });
+
+  folly::coro::Task<PublishRequest> callPublish(
+      MoQRelayClient* relayClient,
+      TrackNamespace ns,
+      uint64_t requestId,
+      std::shared_ptr<MoQExecutor> executor);
+
+  void removeSubscriber(
+      SessionId sessionId,
+      std::optional<PublishDone> pubDone,
+      const std::string& reason);
+
+  std::pair<uint64_t, uint64_t> now();
+
+  AbsoluteLocation nowLocation();
+
+  folly::coro::Task<TrackStatusResult> trackStatus(
+      TrackStatus trackStatus) override;
+
+  folly::coro::Task<SubscribeResult> subscribe(
+      SubscribeRequest subReq,
+      std::shared_ptr<TrackConsumer> consumer) override;
+
+  class FetchHandle : public Publisher::FetchHandle {
+   public:
+    explicit FetchHandle(FetchOk ok) : Publisher::FetchHandle(std::move(ok)) {}
+    void fetchCancel(
+        ResetStreamErrorCode /*code*/ =
+            ResetStreamErrorCode::CANCELLED) override {
+      cancelSource.requestCancellation();
+    }
+    folly::coro::Task<RequestUpdateResult> requestUpdate(
+        RequestUpdate reqUpdate) override {
+      co_return folly::makeUnexpected(
+          RequestError{
+              reqUpdate.requestID,
+              RequestErrorCode::NOT_SUPPORTED,
+              "Request update not implemented"});
+    }
+    folly::CancellationSource cancelSource;
+  };
+
+  folly::coro::Task<FetchResult> fetch(
+      Fetch fetch,
+      std::shared_ptr<FetchConsumer> consumer) override;
+
+  void goaway(Goaway goaway) override;
+
+  Payload minutePayload(uint64_t group);
+
+  Payload secondPayload(uint64_t object);
+
+  folly::coro::Task<void> catchup(
+      std::shared_ptr<FetchConsumer> fetchPub,
+      SubscribeRange range);
+
+  // Called each second from the clock loop running on the main evb.
+  // Fires publishOnce on publisherEvb_ and returns immediately.
+  void tick();
+
+  // Runs on publisherEvb_. Publishes one second of date data to all
+  // subscribers.
+  folly::coro::Task<void> publishOnce();
+
+  std::shared_ptr<SubgroupConsumer> publishDate(
+      std::shared_ptr<SubgroupConsumer> subgroupPublisher,
+      uint64_t group,
+      uint64_t second);
+
+  void publishDate(uint64_t group, uint64_t second);
+
+  void publishDategram(uint64_t group, uint64_t second);
+
+ private:
+  FullTrackName dateTrackName() const {
+    return FullTrackName({TrackNamespace({ns_}), "date"});
+  }
+
+  // Serves fills from this publisher's own fetch(). The publisher owns the
+  // forwarder that owns this callback, so the pointer outlives it.
+  struct FillCallback : public MoQForwarder::Callback {
+    DatePublisher* publisher{nullptr};
+
+    void onEmpty(MoQForwarder*) override {}
+
+    void fillRequested(
+        MoQForwarder* /*forwarder*/,
+        std::shared_ptr<TrackConsumer> consumer,
+        Fetch fetch) override {
+      serveFillFromFetch(
+          publisher->shared_from_this(), std::move(consumer), std::move(fetch));
+    }
+  };
+
+  Mode mode_{Mode::STREAM_PER_GROUP};
+  std::string ns_;
+  MoQForwarder forwarder_;
+  folly::Executor* publisherEvb_{nullptr};
+  std::shared_ptr<SubgroupConsumer> subgroupPub_;
+  uint64_t currentMinute_{0};
+  std::optional<uint64_t> lastSecond_;
+  // The wall clock that now() reads.
+  std::function<std::chrono::system_clock::time_point()> clock_;
+};
+
+} // namespace moxygen
