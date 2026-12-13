@@ -22,7 +22,6 @@
 #include <folly/synchronization/Baton.h>
 #include <iostream>
 
-#include "moxygen/MoQVersions.h"
 #include "moxygen/events/MoQFollyExecutorImpl.h"
 #include "moxygen/samples/util/Utils.h"
 #include "moxygen/test/MoQSwitchChecker.h"
@@ -31,6 +30,12 @@
 
 DEFINE_string(url, "", "URL of the proxy or origin to watch (required)");
 DEFINE_string(transport, "h3wt", "Transport: 'quic', 'h3wt' or 'qmux'");
+DEFINE_string(
+    alpns,
+    "meta",
+    "MoQ ALPNs to offer: 'meta' (moxygen's Meta ALPNs, which its servers and "
+    "revproxy know), 'standard' (moqt-NN, which MoQProxyServer registers) or "
+    "'both'");
 DEFINE_bool(insecure, false, "Skip certificate validation");
 DEFINE_string(
     versions,
@@ -131,11 +136,13 @@ class CheckerRun {
       std::shared_ptr<MoQFollyExecutorImpl> executor,
       proxygen::URL url,
       samples::TransportType transport,
+      SwitchCheckerAlpns alpns,
       std::vector<milliseconds> joinTimes,
       SwitchChecker& checker)
       : executor_(std::move(executor)),
         url_(std::move(url)),
         transport_(transport),
+        alpns_(alpns),
         joinTimes_(std::move(joinTimes)),
         checker_(checker) {}
 
@@ -190,9 +197,7 @@ class CheckerRun {
     // Named locals: gcc 11 mishandles temporaries in a co_await expression.
     quic::TransportSettings transportSettings;
     transportSettings.orderedReadCallbacks = true;
-    // moxygen's servers and revproxy know each draft by its Meta ALPN, not
-    // the standard one.
-    const auto alpns = getMoqtProtocols(FLAGS_versions, /*useStandard=*/false);
+    const auto alpns = switchCheckerAlpns(alpns_, FLAGS_versions);
     std::shared_ptr<fizz::CertificateVerifier> verifier;
     if (FLAGS_insecure) {
       verifier = std::make_shared<
@@ -229,6 +234,7 @@ class CheckerRun {
   std::shared_ptr<MoQFollyExecutorImpl> executor_;
   proxygen::URL url_;
   samples::TransportType transport_;
+  SwitchCheckerAlpns alpns_;
   std::vector<milliseconds> joinTimes_;
   SwitchChecker& checker_;
   std::vector<std::unique_ptr<MoQClientBase>> clients_;
@@ -251,6 +257,8 @@ int main(int argc, char* argv[]) {
       << "--url must be a valid URL";
   auto transport = samples::parseTransportType(FLAGS_transport);
   XLOG_IF(FATAL, !transport) << "Invalid --transport";
+  const auto alpns = parseSwitchCheckerAlpns(FLAGS_alpns);
+  XLOG_IF(FATAL, !alpns) << "--alpns must be meta, standard or both";
   XLOG_IF(
       FATAL,
       FLAGS_objects_per_group == 0 ||
@@ -313,6 +321,7 @@ int main(int argc, char* argv[]) {
                 std::make_shared<MoQFollyExecutorImpl>(&workerEvb),
                 url,
                 *transport,
+                *alpns,
                 std::move(*joinTimes),
                 checker);
             co_return co_await run.run();

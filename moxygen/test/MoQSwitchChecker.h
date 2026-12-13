@@ -14,11 +14,27 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "moxygen/test/MoQProxySwitchHarness.h"
 
 namespace moxygen::test {
+
+// The MoQ ALPNs moq_switch_checker can offer for its drafts: moxygen's Meta
+// ALPNs, which its servers and revproxy know; the standard ones, which
+// MoQProxyServer registers; or both, the Meta ones first.
+enum class SwitchCheckerAlpns { Meta, Standard, Both };
+
+// "meta", "standard" or "both".
+std::optional<SwitchCheckerAlpns> parseSwitchCheckerAlpns(
+    std::string_view name);
+
+// The ALPNs to offer for versions, which getMoqtProtocols reads, and which
+// throws if they name no supported draft.
+std::vector<std::string> switchCheckerAlpns(
+    SwitchCheckerAlpns alpns,
+    const std::string& versions);
 
 struct SwitchCheckerOptions {
   using Clock = std::chrono::steady_clock;

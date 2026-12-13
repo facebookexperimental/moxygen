@@ -14,6 +14,7 @@
 #include <folly/portability/GMock.h>
 #include <folly/portability/GTest.h>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -875,6 +876,56 @@ TEST_F(SwitchCheckerTest, AnUpstreamSwitchShowsWhichHubServedEachGroup) {
         viewer["groups_by_hub"],
         folly::dynamic::array(hubRun(0, 1, 0), hubRun(2, 3, 1)));
   }));
+}
+
+TEST(SwitchCheckerAlpnsTest, ParsesEachName) {
+  EXPECT_EQ(parseSwitchCheckerAlpns("meta"), SwitchCheckerAlpns::Meta);
+  EXPECT_EQ(parseSwitchCheckerAlpns("standard"), SwitchCheckerAlpns::Standard);
+  EXPECT_EQ(parseSwitchCheckerAlpns("both"), SwitchCheckerAlpns::Both);
+  for (const auto* name : {"", "Meta", "meta,standard", "moqt-18", "h3"}) {
+    EXPECT_EQ(parseSwitchCheckerAlpns(name), std::nullopt) << name;
+  }
+}
+
+// Meta, the checker's default, is the list it offered before it had a
+// choice.
+TEST(SwitchCheckerAlpnsTest, MetaIsTheListTheCheckerAlwaysOffered) {
+  for (const std::string versions : {"", "16", "18", "22", "16,18", "18,16"}) {
+    EXPECT_EQ(
+        switchCheckerAlpns(SwitchCheckerAlpns::Meta, versions),
+        getMoqtProtocols(versions, /*useStandard=*/false))
+        << versions;
+  }
+  EXPECT_THAT(
+      switchCheckerAlpns(SwitchCheckerAlpns::Meta, "18"),
+      ElementsAre("moqt-18-meta-00"));
+}
+
+TEST(SwitchCheckerAlpnsTest, StandardOffersTheStandardAlpns) {
+  EXPECT_THAT(
+      switchCheckerAlpns(SwitchCheckerAlpns::Standard, "16,18"),
+      ElementsAre("moqt-16", "moqt-18"));
+  EXPECT_EQ(
+      switchCheckerAlpns(SwitchCheckerAlpns::Standard, ""),
+      getMoqtProtocols("", /*useStandard=*/true));
+}
+
+TEST(SwitchCheckerAlpnsTest, BothOffersTheMetaAlpnsFirst) {
+  EXPECT_THAT(
+      switchCheckerAlpns(SwitchCheckerAlpns::Both, "18"),
+      ElementsAre("moqt-18-meta-00", "moqt-18"));
+  EXPECT_THAT(
+      switchCheckerAlpns(SwitchCheckerAlpns::Both, "16,18"),
+      ElementsAre("moqt-16-meta-00", "moqt-18-meta-00", "moqt-16", "moqt-18"));
+}
+
+TEST(SwitchCheckerAlpnsTest, VersionsWithNoSupportedDraftThrow) {
+  for (auto alpns :
+       {SwitchCheckerAlpns::Meta,
+        SwitchCheckerAlpns::Standard,
+        SwitchCheckerAlpns::Both}) {
+    EXPECT_THROW(switchCheckerAlpns(alpns, "99"), std::invalid_argument);
+  }
 }
 
 }} // namespace moxygen::test

@@ -99,6 +99,34 @@ void addAuthToken(
 
 } // namespace
 
+std::optional<SwitchCheckerAlpns> parseSwitchCheckerAlpns(
+    std::string_view name) {
+  if (name == "meta") {
+    return SwitchCheckerAlpns::Meta;
+  }
+  if (name == "standard") {
+    return SwitchCheckerAlpns::Standard;
+  }
+  if (name == "both") {
+    return SwitchCheckerAlpns::Both;
+  }
+  return std::nullopt;
+}
+
+std::vector<std::string> switchCheckerAlpns(
+    SwitchCheckerAlpns alpns,
+    const std::string& versions) {
+  if (alpns == SwitchCheckerAlpns::Standard) {
+    return getMoqtProtocols(versions, /*useStandard=*/true);
+  }
+  auto offered = getMoqtProtocols(versions, /*useStandard=*/false);
+  if (alpns == SwitchCheckerAlpns::Both) {
+    auto standard = getMoqtProtocols(versions, /*useStandard=*/true);
+    offered.insert(offered.end(), standard.begin(), standard.end());
+  }
+  return offered;
+}
+
 SwitchChecker::SwitchChecker(
     SwitchTrackShape shape,
     SwitchCheckerOptions options)
