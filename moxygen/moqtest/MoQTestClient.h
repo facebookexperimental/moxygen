@@ -111,6 +111,10 @@ class MoQTestClient : public Subscriber,
 
   void setLogger(const std::shared_ptr<MLogger>& logger);
 
+  void setExpectFirstObjectSignal(bool expect) {
+    expectFirstObjectSignal_ = expect;
+  }
+
   // Subscriber: accept the relay's PUBLISH by handing back the receiver that
   // validates the track.
   PublishResult publish(
@@ -361,6 +365,10 @@ class MoQTestClient : public Subscriber,
 
   // Set when a delivery-semantics check fails; suppresses the final SUCCESS
   bool semanticsFailed_{false};
+
+  // Whether subgroups must say they begin with their first object, where the
+  // negotiated draft carries that signal.
+  bool expectFirstObjectSignal_{true};
 
   // Whether the run reached a FAILURE verdict, which decides whether shutdown
   // drains the session or closes it.

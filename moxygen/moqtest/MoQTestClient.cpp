@@ -810,8 +810,10 @@ void MoQTestClient::validateSubgroupHeader(
   }
 
   // Every subgroup the test server opens starts at its own first object, but
-  // the draft only carries that signal from 18 onwards.
-  if (draftMajorVersion() >= 18 && !options.beginsWithFirstObject) {
+  // the draft only carries that signal from 18 onwards, and a run whose
+  // publisher speaks an older draft switches the check off.
+  if (firstObjectSignalMissing(
+          draftMajorVersion(), expectFirstObjectSignal_, options)) {
     recordSemanticsFailure(
         folly::to<std::string>(
             "Missing Begins With First Object Signal for group=",

@@ -375,6 +375,13 @@ BeginSubgroupOptions subgroupOptionsFor(
   return options;
 }
 
+bool firstObjectSignalMissing(
+    uint64_t draftMajor,
+    bool expectSignal,
+    const BeginSubgroupOptions& options) {
+  return expectSignal && draftMajor >= 18 && !options.beginsWithFirstObject;
+}
+
 namespace {
 
 // Smallest value on the grid `base + k * increment` that is >= `value`.

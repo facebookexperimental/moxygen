@@ -85,6 +85,14 @@ BeginSubgroupOptions subgroupOptionsFor(
     uint64_t subgroupID,
     bool includeTimestampExtension = false);
 
+// True when a subgroup that the test server opened from its first object
+// does not say so, and the run can expect it to: the negotiated draft
+// carries the signal from 18 on, and the run expects it.
+bool firstObjectSignalMissing(
+    uint64_t draftMajor,
+    bool expectSignal,
+    const BeginSubgroupOptions& options);
+
 // An inclusive slice of a generated track, snapped onto the group and object
 // grid the track parameters describe.  Only the boundary groups are partially
 // covered.  A default-constructed window is empty.
