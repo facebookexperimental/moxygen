@@ -83,16 +83,18 @@ MoQPerfClient::MoQPerfClient(
     const folly::SocketAddress& peerAddr,
     folly::EventBase* evb,
     std::chrono::milliseconds connectTimeout,
-    std::chrono::milliseconds transactionTimeout)
+    std::chrono::milliseconds transactionTimeout,
+    std::shared_ptr<fizz::CertificateVerifier> verifier)
     : moqExecutor_(std::make_shared<MoQFollyExecutorImpl>(evb)),
       moqClient_(
           moqExecutor_,
-          proxygen::URL("", peerAddr.getIPAddress().str(), peerAddr.getPort())),
+          proxygen::URL("", peerAddr.getIPAddress().str(), peerAddr.getPort()),
+          std::move(verifier)),
       connectTimeout_(connectTimeout),
       transactionTimeout_(transactionTimeout) {}
 
 folly::coro::Task<void> MoQPerfClient::connect() {
-  return moqClient_.setupMoQSession(
+  co_await moqClient_.setupMoQSession(
       connectTimeout_,
       transactionTimeout_,
       nullptr,

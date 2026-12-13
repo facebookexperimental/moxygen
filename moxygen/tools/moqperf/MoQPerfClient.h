@@ -175,7 +175,8 @@ class MoQPerfClient : public moxygen::Subscriber,
       const folly::SocketAddress& peerAddr,
       folly::EventBase* evb,
       std::chrono::milliseconds connectTimeout,
-      std::chrono::milliseconds transactionTimeout);
+      std::chrono::milliseconds transactionTimeout,
+      std::shared_ptr<fizz::CertificateVerifier> verifier = nullptr);
 
   folly::coro::Task<void> connect();
 

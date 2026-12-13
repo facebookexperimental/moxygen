@@ -14,6 +14,7 @@
 #include <moxygen/tools/moqperf/MoQPerfParams.h>
 #include <moxygen/tools/moqperf/MoQPerfServer.h>
 #include <moxygen/tools/moqperf/MoQPerfUtils.h>
+#include <moxygen/util/InsecureVerifierDangerousDoNotUseInProduction.h>
 #include <iostream>
 
 // server (addr, port)
@@ -31,6 +32,10 @@ DEFINE_string(
     request_type,
     "subscribe",
     "Request type: Must be one of \"subscribe\" or \"fetch\"");
+DEFINE_bool(
+    insecure,
+    false,
+    "Use insecure verifier (skip certificate validation)");
 
 using namespace moxygen;
 
@@ -101,11 +106,18 @@ void runClient(folly::EventBase* evb) {
       FLAGS_send_end_of_flag_markers,
       req};
 
+  std::shared_ptr<fizz::CertificateVerifier> verifier = nullptr;
+  if (FLAGS_insecure) {
+    verifier = std::make_shared<
+        moxygen::test::InsecureVerifierDangerousDoNotUseInProduction>();
+  }
+
   auto moqPerfClient = std::make_shared<MoQPerfClient>(
       folly::SocketAddress(FLAGS_server_addr, FLAGS_server_port),
       evb,
       std::chrono::milliseconds(60000),
-      std::chrono::milliseconds(60000));
+      std::chrono::milliseconds(60000),
+      verifier);
 
   folly::coro::blockingWait(co_withExecutor(evb, connect(moqPerfClient)));
 
