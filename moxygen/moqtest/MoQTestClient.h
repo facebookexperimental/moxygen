@@ -164,6 +164,10 @@ class MoQTestClient : public Subscriber,
     // A joining subscription starts wherever the publisher had reached, which
     // the client only learns from the first object it delivers.
     bool seeded{true};
+    // The group of the first object an unseeded half delivered. A join can
+    // start partway through it, so a relay may open any of its subgroups
+    // partway.
+    std::optional<uint64_t> seededGroup;
   };
 
   // An ObjectReceiverCallback implementation that forwards calls to a

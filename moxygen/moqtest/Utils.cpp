@@ -378,8 +378,11 @@ BeginSubgroupOptions subgroupOptionsFor(
 bool firstObjectSignalMissing(
     uint64_t draftMajor,
     bool expectSignal,
-    const BeginSubgroupOptions& options) {
-  return expectSignal && draftMajor >= 18 && !options.beginsWithFirstObject;
+    const BeginSubgroupOptions& options,
+    uint64_t group,
+    std::optional<uint64_t> seededGroup) {
+  return expectSignal && draftMajor >= 18 && !options.beginsWithFirstObject &&
+      seededGroup != group;
 }
 
 namespace {
