@@ -153,6 +153,28 @@ std::vector<Parameter> authTokenParams() {
       AuthToken{0, FLAGS_auth_token, AuthToken::DontRegister})};
 }
 
+// The track's extensions in hex, as the block a lane from draft 17 on sends.
+std::string trackExtensionsHex(const Extensions& extensions) {
+  const MoQFrameWriter writer{kVersionDraft18};
+  folly::IOBufQueue block{folly::IOBufQueue::cacheChainLength()};
+  size_t size = 0;
+  bool error = false;
+  writer.writeExtensions(
+      block, extensions, size, error, /*withLengthPrefix=*/false);
+  std::string hex;
+  if (error || block.empty()) {
+    return hex;
+  }
+  static constexpr char kDigits[] = "0123456789abcdef";
+  for (auto range : *block.front()) {
+    for (auto byte : range) {
+      hex.push_back(kDigits[byte >> 4]);
+      hex.push_back(kDigits[byte & 0xf]);
+    }
+  }
+  return hex;
+}
+
 class TextHandler : public ObjectReceiverCallback {
  public:
   explicit TextHandler(bool fetch) : fetch_(fetch) {}
@@ -340,6 +362,12 @@ class MoQTextClient : public Subscriber,
         subscription_ = std::move(track.value());
         auto requestID = subscription_->subscribeOk().requestID;
         XLOG(DBG1) << "requestID=" << requestID;
+        const auto& trackExtensions = subscription_->subscribeOk().extensions;
+        if (!trackExtensions.getMutableExtensions().empty() ||
+            !trackExtensions.getImmutableExtensions().empty()) {
+          std::cout << "track extensions="
+                    << trackExtensionsHex(trackExtensions) << std::endl;
+        }
         auto largest = subscription_->subscribeOk().largest;
         if (largest) {
           XLOG(INFO) << "Largest={" << largest->group << ", " << largest->object
