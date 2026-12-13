@@ -14,6 +14,8 @@
 #include <folly/io/async/AsyncSignalHandler.h>
 #include <folly/io/async/ScopedEventBaseThread.h>
 #include <signal.h>
+#include <memory>
+#include <vector>
 
 using namespace proxygen;
 
@@ -57,15 +59,46 @@ DEFINE_bool(
 namespace {
 using namespace moxygen;
 
+// The sessions the relay has taken, which SIGUSR1 sends a GOAWAY. Only the
+// worker event base touches it.
+class SessionList {
+ public:
+  void add(const std::shared_ptr<MoQSession>& session) {
+    std::erase_if(sessions_, [](const auto& weak) { return weak.expired(); });
+    sessions_.push_back(session);
+  }
+
+  // Sends each session still open a GOAWAY with no new URI, and returns how
+  // many it sent.
+  size_t goaway() {
+    size_t sent = 0;
+    for (const auto& weak : sessions_) {
+      if (auto session = weak.lock()) {
+        session->goaway(Goaway{});
+        sent++;
+      }
+    }
+    return sent;
+  }
+
+ private:
+  std::vector<std::weak_ptr<MoQSession>> sessions_;
+};
+
 template <typename ServerBase>
 class RelayServerImpl : public ServerBase {
  public:
   template <typename... BaseArgs>
-  RelayServerImpl(std::shared_ptr<MoQRelay> relay, BaseArgs&&... baseArgs)
+  RelayServerImpl(
+      std::shared_ptr<MoQRelay> relay,
+      std::shared_ptr<SessionList> sessions,
+      BaseArgs&&... baseArgs)
       : ServerBase(std::forward<BaseArgs>(baseArgs)...),
-        relay_(std::move(relay)) {}
+        relay_(std::move(relay)),
+        sessions_(std::move(sessions)) {}
 
   void onNewSession(std::shared_ptr<MoQSession> clientSession) override {
+    sessions_->add(clientSession);
     auto settings = clientSession->getMoqSettings();
     settings.rankOldestFirstGroups = FLAGS_rank_oldest_first_groups;
     clientSession->setMoqSettings(settings);
@@ -88,6 +121,7 @@ class RelayServerImpl : public ServerBase {
 
  private:
   std::shared_ptr<MoQRelay> relay_;
+  std::shared_ptr<SessionList> sessions_;
 };
 
 using MoQRelayQuicServer = RelayServerImpl<MoQServer>;
@@ -102,6 +136,7 @@ int main(int argc, char* argv[]) {
 
   auto relay = std::make_shared<MoQRelay>(
       FLAGS_max_cached_tracks, FLAGS_max_cached_groups_per_track);
+  auto sessions = std::make_shared<SessionList>();
 
   folly::EventBase evb;
   std::shared_ptr<MoQRelayQuicServer> quicServer;
@@ -128,6 +163,7 @@ int main(int argc, char* argv[]) {
     ts.advertisedReliableResetStreamSupport = true;
     quicServer = std::make_shared<MoQRelayQuicServer>(
         relay,
+        sessions,
         std::move(fizzContext),
         FLAGS_endpoint,
         MoQServer::Options{.transportSettings = ts});
@@ -153,7 +189,11 @@ int main(int argc, char* argv[]) {
     config.selfTransportParams =
         qmuxParamsFromTransportSettings(quic::TransportSettings{});
     qmuxServer = std::make_shared<MoQRelayQmuxServer>(
-        relay, FLAGS_endpoint, std::move(fizzContext), std::move(config));
+        relay,
+        sessions,
+        FLAGS_endpoint,
+        std::move(fizzContext),
+        std::move(config));
     servers.push_back(qmuxServer);
   }
 
@@ -186,6 +226,24 @@ int main(int argc, char* argv[]) {
       server->stop();
     }
     evb.terminateLoopSoon();
+  });
+
+  // SIGUSR1 sends every open session a GOAWAY, on the worker event base that
+  // runs them.
+  struct GoawayHandler : public folly::AsyncSignalHandler {
+    GoawayHandler(folly::EventBase* evb, std::function<void()> fn)
+        : folly::AsyncSignalHandler(evb), fn_(std::move(fn)) {
+      registerSignalHandler(SIGUSR1);
+    }
+    void signalReceived(int /*signum*/) noexcept override {
+      fn_();
+    }
+    std::function<void()> fn_;
+  } goawayHandler(&evb, [&] {
+    worker.getEventBase()->runInEventBaseThread([sessions] {
+      auto sent = sessions->goaway();
+      XLOG(INFO) << "Caught SIGUSR1, sent GOAWAY to " << sent << " sessions";
+    });
   });
   evb.loopForever();
   return 0;
