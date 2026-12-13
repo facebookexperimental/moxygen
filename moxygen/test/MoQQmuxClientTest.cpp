@@ -9,12 +9,17 @@
 #include <folly/CancellationToken.h>
 #include <folly/coro/Error.h>
 #include <folly/coro/WithCancellation.h>
+#include <folly/io/Cursor.h>
+#include <folly/io/IOBufQueue.h>
 #include <folly/io/async/AsyncServerSocket.h>
 #include <folly/io/async/AsyncSocket.h>
 #include <folly/io/async/AsyncTransport.h>
 #include <folly/io/async/ScopedEventBaseThread.h>
 #include <folly/portability/GTest.h>
 #include <folly/synchronization/SaturatingSemaphore.h>
+#include <proxygen/lib/transport/qmux/QmuxFramer.h>
+#include <quic/QuicConstants.h>
+#include <quic/folly_utils/Utils.h>
 #include <moxygen/MoQFollyQmuxTransportFactory.h>
 #include <moxygen/events/MoQFollyExecutorImpl.h>
 #include <moxygen/util/InsecureVerifierDangerousDoNotUseInProduction.h>
@@ -76,9 +81,14 @@ class TestQmuxTransportFactory final : public QmuxTransportFactory {
 };
 
 // Enough of a QmuxTransport to be adopted. Reads and writes fail, so setup
-// goes no further -- the point is only that the factory was bypassed.
+// goes no further than the client's first record, which lands in `written`
+// when one is given.
 class StubQmuxTransport final : public proxygen::qmux::QmuxTransport {
  public:
+  explicit StubQmuxTransport(
+      std::shared_ptr<folly::IOBufQueue> written = nullptr)
+      : written_(std::move(written)) {}
+
   folly::coro::Task<size_t> read(
       folly::IOBufQueue& /*readBuf*/,
       size_t /*minReadSize*/,
@@ -88,8 +98,11 @@ class StubQmuxTransport final : public proxygen::qmux::QmuxTransport {
   }
 
   folly::coro::Task<folly::Unit> write(
-      folly::IOBufQueue& /*writeBuf*/,
+      folly::IOBufQueue& writeBuf,
       std::chrono::milliseconds /*timeout*/) override {
+    if (written_) {
+      written_->append(writeBuf.move());
+    }
     co_yield folly::coro::co_error(std::runtime_error("stub transport write"));
   }
 
@@ -118,6 +131,9 @@ class StubQmuxTransport final : public proxygen::qmux::QmuxTransport {
       const noexcept override {
     return nullptr;
   }
+
+ private:
+  std::shared_ptr<folly::IOBufQueue> written_;
 };
 
 class IdleTcpServer : public folly::AsyncServerSocket::AcceptCallback,
@@ -303,6 +319,55 @@ TEST(MoQQmuxClientTest, AdoptedTransportSkipsTransportFactory) {
 
   ASSERT_TRUE(done);
   EXPECT_FALSE(transportFactory->called);
+}
+
+// A MoQ track may send its objects in datagrams, so the client declares
+// max_datagram_frame_size even when the caller's settings leave datagrams off.
+TEST(MoQQmuxClientTest, DeclaresMaxDatagramFrameSize) {
+  auto executor =
+      std::make_shared<quic::QuicLibevExecutorImpl>(std::make_unique<EvLoop>());
+  auto client = std::make_shared<MoQQmuxClient>(
+      executor,
+      proxygen::URL("moqt://example.com:4443/path"),
+      std::make_shared<TestQmuxTransportFactory>());
+  auto written = std::make_shared<folly::IOBufQueue>(
+      folly::IOBufQueue::cacheChainLength());
+  client->setQmuxTransport(
+      std::make_unique<StubQmuxTransport>(written), "moqt-16");
+
+  folly::exception_wrapper error;
+  bool done = false;
+  folly::coro::co_withExecutor(
+      executor.get(),
+      setupAndCapture(
+          client, std::chrono::milliseconds(321), {"moqt-16"}, &error, &done))
+      .start();
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds(1);
+  while (!done && std::chrono::steady_clock::now() < deadline) {
+    executor->loop();
+  }
+
+  ASSERT_TRUE(done);
+  ASSERT_FALSE(written->empty());
+  folly::io::Cursor cursor(written->front());
+  auto available = written->chainLength();
+  auto recordSize = quic::follyutils::decodeQuicInteger(cursor, available);
+  ASSERT_TRUE(recordSize.has_value());
+  available -= recordSize->second;
+  auto frameType = quic::follyutils::decodeQuicInteger(cursor, available);
+  ASSERT_TRUE(frameType.has_value());
+  EXPECT_EQ(
+      frameType->first,
+      proxygen::qmux::qval(proxygen::QmuxFrameType::QX_TRANSPORT_PARAMS));
+  available -= frameType->second;
+  auto payloadLength = quic::follyutils::decodeQuicInteger(cursor, available);
+  ASSERT_TRUE(payloadLength.has_value());
+  auto params =
+      proxygen::qmux::parseTransportParams(cursor, payloadLength->first);
+  ASSERT_TRUE(params.hasValue());
+  ASSERT_TRUE(params->maxDatagramFrameSize.hasValue());
+  EXPECT_EQ(*params->maxDatagramFrameSize, quic::kMaxDatagramFrameSize);
 }
 
 void testCancellationDrainsParkedFizzHandshake(bool cancelOnEventBase) {

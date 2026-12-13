@@ -84,6 +84,9 @@ folly::coro::Task<void> MoQQmuxClient::setupMoQSession(
       ? connectTimeout - elapsedSoFar
       : std::chrono::milliseconds(0);
 
+  auto ts = transportSettings;
+  ts.datagramConfig.enabled = true;
+
   // Hand off to QmuxConnector, which writes our QX_TRANSPORT_PARAMETERS,
   // awaits the peer's, and returns a fully-formed QmuxSession ready to start.
   qmuxSession_ = co_await folly::coro::co_withExecutor(
@@ -91,7 +94,7 @@ folly::coro::Task<void> MoQQmuxClient::setupMoQSession(
       proxygen::qmux::QmuxConnector::connect(
           exec_,
           proxygen::qmux::WtDir::Client,
-          qmuxParamsFromTransportSettings(transportSettings),
+          qmuxParamsFromTransportSettings(ts),
           std::move(connectResult.transport),
           qmuxConnectTimeout));
   qmuxSession_->start(qmuxSession_);
