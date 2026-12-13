@@ -2212,11 +2212,11 @@ void MoQProxyTrack::startLostSwitch(const Recorder& lost) {
   state_ = State::SWITCHING;
   noteLostUpstream(lost);
   if (switchStartedAt_) {
-    XLOG(INFO) << "Replacement upstream lost for " << fullTrackName_
+    XLOG(DBG1) << "Replacement upstream lost for " << fullTrackName_
                << " before it forwarded data, switching again";
   } else {
     switchStats_->recordLostSwitchStarted();
-    XLOG(INFO) << "Upstream lost for " << fullTrackName_
+    XLOG(DBG1) << "Upstream lost for " << fullTrackName_
                << ", switching to a replacement";
     switchStartedAt_ = std::chrono::steady_clock::now();
     lostSessions_.clear();
@@ -2364,7 +2364,9 @@ void MoQProxyTrack::completeSwitch() {
 
 void MoQProxyTrack::failSwitch() {
   switchStats_->recordLostSwitchFailed();
-  XLOG(WARN) << "No replacement upstream forwarded data for " << fullTrackName_
+  XLOG_EVERY_MS(WARN, 1000)
+      << "No replacement upstream forwarded data for a track by the deadline";
+  XLOG(DBG1) << "No replacement upstream forwarded data for " << fullTrackName_
              << " by the switch deadline";
   switchStartedAt_.reset();
   cancelEstablishment();
@@ -2443,7 +2445,7 @@ void MoQProxyTrack::startGracefulSwitch(
       .expiresAt =
           timeout ? std::optional(receivedAt + *timeout) : std::nullopt};
   lostSessions_ = {upstream_.session->sessionId()};
-  XLOG(INFO) << "Upstream of " << fullTrackName_
+  XLOG(DBG1) << "Upstream of " << fullTrackName_
              << " is going away, looking for a replacement in " << delay.count()
              << "ms, for " << deadline.count() << "ms";
   switchDeadline_ = folly::CancellationSource();
@@ -2588,7 +2590,7 @@ void MoQProxyTrack::promoteReplacement(std::optional<uint64_t> continuedGroup) {
   countHandoff(*graceful.arbiter);
   lostSessions_.clear();
   switchDeadline_.requestCancellation();
-  XLOG(INFO) << "Upstream of " << fullTrackName_
+  XLOG(DBG1) << "Upstream of " << fullTrackName_
              << " handed over to its replacement";
   onSwitchProgress();
   switchIfGoingAway();
@@ -2619,7 +2621,9 @@ void MoQProxyTrack::onGracefulDeadline() {
   }
   switchStats_->recordGracefulSwitchFailed();
   graceful_->failed = true;
-  XLOG(WARN) << "No replacement upstream for " << fullTrackName_
+  XLOG_EVERY_MS(WARN, 1000)
+      << "No replacement for a track's upstream going away by the deadline";
+  XLOG(DBG1) << "No replacement upstream for " << fullTrackName_
              << " by the switch deadline, keeping the one going away";
   auto oldEnd = std::exchange(graceful_->oldEnd, std::nullopt);
   establishing_.requestCancellation();
@@ -2657,7 +2661,7 @@ bool MoQProxyTrack::takeOverOldUpstreamLoss(Recorder& old) {
   noteLostUpstream(old);
   releaseUpstream();
   startDelay_.requestCancellation();
-  XLOG(INFO) << "Upstream of " << fullTrackName_
+  XLOG(DBG1) << "Upstream of " << fullTrackName_
              << " lost before a replacement took over";
   if (held) {
     if (deadlinePassed) {
@@ -2730,7 +2734,7 @@ folly::coro::Task<void> MoQProxyTrack::letGoOfOldAfterTail(
 void MoQProxyTrack::onTailTimer() {
   XDCHECK(replacementReady());
   switchStats_->recordTailCutoff(unfinishedGroupCount());
-  XLOG(INFO) << "Upstream of " << fullTrackName_
+  XLOG(DBG1) << "Upstream of " << fullTrackName_
              << " didn't catch up with its replacement in time, letting it go";
   auto old = std::exchange(upstream_, {});
   auto recorder = old.recorder;
