@@ -8703,6 +8703,23 @@ folly::coro::Task<MoQSession::JoinResult> MoQSession::join(
       fetchOrder,
       fetchParams);
   fetchReq.fullTrackName = sub.fullTrackName;
+  if (moqSettings_.releaseJoinLegsOnException) {
+    auto [subscribeTry, fetchTry] = co_await folly::coro::collectAllTry(
+        subscribe(std::move(sub), std::move(subscribeCallback)),
+        fetch(std::move(fetchReq), std::move(fetchCallback)));
+    if (subscribeTry.hasException() || fetchTry.hasException()) {
+      if (subscribeTry.hasValue() && subscribeTry->hasValue()) {
+        subscribeTry->value()->unsubscribe();
+      }
+      if (fetchTry.hasValue() && fetchTry->hasValue()) {
+        fetchTry->value()->fetchCancel();
+      }
+      co_yield folly::coro::co_error(
+          subscribeTry.hasException() ? std::move(subscribeTry).exception()
+                                      : std::move(fetchTry).exception());
+    }
+    co_return {std::move(subscribeTry).value(), std::move(fetchTry).value()};
+  }
   auto [subscribeResult, fetchResult] = co_await folly::coro::collectAll(
       subscribe(std::move(sub), std::move(subscribeCallback)),
       fetch(std::move(fetchReq), std::move(fetchCallback)));

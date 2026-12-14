@@ -42,6 +42,12 @@ MoQSettings joiningSettings(
   return settings;
 }
 
+MoQSettings releasingJoinLegs() {
+  MoQSettings settings;
+  settings.releaseJoinLegsOnException = true;
+  return settings;
+}
+
 } // namespace
 
 class JoiningFetchTestHelper {
@@ -51,18 +57,21 @@ class JoiningFetchTestHelper {
       const std::shared_ptr<MoQSession>& session,
       SubscribeRequest subscribe,
       std::shared_ptr<TrackConsumer> subscribeCallback,
-      std::shared_ptr<FetchConsumer> fetchCallback) {
+      std::shared_ptr<FetchConsumer> fetchCallback,
+      folly::CancellationToken cancel = {}) {
     return folly::coro::co_withExecutor(
                &evb,
-               session->join(
-                   std::move(subscribe),
-                   std::move(subscribeCallback),
-                   /*joiningStart=*/0,
-                   /*fetchPri=*/129,
-                   GroupOrder::OldestFirst,
-                   {},
-                   std::move(fetchCallback),
-                   FetchType::RELATIVE_JOINING))
+               folly::coro::co_withCancellation(
+                   std::move(cancel),
+                   session->join(
+                       std::move(subscribe),
+                       std::move(subscribeCallback),
+                       /*joiningStart=*/0,
+                       /*fetchPri=*/129,
+                       GroupOrder::OldestFirst,
+                       {},
+                       std::move(fetchCallback),
+                       FetchType::RELATIVE_JOINING)))
         .start();
   }
 };
@@ -795,6 +804,259 @@ CO_TEST_P_X(MoQSessionTest, CancellingAConcurrentJoiningFetch) {
   EXPECT_FALSE(secondRes.fetchResult.hasError());
   EXPECT_FALSE(heldSubscribeRes.hasError());
   clientSession_->close(SessionCloseErrorCode::NO_ERROR);
+}
+
+CO_TEST_P_X(MoQSessionTest, CancelledJoinUnsubscribesItsAnsweredSubscribe) {
+  if (useFillFetch(getServerSelectedVersion())) {
+    co_return;
+  }
+  co_await setupMoQSession();
+  clientSession_->setMoqSettings(releasingJoinLegs());
+  folly::coro::Baton subscribeAnswered;
+  bool unsubscribed = false;
+  EXPECT_CALL(*clientSubscriberStatsCallback_, onSubscribeSuccess())
+      .WillOnce([&] { subscribeAnswered.post(); });
+  expectSubscribe([&](auto sub, auto) -> TaskSubscribeResult {
+    auto handle = makeSubscribeOkResult(sub, AbsoluteLocation{0, 0});
+    EXPECT_CALL(*handle, unsubscribe(_)).WillOnce([&] { unsubscribed = true; });
+    co_return handle;
+  });
+  EXPECT_CALL(*serverPublisher, fetch(_, _))
+      .WillOnce([](Fetch, auto) -> TaskFetchResult {
+        co_await waitForCancellation();
+        co_return folly::makeUnexpected(
+            FetchError{RequestID(0), FetchErrorCode::CANCELLED, "cancelled"});
+      });
+  EXPECT_CALL(*fetchCallback_, reset(ResetStreamErrorCode::CANCELLED));
+  EXPECT_CALL(*subscribeCallback_, publishDone(_))
+      .Times(testing::AtMost(1))
+      .WillRepeatedly(testing::Return(folly::unit));
+  folly::CancellationSource cancelJoin;
+
+  auto join = JoiningFetchTestHelper::startJoin(
+      eventBase_,
+      clientSession_,
+      getSubscribe(kTestTrackName),
+      subscribeCallback_,
+      fetchCallback_,
+      cancelJoin.getToken());
+  co_await subscribeAnswered;
+  cancelJoin.requestCancellation();
+
+  EXPECT_THROW(co_await std::move(join), folly::OperationCancelled);
+  co_await waitUntil([&] { return unsubscribed; });
+  EXPECT_TRUE(unsubscribed);
+  clientSession_->close(SessionCloseErrorCode::NO_ERROR);
+}
+
+CO_TEST_P_X(MoQSessionTest, CancelledJoinCancelsItsAnsweredFetch) {
+  if (useFillFetch(getServerSelectedVersion())) {
+    co_return;
+  }
+  co_await setupMoQSession();
+  clientSession_->setMoqSettings(releasingJoinLegs());
+  folly::coro::Baton fetchAnswered;
+  bool fetchCancelled = false;
+  EXPECT_CALL(*clientSubscriberStatsCallback_, onFetchSuccess()).WillOnce([&] {
+    fetchAnswered.post();
+  });
+  EXPECT_CALL(*serverPublisher, subscribe(_, _))
+      .WillOnce([](auto sub, auto pub) -> TaskSubscribeResult {
+        pub->setTrackAlias(TrackAlias(sub.requestID.value));
+        co_await waitForCancellation();
+        co_return folly::makeUnexpected(
+            SubscribeError{
+                sub.requestID,
+                SubscribeErrorCode::INTERNAL_ERROR,
+                "cancelled"});
+      });
+  expectFetch([&](Fetch fetch, auto) -> TaskFetchResult {
+    auto handle = makeFetchOkResult(fetch, AbsoluteLocation{0, 1});
+    EXPECT_CALL(*handle, fetchCancel(_)).WillOnce([&] {
+      fetchCancelled = true;
+    });
+    co_return handle;
+  });
+  EXPECT_CALL(*fetchCallback_, reset(ResetStreamErrorCode::CANCELLED))
+      .Times(testing::AtMost(1));
+  folly::CancellationSource cancelJoin;
+
+  auto join = JoiningFetchTestHelper::startJoin(
+      eventBase_,
+      clientSession_,
+      getSubscribe(kTestTrackName),
+      subscribeCallback_,
+      fetchCallback_,
+      cancelJoin.getToken());
+  co_await fetchAnswered;
+  cancelJoin.requestCancellation();
+
+  EXPECT_THROW(co_await std::move(join), folly::OperationCancelled);
+  co_await waitUntil([&] { return fetchCancelled; });
+  EXPECT_TRUE(fetchCancelled);
+  clientSession_->close(SessionCloseErrorCode::NO_ERROR);
+}
+
+CO_TEST_P_X(MoQSessionTest, CancelledJoinDropsItsAnsweredSubscribeByDefault) {
+  if (useFillFetch(getServerSelectedVersion())) {
+    co_return;
+  }
+  co_await setupMoQSession();
+  folly::coro::Baton subscribeAnswered;
+  bool unsubscribed = false;
+  EXPECT_CALL(*clientSubscriberStatsCallback_, onSubscribeSuccess())
+      .WillOnce([&] { subscribeAnswered.post(); });
+  expectSubscribe([&](auto sub, auto) -> TaskSubscribeResult {
+    auto handle = makeSubscribeOkResult(sub, AbsoluteLocation{0, 0});
+    EXPECT_CALL(*handle, unsubscribe(_))
+        .Times(testing::AtMost(1))
+        .WillRepeatedly([&] { unsubscribed = true; });
+    co_return handle;
+  });
+  EXPECT_CALL(*serverPublisher, fetch(_, _))
+      .WillOnce([](Fetch, auto) -> TaskFetchResult {
+        co_await waitForCancellation();
+        co_return folly::makeUnexpected(
+            FetchError{RequestID(0), FetchErrorCode::CANCELLED, "cancelled"});
+      });
+  EXPECT_CALL(*fetchCallback_, reset(ResetStreamErrorCode::CANCELLED));
+  EXPECT_CALL(*subscribeCallback_, publishDone(_))
+      .Times(testing::AtMost(1))
+      .WillRepeatedly(testing::Return(folly::unit));
+  folly::CancellationSource cancelJoin;
+
+  auto join = JoiningFetchTestHelper::startJoin(
+      eventBase_,
+      clientSession_,
+      getSubscribe(kTestTrackName),
+      subscribeCallback_,
+      fetchCallback_,
+      cancelJoin.getToken());
+  co_await subscribeAnswered;
+  cancelJoin.requestCancellation();
+
+  EXPECT_THROW(co_await std::move(join), folly::OperationCancelled);
+  co_await waitUntil([&] { return unsubscribed; });
+  EXPECT_FALSE(unsubscribed);
+  clientSession_->close(SessionCloseErrorCode::NO_ERROR);
+}
+
+CO_TEST_P_X(MoQSessionTest, ReleasingJoinReturnsBothAnsweredLegs) {
+  if (useFillFetch(getServerSelectedVersion())) {
+    co_return;
+  }
+  co_await setupMoQSession();
+  clientSession_->setMoqSettings(releasingJoinLegs());
+  bool unsubscribed = false;
+  expectSubscribe([&](auto sub, auto) -> TaskSubscribeResult {
+    auto handle = makeSubscribeOkResult(sub, AbsoluteLocation{0, 0});
+    EXPECT_CALL(*handle, unsubscribe(_))
+        .Times(testing::AtMost(1))
+        .WillRepeatedly([&] { unsubscribed = true; });
+    co_return handle;
+  });
+  expectFetch([](Fetch fetch, auto fetchPub) -> TaskFetchResult {
+    fetchPub->endOfFetch();
+    co_return makeFetchOkResult(fetch, AbsoluteLocation{0, 1});
+  });
+  EXPECT_CALL(*fetchCallback_, endOfFetch())
+      .WillOnce(testing::Return(folly::unit));
+  EXPECT_CALL(*subscribeCallback_, publishDone(_))
+      .Times(testing::AtMost(1))
+      .WillRepeatedly(testing::Return(folly::unit));
+  expectFetchSuccess();
+
+  auto res = co_await JoiningFetchTestHelper::startJoin(
+      eventBase_,
+      clientSession_,
+      getSubscribe(kTestTrackName),
+      subscribeCallback_,
+      fetchCallback_);
+
+  EXPECT_TRUE(res.subscribeResult.hasValue());
+  EXPECT_TRUE(res.fetchResult.hasValue());
+  co_await rescheduleN(10);
+  EXPECT_FALSE(unsubscribed);
+  clientSession_->close(SessionCloseErrorCode::NO_ERROR);
+}
+
+CO_TEST_P_X(MoQSessionTest, ReleasingJoinReturnsAFetchErrorBesideItsSubscribe) {
+  if (useFillFetch(getServerSelectedVersion())) {
+    co_return;
+  }
+  co_await setupMoQSession();
+  clientSession_->setMoqSettings(releasingJoinLegs());
+  bool unsubscribed = false;
+  expectSubscribe([&](auto sub, auto) -> TaskSubscribeResult {
+    auto handle = makeSubscribeOkResult(sub, AbsoluteLocation{0, 0});
+    EXPECT_CALL(*handle, unsubscribe(_))
+        .Times(testing::AtMost(1))
+        .WillRepeatedly([&] { unsubscribed = true; });
+    co_return handle;
+  });
+  expectFetch(
+      [](Fetch fetch, auto) -> TaskFetchResult {
+        co_return folly::makeUnexpected(
+            FetchError{
+                fetch.requestID, FetchErrorCode::DOES_NOT_EXIST, "no range"});
+      },
+      FetchErrorCode::DOES_NOT_EXIST);
+  EXPECT_CALL(*subscribeCallback_, publishDone(_))
+      .Times(testing::AtMost(1))
+      .WillRepeatedly(testing::Return(folly::unit));
+
+  auto res = co_await JoiningFetchTestHelper::startJoin(
+      eventBase_,
+      clientSession_,
+      getSubscribe(kTestTrackName),
+      subscribeCallback_,
+      fetchCallback_);
+
+  EXPECT_TRUE(res.subscribeResult.hasValue());
+  EXPECT_TRUE(res.fetchResult.hasError());
+  co_await rescheduleN(10);
+  EXPECT_FALSE(unsubscribed);
+  clientSession_->close(SessionCloseErrorCode::NO_ERROR);
+}
+
+CO_TEST_P_X(MoQSessionTest, ClosingTheSessionWhileAReleasingJoinEndsIsSafe) {
+  if (useFillFetch(getServerSelectedVersion())) {
+    co_return;
+  }
+  co_await setupMoQSession();
+  clientSession_->setMoqSettings(releasingJoinLegs());
+  folly::coro::Baton subscribeAnswered;
+  EXPECT_CALL(*clientSubscriberStatsCallback_, onSubscribeSuccess())
+      .WillOnce([&] { subscribeAnswered.post(); });
+  expectSubscribe([](auto sub, auto) -> TaskSubscribeResult {
+    auto handle = makeSubscribeOkResult(sub, AbsoluteLocation{0, 0});
+    EXPECT_CALL(*handle, unsubscribe(_)).Times(testing::AtMost(1));
+    co_return handle;
+  });
+  EXPECT_CALL(*serverPublisher, fetch(_, _))
+      .WillOnce([](Fetch, auto) -> TaskFetchResult {
+        co_await waitForCancellation();
+        co_return folly::makeUnexpected(
+            FetchError{RequestID(0), FetchErrorCode::CANCELLED, "cancelled"});
+      });
+  EXPECT_CALL(*fetchCallback_, reset(_)).Times(testing::AtMost(1));
+  EXPECT_CALL(*subscribeCallback_, publishDone(_))
+      .Times(testing::AtMost(1))
+      .WillRepeatedly(testing::Return(folly::unit));
+  folly::CancellationSource cancelJoin;
+
+  auto join = JoiningFetchTestHelper::startJoin(
+      eventBase_,
+      clientSession_,
+      getSubscribe(kTestTrackName),
+      subscribeCallback_,
+      fetchCallback_,
+      cancelJoin.getToken());
+  co_await subscribeAnswered;
+  cancelJoin.requestCancellation();
+  clientSession_->close(SessionCloseErrorCode::NO_ERROR);
+
+  EXPECT_THROW(co_await std::move(join), folly::OperationCancelled);
 }
 
 // Draft 16 only defines a joining FETCH for a Largest Object subscription;

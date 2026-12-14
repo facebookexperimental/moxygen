@@ -75,6 +75,7 @@ struct MoQSettings {
   // Timeout for waiting for acks once a draining session has no open requests
   std::chrono::milliseconds drainFlushTimeout{std::chrono::seconds(2)};
   bool rankOldestFirstGroups{false};
+  bool releaseJoinLegsOnException{false};
 };
 
 class ReplyContext;
