@@ -870,4 +870,23 @@ TEST_F(DatePublisherTest, FetchBeforeAnySubscribeServesWhatTheClockHasPassed) {
   EXPECT_EQ(join(*calls), join(expected));
 }
 
+TEST_F(
+    DatePublisherTest,
+    TrackStatusBeforeAnySubscribeReportsTheCurrentSecond) {
+  setClock(kMinute, 20);
+  makePublisher();
+  clockLoopTick(kMinute + 5, 10, 0);
+  TrackStatus req;
+  req.requestID = RequestID(1);
+  req.fullTrackName = kDateTrack;
+
+  auto res = folly::coro::blockingWait(
+      publisher_->trackStatus(std::move(req)), exec_.get());
+
+  ASSERT_TRUE(res.hasValue()) << res.error().reasonPhrase;
+  EXPECT_EQ(
+      res.value().largest,
+      std::make_optional(AbsoluteLocation{kMinute + 5, 11}));
+}
+
 } // namespace

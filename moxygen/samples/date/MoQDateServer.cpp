@@ -135,11 +135,13 @@ folly::coro::Task<Publisher::TrackStatusResult> DatePublisher::trackStatus(
             TrackStatusErrorCode::DOES_NOT_EXIST,
             "The requested track does not exist"});
   }
+  // As in subscribe(), the forwarder's largest is stale until publishing
+  // starts.
   co_return TrackStatusOk{
       .requestID = trackStatus.requestID,
       .expires = std::chrono::milliseconds(0),
       .groupOrder = GroupOrder::OldestFirst,
-      .largest = *forwarder_.largest()};
+      .largest = publisherEvb_ ? *forwarder_.largest() : nowLocation()};
 }
 
 folly::coro::Task<Publisher::SubscribeResult> DatePublisher::subscribe(
