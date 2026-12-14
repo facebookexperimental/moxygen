@@ -3374,25 +3374,28 @@ MoQSession::PendingRequestState::setError(
 using folly::coro::co_awaitTry;
 using folly::coro::co_error;
 
-class MoQSession::GoawayTimeoutCallback : public quic::QuicTimerCallback {
+class MoQSession::DrainTimerCallback : public quic::QuicTimerCallback {
  public:
-  explicit GoawayTimeoutCallback(MoQSession& session) : session_(session) {}
+  DrainTimerCallback(MoQSession& session, DrainTimeout drainTimeout)
+      : session_(session), drainTimeout_(drainTimeout) {}
 
   void timeoutExpired() noexcept override {
     auto weakSession = session_.weak_from_this();
-    session_.exec_->add([weakSession = std::move(weakSession)]() mutable {
+    session_.exec_->add([weakSession = std::move(weakSession),
+                         drainTimeout = drainTimeout_]() mutable {
       if (auto session = weakSession.lock()) {
-        session->onGoawayTimeoutExpired();
+        session->onDrainTimerExpired(drainTimeout);
       }
     });
   }
 
   void callbackCanceled() noexcept override {
-    XLOG(DBG4) << "GOAWAY timeout canceled sess=" << &session_;
+    XLOG(DBG4) << "Drain timer canceled sess=" << &session_;
   }
 
  private:
   MoQSession& session_;
+  const DrainTimeout drainTimeout_;
 };
 
 class MoQSession::ControlStreamLossTimeoutCallback
@@ -3477,7 +3480,7 @@ MoQSession::~MoQSession() {
 }
 
 void MoQSession::cleanup() {
-  cancelGoawayTimeout();
+  cancelDrainTimer();
   if (auto timeout = std::exchange(controlStreamLossTimeout_, nullptr)) {
     timeout->cancelTimerCallback();
   }
@@ -3769,7 +3772,7 @@ void MoQSession::goaway(Goaway goaway) {
       return;
     }
     if (draft18OrLater && goaway.timeout > 0) {
-      scheduleGoawayTimeout(goaway.timeout);
+      scheduleDrainTimer(goaway.timeout, DrainTimeout::Goaway);
     }
     controlWriteEvent_.signal();
     drain();
@@ -3848,12 +3851,13 @@ void MoQSession::checkForCloseOnDrain() {
     close(SessionCloseErrorCode::NO_ERROR);
     return;
   }
-  // The GOAWAY timer bounds the flush, and a sooner GOAWAY deadline still
+  // The drain timer bounds the flush, and a sooner GOAWAY deadline still
   // applies.
-  if (!goawayTimeout_ || !goawayTimeout_->isTimerCallbackScheduled() ||
-      goawayTimeout_->getTimerCallbackTimeRemaining() >
+  if (!drainTimer_ || !drainTimer_->isTimerCallbackScheduled() ||
+      drainTimer_->getTimerCallbackTimeRemaining() >
           moqSettings_.drainFlushTimeout) {
-    scheduleGoawayTimeout(moqSettings_.drainFlushTimeout.count());
+    scheduleDrainTimer(
+        moqSettings_.drainFlushTimeout.count(), DrainTimeout::DrainFlush);
   }
   egressTracker_->setOnIdle([this] {
     if (egressIdle()) {
@@ -3866,23 +3870,25 @@ bool MoQSession::egressIdle() const {
   return controlWriteBuf_.empty() && egressTracker_->pending() == 0;
 }
 
-void MoQSession::scheduleGoawayTimeout(uint64_t timeoutMs) {
-  cancelGoawayTimeout();
-  goawayTimeout_ = std::make_unique<GoawayTimeoutCallback>(*this);
-  auto* callback = goawayTimeout_.get();
+void MoQSession::scheduleDrainTimer(
+    uint64_t timeoutMs,
+    DrainTimeout drainTimeout) {
+  cancelDrainTimer();
+  drainTimer_ = std::make_unique<DrainTimerCallback>(*this, drainTimeout);
+  auto* callback = drainTimer_.get();
   const auto maxTimeout = std::chrono::milliseconds::max();
   const auto timeout = timeoutMs > static_cast<uint64_t>(maxTimeout.count())
       ? maxTimeout
       : std::chrono::milliseconds(timeoutMs);
-  XLOG(DBG1) << "Scheduling GOAWAY timeout timeoutMs=" << timeout.count()
+  XLOG(DBG1) << "Scheduling drain timer timeoutMs=" << timeout.count()
              << " sess=" << this;
   exec_->scheduleTimeout(callback, timeout);
 }
 
-void MoQSession::cancelGoawayTimeout() {
-  if (goawayTimeout_) {
-    goawayTimeout_->cancelTimerCallback();
-    goawayTimeout_.reset();
+void MoQSession::cancelDrainTimer() {
+  if (drainTimer_) {
+    drainTimer_->cancelTimerCallback();
+    drainTimer_.reset();
   }
 }
 
@@ -3972,20 +3978,22 @@ MoQSession::PublisherImpl::~PublisherImpl() {
   cancelGoawayResetTimer();
 }
 
-void MoQSession::onGoawayTimeoutExpired() {
+void MoQSession::onDrainTimerExpired(DrainTimeout drainTimeout) {
   if (closed_ || !draining_) {
     return;
   }
-  if (drainFlushing_) {
+  if (drainFlushing_ && drainTimeout == DrainTimeout::DrainFlush) {
     XLOG(DBG1) << "Drain timed out waiting for acks sess=" << this;
     close(SessionCloseErrorCode::NO_ERROR);
     return;
   }
-  if (!hasOpenRequests()) {
+  if (!drainFlushing_ && !hasOpenRequests()) {
     checkForCloseOnDrain();
     return;
   }
-  XLOG(DBG1) << "GOAWAY timeout expired with open requests sess=" << this;
+  // Also during the ack wait: the drain did not finish by the GOAWAY timeout.
+  XLOG(DBG1) << "GOAWAY timeout expired sess=" << this
+             << " openRequests=" << hasOpenRequests();
   close(SessionCloseErrorCode::GOAWAY_TIMEOUT);
 }
 

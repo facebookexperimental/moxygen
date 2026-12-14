@@ -1083,7 +1083,8 @@ CO_TEST_P_X(
   clientSession_->close(SessionCloseErrorCode::NO_ERROR);
 }
 
-// Waiting for acks does not push the close past a sooner GOAWAY deadline.
+// Waiting for acks does not push the close past a sooner GOAWAY deadline, and
+// the deadline closes with GOAWAY_TIMEOUT.
 CO_TEST_P_X(Draft18GoawayTimeoutTest, DrainFlushKeepsSoonerGoawayDeadline) {
   co_await setupMoQSession();
   for (auto& [id, stream] : serverWt_->writeHandles) {
@@ -1099,7 +1100,8 @@ CO_TEST_P_X(Draft18GoawayTimeoutTest, DrainFlushKeepsSoonerGoawayDeadline) {
   co_await folly::coro::sleep(std::chrono::milliseconds(100));
   EXPECT_TRUE(serverSession_->isClosed());
   EXPECT_EQ(
-      serverSession_->getCloseResult()->error, SessionCloseErrorCode::NO_ERROR);
+      serverSession_->getCloseResult()->error,
+      SessionCloseErrorCode::GOAWAY_TIMEOUT);
 }
 
 // A GOAWAY sent with no open requests reaches the peer before the close.
