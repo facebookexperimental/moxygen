@@ -156,7 +156,9 @@ folly::coro::Task<Publisher::SubscribeResult> DatePublisher::subscribe(
             SubscribeErrorCode::DOES_NOT_EXIST,
             "unexpected subscribe"});
   }
-  auto largest = *forwarder_.largest();
+  // Until the first subscription starts publishing, the forwarder's largest is
+  // still the one set at construction.
+  auto largest = publisherEvb_ ? *forwarder_.largest() : nowLocation();
   auto subEndGroup = subReq.filter.legacyEndGroup();
   if (subEndGroup && *subEndGroup < largest.group) {
     co_return folly::makeUnexpected(
@@ -170,11 +172,10 @@ folly::coro::Task<Publisher::SubscribeResult> DatePublisher::subscribe(
   consumer->setTrackAlias(alias);
   const auto reqCtx = MoQSession::getRequestContext();
   if (!publisherEvb_) {
-    // The first subscription starts after the current second.
-    auto [minute, second] = now();
-    forwarder_.setLargest({minute, second + 1});
-    currentMinute_ = minute;
-    lastSecond_ = second;
+    // The first subscription starts after the second the range check read.
+    forwarder_.setLargest(largest);
+    currentMinute_ = largest.group;
+    lastSecond_ = largest.object - 1;
     publisherEvb_ = reqCtx.executor;
   }
 
@@ -201,7 +202,9 @@ folly::coro::Task<Publisher::FetchResult> DatePublisher::fetch(
             FetchErrorCode::DOES_NOT_EXIST,
             "unexpected fetch"});
   }
-  auto largest = *forwarder_.largest();
+  // As in subscribe(), the forwarder's largest is stale until publishing
+  // starts.
+  auto largest = publisherEvb_ ? *forwarder_.largest() : nowLocation();
   auto [standalone, joining] = fetchType(fetch);
   StandaloneFetch sf;
   if (joining) {

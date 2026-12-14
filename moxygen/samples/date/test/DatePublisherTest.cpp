@@ -802,4 +802,72 @@ TEST_F(
   EXPECT_EQ(join(*calls), join(expected));
 }
 
+// Ticks before the first SUBSCRIBE publish nothing, but the minutes they pass
+// are still in the past for its range.
+TEST_F(DatePublisherTest, FirstSubscribeWithARangeTheClockHasPassedIsRefused) {
+  setClock(kMinute, 20);
+  makePublisher();
+  clockLoopTick(kMinute + 5, 10, 0);
+  auto calls = std::make_shared<Calls>();
+
+  auto past = subscribeWith(
+      makeSession(),
+      makeTrackConsumer(calls),
+      1,
+      LocationFilter::range({kMinute + 1, 0}, kMinute + 2));
+  auto current = subscribeWith(
+      makeSession(),
+      makeTrackConsumer(calls),
+      2,
+      LocationFilter::range({kMinute + 1, 0}, kMinute + 5));
+
+  ASSERT_TRUE(past.hasError());
+  EXPECT_EQ(past.error().errorCode, SubscribeErrorCode::INVALID_RANGE);
+  EXPECT_EQ(past.error().reasonPhrase, "Range in the past, use FETCH");
+  ASSERT_TRUE(current.hasValue()) << current.error().reasonPhrase;
+  EXPECT_EQ(
+      current.value()->subscribeOk().largest,
+      std::make_optional(AbsoluteLocation{kMinute + 5, 11}));
+}
+
+// A clock that moves on 1 ms at each reading crosses into the next minute
+// during this SUBSCRIBE.
+TEST_F(DatePublisherTest, FirstSubscribeStartsAtTheReadingItsRangeCheckUsed) {
+  publisher_ = std::make_shared<DatePublisher>(
+      DatePublisher::Mode::STREAM_PER_GROUP, "moq-date", [this] {
+        const auto reading = now_;
+        now_ += std::chrono::milliseconds(1);
+        return reading;
+      });
+  setClock(kMinute, 59, 999);
+  auto calls = std::make_shared<Calls>();
+
+  auto res = subscribeWith(
+      makeSession(),
+      makeTrackConsumer(calls),
+      1,
+      LocationFilter::range({kMinute, 0}, kMinute));
+
+  ASSERT_TRUE(res.hasValue()) << res.error().reasonPhrase;
+  EXPECT_EQ(
+      res.value()->subscribeOk().largest,
+      std::make_optional(AbsoluteLocation{kMinute, 60}));
+}
+
+TEST_F(DatePublisherTest, FetchBeforeAnySubscribeServesWhatTheClockHasPassed) {
+  setClock(kMinute, 20);
+  makePublisher();
+  clockLoopTick(kMinute + 5, 10, 0);
+  auto calls = std::make_shared<Calls>();
+
+  auto res = fetch({kMinute + 4, 0}, {kMinute + 4, 0}, calls);
+
+  ASSERT_TRUE(res.hasValue()) << res.error().reasonPhrase;
+  EXPECT_EQ(
+      res.value()->fetchOk().endLocation, (AbsoluteLocation{kMinute + 5, 11}));
+  Calls expected = wholeGroup(kMinute + 4);
+  expected.push_back(endOfFetchCall());
+  EXPECT_EQ(join(*calls), join(expected));
+}
+
 } // namespace
