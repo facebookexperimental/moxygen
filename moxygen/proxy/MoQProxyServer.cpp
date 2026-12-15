@@ -525,12 +525,12 @@ class ProxyServer : public MoQServer {
                      << " group=" << outcome.group;
         };
     lane_manager::MoQLaneRouter::RoutingOptions routing;
-    routing.policyFactory = [factory = std::move(factory),
-                             virtualTrack,
-                             defaults = policies_,
-                             initial = FLAGS_lane_manager_initial_lane](
-                                const FullTrackName& track,
-                                lane_manager::Role role)
+    routing.policyFactory =
+        [factory = std::move(factory),
+         virtualTrack,
+         defaults = policies_,
+         initial = FLAGS_lane_manager_initial_lane](
+            const FullTrackName& track, RequestID, lane_manager::Role role)
         -> std::shared_ptr<lane_manager::SwitchingPolicy> {
       if (track != virtualTrack) {
         return defaults(role);

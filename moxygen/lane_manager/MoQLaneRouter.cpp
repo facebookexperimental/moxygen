@@ -71,7 +71,8 @@ folly::coro::Task<Publisher::SubscribeResult> MoQLaneRouter::subscribe(
   std::shared_ptr<SwitchingPolicy> policy;
   try {
     policy = routing_.policyFactory
-        ? routing_.policyFactory(request.fullTrackName, *role)
+        ? routing_.policyFactory(
+              request.fullTrackName, request.requestID, *role)
         : policyFactory_(*role);
   } catch (const std::exception& error) {
     co_return folly::makeUnexpected(

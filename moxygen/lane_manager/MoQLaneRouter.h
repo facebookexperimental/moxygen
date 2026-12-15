@@ -30,7 +30,8 @@ class MoQLaneRouter : public Publisher {
     std::function<TrackNamespace(const TrackNamespace&)> originNamespace;
     // Evaluated for the resolved origin when its manager is created.
     std::function<InitializationMode(const TrackNamespace&)> initializationMode;
-    std::function<std::shared_ptr<SwitchingPolicy>(const FullTrackName&, Role)>
+    std::function<
+        std::shared_ptr<SwitchingPolicy>(const FullTrackName&, RequestID, Role)>
         policyFactory;
   };
 

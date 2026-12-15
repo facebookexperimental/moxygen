@@ -1298,12 +1298,28 @@ MoQLaneManager::MoQLaneManager(
 
 void MoQLaneManager::recordSwitchOutcome(
     SubscriptionSet& set,
-    const SwitchOutcome& outcome) const {
-  if (!abr_.stats) {
+    const SwitchOutcome& outcome,
+    std::optional<std::chrono::milliseconds> effectiveMaxWait,
+    const SwitchingSet* preparedLanes) const {
+  if (!abr_.stats && !abr_.onSwitchObserved) {
     return;
   }
+  SwitchObservation observation{
+      .requestID = set.requestID,
+      .track = set.request.fullTrackName,
+      .outcome = outcome,
+      .hardSwitching = abr_.hardSwitching,
+      .effectiveMaxWait = effectiveMaxWait};
   switch (outcome.kind) {
     case SwitchOutcome::Kind::Prepared:
+      if (preparedLanes) {
+        if (const auto* from = preparedLanes->find(outcome.fromLane)) {
+          observation.fromLaneBitrateBps = from->bitrateBps;
+        }
+        if (const auto* target = preparedLanes->find(outcome.targetLane)) {
+          observation.targetLaneBitrateBps = target->bitrateBps;
+        }
+      }
       if (abr_.hardSwitching) {
         std::optional<uint64_t> laggingGroups;
         if (const auto target = set.findLane(outcome.targetLane);
@@ -1315,22 +1331,36 @@ void MoQLaneManager::recordSwitchOutcome(
         set.hardSwitchStats = SubscriptionSet::HardSwitchStats{
             outcome.group, outcome.at, laggingGroups};
       }
-      abr_.stats->onSwitchPrepared();
+      if (abr_.stats) {
+        abr_.stats->onSwitchPrepared();
+      }
       break;
     case SwitchOutcome::Kind::Committed:
-      abr_.stats->onSwitchCommitted();
+      if (abr_.stats) {
+        abr_.stats->onSwitchCommitted();
+      }
       if (auto prepared = std::exchange(set.hardSwitchStats, std::nullopt)) {
-        abr_.stats->onHardSwitchCommitted(
-            outcome.group - prepared->after - 1,
-            prepared->laggingGroups,
-            std::chrono::duration_cast<std::chrono::milliseconds>(
-                outcome.at - prepared->preparedAt));
+        const auto skippedGroups = outcome.group - prepared->after - 1;
+        const auto wait = std::chrono::duration_cast<std::chrono::milliseconds>(
+            outcome.at - prepared->preparedAt);
+        observation.hardSwitchSkippedGroups = skippedGroups;
+        observation.hardSwitchLaggingGroups = prepared->laggingGroups;
+        observation.hardSwitchWait = wait;
+        if (abr_.stats) {
+          abr_.stats->onHardSwitchCommitted(
+              skippedGroups, prepared->laggingGroups, wait);
+        }
       }
       break;
     case SwitchOutcome::Kind::Cancelled:
       set.hardSwitchStats.reset();
-      abr_.stats->onSwitchCancelled(outcome.cancelReason);
+      if (abr_.stats) {
+        abr_.stats->onSwitchCancelled(outcome.cancelReason);
+      }
       break;
+  }
+  if (abr_.onSwitchObserved) {
+    abr_.onSwitchObserved(observation);
   }
 }
 
@@ -1708,6 +1738,13 @@ folly::coro::Task<Publisher::SubscribeResult> MoQLaneManager::subscribe(
             request.requestID, RequestErrorCode::INTERNAL_ERROR, "ended");
       }
       succeeded = true;
+      if (abr_.onStartupObserved) {
+        abr_.onStartupObserved(
+            {.requestID = set->requestID,
+             .track = set->request.fullTrackName,
+             .lane = *info,
+             .hardSwitching = abr_.hardSwitching});
+      }
       co_return handle;
     }
     std::vector<SubscriptionSet::LanePtr> waitingLanes;
@@ -2594,7 +2631,13 @@ bool MoQLaneManager::prepareSwitch(
         plan.targetLane,
         *set.liveGroup,
         now};
-    recordSwitchOutcome(set, outcome);
+    recordSwitchOutcome(
+        set,
+        outcome,
+        abr_.hardSwitching
+            ? std::nullopt
+            : std::optional(plan.maxWait.value_or(defaultMaxWait_)),
+        &lanes);
     notify(set, outcome);
     return true;
   }
@@ -2685,9 +2728,9 @@ void MoQLaneManager::close(SubscriptionSet& set) {
   if (std::exchange(set.closed, true)) {
     return;
   }
-  if (abr_.stats && set.switcher) {
+  if ((abr_.stats || abr_.onSwitchObserved) && set.switcher) {
     if (auto cancelled = set.switcher->pendingCancellation(Clock::now())) {
-      abr_.stats->onSwitchCancelled(cancelled->cancelReason);
+      recordSwitchOutcome(set, *cancelled);
     }
   }
   if (set.track && abr_.stats) {

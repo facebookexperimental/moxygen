@@ -1011,11 +1011,14 @@ TEST_F(LaneManagerIntegrationTest, WarmStandbyPartialGroupCannotCommit) {
 TEST_F(LaneManagerIntegrationTest, HeldStreamCancellationRemainsLocal) {
   run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
     co_await startProxy();
-    auto outcomes = std::make_shared<std::vector<SwitchOutcome>>();
+    auto holdCancelled = std::make_shared<folly::coro::SharedPromise<void>>();
     LaneManagerAbrOptions abr;
-    abr.onOutcome = [outcomes](
+    abr.onOutcome = [holdCancelled](
                         const FullTrackName&, const SwitchOutcome& next) {
-      outcomes->push_back(next);
+      if (next.kind == SwitchOutcome::Kind::Cancelled &&
+          !holdCancelled->isFulfilled()) {
+        holdCancelled->setValue();
+      }
     };
     auto observed = std::make_shared<ObservedPublisher>(proxy_);
     auto* viewer = co_await connect(
@@ -1045,6 +1048,7 @@ TEST_F(LaneManagerIntegrationTest, HeldStreamCancellationRemainsLocal) {
     CO_ASSERT_TRUE(source.value()
                        ->beginObject(0, 6, folly::IOBuf::copyBuffer("abcd"), {})
                        .hasValue());
+    co_await folly::coro::timeout(holdCancelled->getFuture(), kMaxWait);
     std::shared_ptr<proxygen::test::FakeStreamHandle> stopped;
     CO_ASSERT_TRUE(co_await waitUntil([&] {
       for (const auto& [id, stream] : viewer->clientWt->readHandles) {
@@ -1055,11 +1059,6 @@ TEST_F(LaneManagerIntegrationTest, HeldStreamCancellationRemainsLocal) {
       }
       return false;
     }));
-    bool holdCancelled = false;
-    for (const auto& outcome : *outcomes) {
-      holdCancelled |= outcome.kind == SwitchOutcome::Kind::Cancelled;
-    }
-    CO_ASSERT_TRUE(holdCancelled);
     CO_ASSERT_FALSE(recorder->end.has_value());
     CO_ASSERT_TRUE(stopped
                        ->stopSending(toWireResetStreamErrorCode(
@@ -1073,7 +1072,9 @@ TEST_F(LaneManagerIntegrationTest, HeldStreamCancellationRemainsLocal) {
     EXPECT_FALSE(co_await waitUntil([&] { return recorder->end.has_value(); }))
         << "A subgroup CANCELLED after held replay terminated the virtual track";
     if (!recorder->end) {
+      *holdCancelled = {};
       publishGroup("video0", 43, 1);
+      co_await folly::coro::timeout(holdCancelled->getFuture(), kMaxWait);
       EXPECT_TRUE(
           co_await waitUntil([&] { return recorder->received.size() == 2; }));
       EXPECT_EQ(

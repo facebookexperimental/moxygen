@@ -9,6 +9,7 @@
 #include "moxygen/MoQConsumers.h"
 #include "moxygen/Publisher.h"
 #include "moxygen/lane_manager/CatalogReader.h"
+#include "moxygen/lane_manager/LaneManagerLogging.h"
 #include "moxygen/lane_manager/SwitchingPolicy.h"
 #include "moxygen/stats/LaneManagerStats.h"
 
@@ -56,6 +57,9 @@ struct LaneManagerAbrOptions {
   std::function<void(const FullTrackName&, const SwitchingSet&)> onStarted;
   std::function<void(const FullTrackName&)> onClosed;
   std::function<void(const FullTrackName&, const SwitchOutcome&)> onOutcome;
+  // References are callback-scoped. Observers must not throw or mutate the set.
+  std::function<void(const StartupObservation&)> onStartupObserved;
+  std::function<void(const SwitchObservation&)> onSwitchObserved;
   std::shared_ptr<LaneManagerStatsCallback> stats;
 };
 
@@ -99,8 +103,11 @@ class MoQLaneManager : public std::enable_shared_from_this<MoQLaneManager> {
   struct LaneEntry;
   struct SubscriptionSet;
 
-  void recordSwitchOutcome(SubscriptionSet& set, const SwitchOutcome& outcome)
-      const;
+  void recordSwitchOutcome(
+      SubscriptionSet& set,
+      const SwitchOutcome& outcome,
+      std::optional<std::chrono::milliseconds> effectiveMaxWait = std::nullopt,
+      const SwitchingSet* preparedLanes = nullptr) const;
 
   static Publisher::SubscribeResult makeSubscribeError(
       RequestID requestID,
