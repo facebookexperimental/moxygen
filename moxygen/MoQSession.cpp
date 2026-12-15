@@ -1605,6 +1605,14 @@ std::optional<std::chrono::milliseconds> requestLimit(
   return std::nullopt;
 }
 
+folly::coro::Task<folly::Expected<PublishOk, PublishError>> awaitPublishReply(
+    folly::coro::Future<void> replyFuture,
+    std::shared_ptr<std::optional<folly::Expected<PublishOk, PublishError>>>
+        result) {
+  co_await std::move(replyFuture);
+  co_return std::move(**result);
+}
+
 } // namespace
 
 class MoQSession::TrackPublisherImpl : public MoQSession::PublisherImpl,
@@ -3692,13 +3700,33 @@ void MoQSession::spawnInboundHandler(
   if (cancellationSource_.isCancellationRequested()) {
     source.requestCancellation();
   }
-  co_withExecutor(
-      exec_.get(), co_withCancellation(source.getToken(), std::move(handler)))
+  startDetached(
+      source.getToken(),
+      std::move(handler),
       // Weak, so that a queued handler does not keep an abandoned session
       // alive past the destructor's cancellation.
-      .start([weakSelf = weak_from_this(), requestID](folly::Try<void>&&) {
+      [weakSelf = weak_from_this(), requestID] {
         if (auto self = weakSelf.lock()) {
           self->inboundRequests_.erase(requestID);
+        }
+      });
+}
+
+void MoQSession::startDetached(
+    folly::CancellationToken token,
+    folly::coro::Task<void> task) {
+  startDetached(std::move(token), std::move(task), nullptr);
+}
+
+void MoQSession::startDetached(
+    folly::CancellationToken token,
+    folly::coro::Task<void> task,
+    folly::Function<void()> onDone) {
+  co_withExecutor(
+      exec_.get(), co_withCancellation(std::move(token), std::move(task)))
+      .start([onDone = std::move(onDone)](folly::Try<void>&&) mutable {
+        if (onDone) {
+          onDone();
         }
       });
 }
@@ -3744,11 +3772,11 @@ void MoQSession::launchControlWriteLoop(
     proxygen::WebTransport::StreamWriteHandle* writeHandle) {
   auto mergeToken = mergeTokens(
       cancellationSource_.getToken(), writeHandle->getCancelToken());
-  co_withExecutor(
-      exec_.get(),
-      co_withCancellation(std::move(mergeToken), controlWriteLoop(writeHandle)))
+  startDetached(
+      std::move(mergeToken),
+      controlWriteLoop(writeHandle),
       // Weak, as the loop can end after the session is gone.
-      .start([weakSelf = weak_from_this()](folly::Try<void>&&) {
+      [weakSelf = weak_from_this()] {
         // the loop ends when the session closes, the peer stops the stream or
         // a write fails
         if (auto self = weakSelf.lock()) {
@@ -3830,14 +3858,11 @@ void MoQSession::start() {
     proxygen::WebTransport::StreamData streamData{nullptr, false};
     // The loop outlives the call, so it starts without the caller's context.
     folly::RequestContextScopeGuard guard;
-    co_withExecutor(
-        exec_.get(),
-        co_withCancellation(
-            cancellationSource_.getToken(),
-            controlReadLoop(
-                ReadHandleRef(this, controlStream.readHandle),
-                std::move(streamData))))
-        .start();
+    startDetached(
+        cancellationSource_.getToken(),
+        controlReadLoop(
+            ReadHandleRef(this, controlStream.readHandle),
+            std::move(streamData)));
   }
 }
 
@@ -4900,18 +4925,15 @@ MoQSession::SendRequestResult MoQSession::sendRequest(
         cancellationSource_.getToken(), control->getReadCancelToken());
     // The loop outlives the call, so it starts without the caller's context.
     folly::RequestContextScopeGuard guard;
-    co_withExecutor(
-        exec_.get(),
-        co_withCancellation(
-            std::move(mergedToken),
-            controlReadLoop(
-                ReadHandleRef(this, bidiStream->readHandle),
-                proxygen::WebTransport::StreamData{nullptr, false},
-                std::move(codec),
-                nullptr,
-                control,
-                std::move(senderCallback))))
-        .start();
+    startDetached(
+        std::move(mergedToken),
+        controlReadLoop(
+            ReadHandleRef(this, bidiStream->readHandle),
+            proxygen::WebTransport::StreamData{nullptr, false},
+            std::move(codec),
+            nullptr,
+            control,
+            std::move(senderCallback)));
     return control;
   }
   folly::IOBufQueue writeBuf{folly::IOBufQueue::cacheChainLength()};
@@ -7904,18 +7926,11 @@ Subscriber::PublishResult MoQSession::publish(
   pending->setBidiControl(control);
   pendingRequests_.emplace(pub.requestID, std::move(pending));
 
-  auto replyTask = folly::coro::co_invoke(
-      [future = std::move(replyFuture), slot = std::move(result)]() mutable
-          -> folly::coro::Task<folly::Expected<PublishOk, PublishError>> {
-        co_await std::move(future);
-        co_return std::move(**slot);
-      });
-
   // Return PublishConsumerAndReplyTask immediately (no co_await). forward, not
   // the reply, gates whether the consumer accepts writes.
   return Subscriber::PublishConsumerAndReplyTask{
       std::static_pointer_cast<TrackConsumer>(trackPublisher),
-      std::move(replyTask),
+      awaitPublishReply(std::move(replyFuture), std::move(result)),
       /*consumerReady=*/true};
 }
 
@@ -8889,7 +8904,7 @@ folly::coro::Task<MoQSession::JoinResult> MoQSession::join(
   auto [subscribeResult, fetchResult] = co_await folly::coro::collectAll(
       subscribe(std::move(sub), std::move(subscribeCallback)),
       fetch(std::move(fetchReq), std::move(fetchCallback)));
-  co_return {subscribeResult, fetchResult};
+  co_return {std::move(subscribeResult), std::move(fetchResult)};
 }
 
 void MoQSession::onNewUniStream(
@@ -8900,13 +8915,9 @@ void MoQSession::onNewUniStream(
     if (useUniControlStreams(negotiatedVersion_)) {
       // In uni control mode, uni streams before setup may carry the peer's
       // control stream (with SETUP)
-      co_withExecutor(
-          exec_.get(),
-          co_withCancellation(
-              cancellationSource_.getToken(),
-              handlePreSetupUniStream(
-                  shared_from_this(), std::move(readHandle))))
-          .start();
+      startDetached(
+          cancellationSource_.getToken(),
+          handlePreSetupUniStream(shared_from_this(), std::move(readHandle)));
       return;
     }
     XLOG(ERR) << "Uni stream before setup complete sess=" << this;
@@ -8914,12 +8925,9 @@ void MoQSession::onNewUniStream(
     return;
   }
   // maybe not SUBGROUP_HEADER, but at least not control
-  co_withExecutor(
-      exec_.get(),
-      co_withCancellation(
-          cancellationSource_.getToken(),
-          dataStreamReadLoop(shared_from_this(), std::move(readHandle))))
-      .start();
+  startDetached(
+      cancellationSource_.getToken(),
+      dataStreamReadLoop(shared_from_this(), std::move(readHandle)));
 }
 
 void MoQSession::onNewBidiStream(
@@ -8927,25 +8935,19 @@ void MoQSession::onNewBidiStream(
   XLOG(DBG1) << __func__ << " sess=" << this;
   ReadHandleRef readHandle(this, bh.readHandle);
 
-  co_withExecutor(
-      exec_.get(),
-      co_withCancellation(
-          cancellationSource_.getToken(),
-          bidiStreamDemuxer(std::move(readHandle), bh.writeHandle)))
-      .start();
+  startDetached(
+      cancellationSource_.getToken(),
+      bidiStreamDemuxer(std::move(readHandle), bh.writeHandle));
 }
 
 void MoQSession::replayBufferedUniStreams() {
   for (auto& buffered : bufferedPreSetupUniStreams_) {
-    co_withExecutor(
-        exec_.get(),
-        co_withCancellation(
-            cancellationSource_.getToken(),
-            dataStreamReadLoop(
-                shared_from_this(),
-                std::move(buffered.readHandle),
-                std::move(buffered.initialData))))
-        .start();
+    startDetached(
+        cancellationSource_.getToken(),
+        dataStreamReadLoop(
+            shared_from_this(),
+            std::move(buffered.readHandle),
+            std::move(buffered.initialData)));
   }
   bufferedPreSetupUniStreams_.clear();
 }
@@ -9026,12 +9028,9 @@ void MoQSession::handleClientSetup(
   } else {
     moqFrameWriter_.bindStream(writeHandle->getID());
     writeHandle->setPriority(controlPriority());
-    co_withExecutor(
-        exec_.get(),
-        co_withCancellation(
-            cancellationSource_.getToken(),
-            controlReadLoop(std::move(readHandle), std::move(initialData))))
-        .start();
+    startDetached(
+        cancellationSource_.getToken(),
+        controlReadLoop(std::move(readHandle), std::move(initialData)));
     launchControlWriteLoop(writeHandle);
   }
 }
@@ -9214,17 +9213,14 @@ folly::coro::Task<void> MoQSession::bidiStreamDemuxer(
           /*requestID=*/std::nullopt,
           /*okType=*/std::nullopt,
           &control->responseIDQueue());
-      co_withExecutor(
-          exec_.get(),
-          co_withCancellation(
-              std::move(mergedToken),
-              controlReadLoop(
-                  std::move(readHandle),
-                  std::move(accumulatedData),
-                  std::move(codec),
-                  std::move(cb),
-                  std::move(control))))
-          .start();
+      startDetached(
+          std::move(mergedToken),
+          controlReadLoop(
+              std::move(readHandle),
+              std::move(accumulatedData),
+              std::move(codec),
+              std::move(cb),
+              std::move(control)));
     }
   }
 }

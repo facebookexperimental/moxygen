@@ -1302,6 +1302,15 @@ class MoQSession : public Subscriber,
   void spawnInboundHandler(
       RequestID requestID,
       folly::coro::Task<void> handler);
+  // Starts task on the session executor under token. onDone runs when the task
+  // ends, however it ends.
+  void startDetached(
+      folly::CancellationToken token,
+      folly::coro::Task<void> task);
+  void startDetached(
+      folly::CancellationToken token,
+      folly::coro::Task<void> task,
+      folly::Function<void()> onDone);
   // Returns whether a handler was still running.
   bool cancelInboundRequest(RequestID requestID);
 
