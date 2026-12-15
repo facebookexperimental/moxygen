@@ -125,7 +125,7 @@ class MoQSession : public Subscriber,
   struct MoQSessionRequestData : public folly::RequestData {
     explicit MoQSessionRequestData(std::shared_ptr<MoQSession> s)
         : session(std::move(s)) {}
-    bool hasCallback() override {
+    bool hasCallback() noexcept override {
       return false;
     }
     std::shared_ptr<MoQSession> session;

@@ -539,7 +539,7 @@ CO_TEST_P_X(
   EXPECT_CALL(*serverPublisherStatsCallback_, onSubscribeNamespaceSuccess());
 
   struct CallerData : folly::RequestData {
-    bool hasCallback() override {
+    bool hasCallback() noexcept override {
       return false;
     }
   };
