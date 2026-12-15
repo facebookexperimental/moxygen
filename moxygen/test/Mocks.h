@@ -494,6 +494,14 @@ class MockMoQProxyStats : public MoQProxyStatsCallback {
   MOCK_METHOD(void, onLostGap, (uint64_t), (override));
   MOCK_METHOD(void, onMidSubgroupGap, (), (override));
   MOCK_METHOD(void, recordLostResumeTime, (uint64_t), (override));
+  MOCK_METHOD(void, onJoinImmediateHit, (), (override));
+  MOCK_METHOD(void, onJoinHitAfterWait, (), (override));
+  MOCK_METHOD(void, onJoinPassthrough, (), (override));
+  MOCK_METHOD(void, onJoinFallbackMiss, (), (override));
+  MOCK_METHOD(void, onJoinFallbackWaitExpired, (), (override));
+  MOCK_METHOD(void, onJoinFallbackPlanRejected, (), (override));
+  MOCK_METHOD(void, onJoinReplayStallReset, (), (override));
+  MOCK_METHOD(void, recordJoinCompletionWait, (uint64_t), (override));
 };
 
 class MockPublisherStats : public MoQPublisherStatsCallback {

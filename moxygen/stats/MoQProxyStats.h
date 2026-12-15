@@ -50,6 +50,24 @@ class MoQProxyStatsCallback {
   virtual void onLostGap(uint64_t groups) = 0;
   virtual void onMidSubgroupGap() = 0;
   virtual void recordLostResumeTime(uint64_t durationMs) = 0;
+
+  // How each viewer's joining FETCH was served, as in MoQProxyJoinStats. They
+  // ignore the event unless overridden.
+  // Replayed from the track's cache at once, or after waiting for objects
+  // still arriving.
+  virtual void onJoinImmediateHit() {}
+  virtual void onJoinHitAfterWait() {}
+  // Sent upstream as a joining FETCH while the track's upstream subscription
+  // was still opening.
+  virtual void onJoinPassthrough() {}
+  // Sent upstream as a FETCH of the history the cache could not replay: none
+  // of it was local, the wait for it ran out, or the replay plan could not be
+  // charged.
+  virtual void onJoinFallbackMiss() {}
+  virtual void onJoinFallbackWaitExpired() {}
+  virtual void onJoinFallbackPlanRejected() {}
+  virtual void onJoinReplayStallReset() {}
+  virtual void recordJoinCompletionWait(uint64_t /* durationMs */) {}
 };
 
 } // namespace moxygen

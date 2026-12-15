@@ -435,6 +435,7 @@ TEST_P(ProxyJoinIntegrationTest, PassThroughSharedFetchPopulatesTheCache) {
     EXPECT_EQ(
         historyLocations(firstFetched->log),
         historyLocations(secondFetched->log));
+    EXPECT_EQ(proxy_->joinStats().passthroughs, 1);
   }));
 }
 

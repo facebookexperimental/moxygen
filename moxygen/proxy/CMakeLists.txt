@@ -128,6 +128,7 @@ moxygen_add_library(moxygen_proxy_moq_proxy
     moxygen_moq_filters
     moxygen_proxy_moq_fetch_cache_writer
     moxygen_proxy_moq_join_replay
+    moxygen_stats_moq_proxy_stats
     Folly::folly_coro_current_executor
     Folly::folly_coro_invoke
     Folly::folly_coro_result

@@ -54,6 +54,9 @@ struct MoQProxyOptions {
 struct MoQProxyJoinStats {
   uint64_t immediateHits{0};
   uint64_t hitsAfterWait{0};
+  // Sent upstream as a joining FETCH while the track's upstream subscription
+  // was still opening.
+  uint64_t passthroughs{0};
   // History not locally available, or the cache is disabled.
   uint64_t fallbacksMiss{0};
   uint64_t fallbacksWaitExpired{0};

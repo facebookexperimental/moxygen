@@ -1373,6 +1373,7 @@ TEST_F(MoQProxyJoiningTest, WarmJoinIsServedFromCacheWithoutUpstream) {
   }
   auto viewer = addViewer(RequestID(5));
   EXPECT_CALL(*upstreamSession_, fetch(_, _)).Times(0);
+  EXPECT_CALL(*statsCallback_, onJoinImmediateHit()).Times(1);
   auto consumer = std::make_shared<test::RecordingFetchConsumer>();
 
   auto result =
@@ -1413,6 +1414,8 @@ TEST_F(MoQProxyJoiningTest, JoinsMidObjectWaitForLocalCompletion) {
   auto firstViewer = addViewer(RequestID(5), firstLive);
   auto secondViewer = addViewer(RequestID(5));
   EXPECT_CALL(*upstreamSession_, fetch(_, _)).Times(0);
+  EXPECT_CALL(*statsCallback_, onJoinHitAfterWait()).Times(2);
+  EXPECT_CALL(*statsCallback_, recordJoinCompletionWait(_)).Times(2);
   auto firstConsumer = std::make_shared<test::RecordingFetchConsumer>();
   auto secondConsumer = std::make_shared<test::RecordingFetchConsumer>();
 
@@ -1470,6 +1473,7 @@ TEST_F(MoQProxyJoiningTest, ExpiredWaitFallsBackToOneUpstreamFetch) {
             upstreamRequest = std::move(request);
             co_return upstreamHandle;
           });
+  EXPECT_CALL(*statsCallback_, onJoinFallbackWaitExpired()).Times(1);
   auto consumer = std::make_shared<test::RecordingFetchConsumer>();
 
   auto pending = startFetch(
@@ -1585,6 +1589,8 @@ TEST_F(MoQProxyJoiningTest, UncachedHistoryGoesUpstreamWithoutWaiting) {
   auto viewer = addViewer(RequestID(5));
   Fetch upstreamRequest;
   expectUncacheableHistory(upstreamRequest);
+  EXPECT_CALL(*statsCallback_, onJoinFallbackMiss()).Times(1);
+  EXPECT_CALL(*statsCallback_, recordJoinCompletionWait(_)).Times(0);
 
   auto result = fetch(viewer, joiningFetch(RequestID(7), RequestID(5), 10));
 
@@ -1617,6 +1623,7 @@ TEST_F(MoQProxyJoiningTest, UnchargeablePlanFallsBackBeforeAnyWrite) {
               -> folly::coro::Task<Publisher::FetchResult> {
             co_return makeFetchHandle(request.requestID);
           });
+  EXPECT_CALL(*statsCallback_, onJoinFallbackPlanRejected()).Times(1);
   auto consumer = std::make_shared<test::RecordingFetchConsumer>();
 
   auto result =
@@ -1689,6 +1696,50 @@ TEST_F(MoQProxyJoiningTest, RelativeOffsetPastGroupZeroStartsAtGroupZero) {
   ASSERT_NE(range, nullptr);
   EXPECT_EQ(range->start, AbsoluteLocation(0, 0));
   EXPECT_EQ(range->end, AbsoluteLocation(43, 1));
+}
+
+// A track that starts a new group for every object, as a catalog republished
+// on an interval does, soon retires its oldest cached groups. A join from
+// absolute group 0 asks for history the cache no longer has, so it goes
+// upstream however warm the track is.
+TEST_F(MoQProxyJoiningTest, JoinFromGroupZeroOfARollingTrackGoesUpstream) {
+  establish();
+  for (uint64_t group = 41; group <= 45; group++) {
+    publishGroup(group, 1);
+  }
+  auto viewer = addViewer(RequestID(5));
+  Fetch upstreamRequest;
+  expectUncacheableHistory(upstreamRequest);
+
+  auto result = fetch(viewer, joiningFetch(RequestID(7), RequestID(5), 0));
+
+  ASSERT_TRUE(result.hasValue());
+  const auto* range = std::get_if<StandaloneFetch>(&upstreamRequest.args);
+  ASSERT_NE(range, nullptr);
+  EXPECT_EQ(range->start, AbsoluteLocation(0, 0));
+  EXPECT_EQ(range->end, AbsoluteLocation(45, 1));
+  EXPECT_EQ(proxy_->joinStats().fallbacksMiss, 1);
+}
+
+// The same track joined at its current group is replayed from the cache.
+TEST_F(MoQProxyJoiningTest, JoinOfTheCurrentGroupOfARollingTrackIsLocal) {
+  establish();
+  for (uint64_t group = 41; group <= 45; group++) {
+    publishGroup(group, 1);
+  }
+  auto viewer = addViewer(RequestID(5));
+  EXPECT_CALL(*upstreamSession_, fetch(_, _)).Times(0);
+  auto consumer = std::make_shared<test::RecordingFetchConsumer>();
+
+  auto result = fetch(
+      viewer,
+      joiningFetch(RequestID(7), RequestID(5), 0, FetchType::RELATIVE_JOINING),
+      consumer);
+  drive();
+
+  ASSERT_TRUE(result.hasValue());
+  EXPECT_EQ(consumer->log, expectedReplay({"object 45/0 10"}));
+  EXPECT_EQ(proxy_->joinStats().immediateHits, 1);
 }
 
 TEST_F(MoQProxyJoiningTest, InvalidJoinsGetVersionedErrors) {
@@ -1949,6 +2000,7 @@ TEST_F(MoQProxyJoiningTest, StalledReplayIsResetWithoutAffectingLive) {
   auto viewer = addViewer(RequestID(5), live);
   auto consumer = std::make_shared<test::RecordingFetchConsumer>();
   consumer->readyWrites = 1;
+  EXPECT_CALL(*statsCallback_, onJoinReplayStallReset()).Times(1);
 
   auto result =
       fetch(viewer, joiningFetch(RequestID(7), RequestID(5), 41), consumer);

@@ -21,6 +21,7 @@
 #include "moxygen/proxy/MoQJoinReplay.h"
 #include "moxygen/proxy/MoQProxyFetchConsumer.h"
 #include "moxygen/proxy/MoQProxyTrack.h"
+#include "moxygen/stats/MoQProxyStats.h"
 
 namespace moxygen {
 namespace {
@@ -28,6 +29,16 @@ namespace {
 FetchError
 fetchFailure(RequestID requestID, FetchErrorCode code, std::string reason) {
   return FetchError{requestID, code, std::move(reason)};
+}
+
+void countJoin(
+    uint64_t& counter,
+    const std::shared_ptr<MoQProxyStatsCallback>& callback,
+    void (MoQProxyStatsCallback::*event)()) {
+  ++counter;
+  if (callback) {
+    ((*callback).*event)();
+  }
 }
 
 // The standalone wire form of an exclusive end: an end object of zero asks
@@ -419,6 +430,10 @@ folly::coro::Task<Publisher::FetchResult> MoQProxy::joiningFetch(
         co_return folly::makeUnexpected(fetchFailure(
             requestID, FetchErrorCode::INTERNAL_ERROR, "missing FETCH_OK"));
       } else {
+        countJoin(
+            joinStats_->passthroughs,
+            options_.statsCallback,
+            &MoQProxyStatsCallback::onJoinPassthrough);
         auto ok = *passthrough->fetchOk;
         ok.requestID = requestID;
         auto upstream = passthrough->fetchHandle.lock();
@@ -484,9 +499,12 @@ folly::coro::Task<Publisher::FetchResult> MoQProxy::joiningFetch(
             range->end,
             options_.cacheCompletionWait,
             options_.timekeeper.get()));
-    joinStats_->completionWaitTime +=
-        std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::steady_clock::now() - waitStart);
+    const auto waitTime = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - waitStart);
+    joinStats_->completionWaitTime += waitTime;
+    if (options_.statsCallback) {
+      options_.statsCallback->recordJoinCompletionWait(waitTime.count());
+    }
     if (closed_) {
       co_return folly::makeUnexpected(fetchFailure(
           requestID, FetchErrorCode::GOING_AWAY, "proxy is closed"));
@@ -498,15 +516,34 @@ folly::coro::Task<Publisher::FetchResult> MoQProxy::joiningFetch(
   }
   if (cache && coverage == MoQGroupCache::Coverage::Ready) {
     if (auto plan = cache->snapshot(range->start, range->end, groupOrder)) {
-      (waited ? joinStats_->hitsAfterWait : joinStats_->immediateHits)++;
+      if (waited) {
+        countJoin(
+            joinStats_->hitsAfterWait,
+            options_.statsCallback,
+            &MoQProxyStatsCallback::onJoinHitAfterWait);
+      } else {
+        countJoin(
+            joinStats_->immediateHits,
+            options_.statsCallback,
+            &MoQProxyStatsCallback::onJoinImmediateHit);
+      }
       co_return co_await startLocalReplay(
           track, requestID, groupOrder, std::move(*plan), std::move(consumer));
     }
-    ++joinStats_->fallbacksPlanRejected;
+    countJoin(
+        joinStats_->fallbacksPlanRejected,
+        options_.statsCallback,
+        &MoQProxyStatsCallback::onJoinFallbackPlanRejected);
   } else if (waited) {
-    ++joinStats_->fallbacksWaitExpired;
+    countJoin(
+        joinStats_->fallbacksWaitExpired,
+        options_.statsCallback,
+        &MoQProxyStatsCallback::onJoinFallbackWaitExpired);
   } else {
-    ++joinStats_->fallbacksMiss;
+    countJoin(
+        joinStats_->fallbacksMiss,
+        options_.statsCallback,
+        &MoQProxyStatsCallback::onJoinFallbackMiss);
   }
   co_return co_await forwardHistoryFetch(
       std::move(track), std::move(fetch), *range, std::move(consumer));
@@ -540,6 +577,7 @@ folly::coro::Task<Publisher::FetchResult> MoQProxy::startLocalReplay(
           std::move(token),
           folly::coro::co_invoke(
               [stats = joinStats_,
+               callback = options_.statsCallback,
                replay = runReplay(
                    std::move(plan),
                    std::move(consumer),
@@ -548,7 +586,10 @@ folly::coro::Task<Publisher::FetchResult> MoQProxy::startLocalReplay(
                        .timekeeper = options_.timekeeper})]() mutable
                   -> folly::coro::Task<void> {
                 if (co_await std::move(replay) == MoQReplayOutcome::Stalled) {
-                  stats->replayStallResets++;
+                  countJoin(
+                      stats->replayStallResets,
+                      callback,
+                      &MoQProxyStatsCallback::onJoinReplayStallReset);
                 }
               })))
       .start();
