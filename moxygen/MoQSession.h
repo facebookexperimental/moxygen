@@ -1694,6 +1694,9 @@ class MoQSession : public Subscriber,
   void onGoawayTimeoutExpired();
   bool hasOpenRequests() const;
   bool egressIdle() const;
+  void addPublisher(
+      RequestID requestID,
+      std::shared_ptr<PublisherImpl> publisher);
 
   // Private session state
   folly::F14FastMap<RequestID, std::shared_ptr<PublisherImpl>, RequestID::hash>

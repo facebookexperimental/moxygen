@@ -5100,7 +5100,7 @@ MoQSession::registerFillReceiveState(
   if (auto subState = findSubscribeStateByRequestID(owningSubscribeID)) {
     state->setTrackStats(subState->trackStats());
   }
-  return fetches_.emplace(requestID, std::move(state)).first->second;
+  return fetches_.try_emplace(requestID, state).first->second;
 }
 
 namespace detail {
@@ -5754,6 +5754,12 @@ folly::coro::Task<void> MoQSession::dataStreamReadLoop(
   // ~ReadHandleRef sends STOP_SENDING if the handle is still live.
 }
 
+void MoQSession::addPublisher(
+    RequestID requestID,
+    std::shared_ptr<PublisherImpl> publisher) {
+  pubTracks_.emplace(requestID, std::move(publisher));
+}
+
 void MoQSession::onSubscribe(SubscribeRequest subscribeRequest) {
   onSubscribeImpl(std::move(subscribeRequest), controlStreamReplyContext());
 }
@@ -5844,7 +5850,7 @@ void MoQSession::onSubscribeImpl(
     return;
   }
 
-  pubTracks_.emplace(requestID, trackPublisher);
+  addPublisher(requestID, trackPublisher);
 
   // TODO: there should be a timeout for the application to call
   // subscribeOK/Error
@@ -6338,7 +6344,7 @@ void MoQSession::onSubscribeOk(SubscribeOk subOk) {
     return;
   }
   reqIdToTrackAlias_.emplace(requestID, trackAlias);
-  subTracks_.emplace(trackAlias, trackReceiveState);
+  subTracks_.try_emplace(trackAlias, trackReceiveState);
   pendingRequests_.erase(it);
   pendingSubscribeTracks_.erase(trackReceiveState->fullTrackName());
   if (trackReceiveState->getSubscribeCallback()) {
@@ -7108,7 +7114,7 @@ void MoQSession::onFetchImpl(
   fetchPublisher->initialize();
   // Kept for draft-18+ REQUEST_UPDATE replies on the FETCH bidi.
   fetchPublisher->setReplyContext(replyContext);
-  pubTracks_.emplace(fetch.requestID, fetchPublisher);
+  addPublisher(fetch.requestID, fetchPublisher);
   spawnInboundHandler(
       requestID,
       handleFetch(
@@ -7847,7 +7853,7 @@ Subscriber::PublishResult MoQSession::publish(
   trackPublisher->setBidiControl(control);
 
   // Store the track publisher for later lookup
-  pubTracks_.emplace(pub.requestID, trackPublisher);
+  addPublisher(pub.requestID, trackPublisher);
   pendingPublishTracks_.insert(pub.fullTrackName);
 
   // Create the reply and place it in pending publishes
@@ -8665,8 +8671,7 @@ folly::coro::Task<Publisher::FetchResult> MoQSession::fetch(
   XCHECK(fetchTrack.second)
       << "RequestID already in use id=" << reqID << " sess=" << this;
   pendingRequests_.emplace(
-      trackReceiveState->getRequestID(),
-      PendingRequestState::makeFetch(trackReceiveState));
+      reqID, PendingRequestState::makeFetch(trackReceiveState));
   auto cancelGuard = cancelOnExit(reqID);
   const auto& token = co_await folly::coro::co_current_cancellation_token;
   RequestDeadline deadline(token, requestLimit(moqSettings_));
