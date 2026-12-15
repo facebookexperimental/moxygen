@@ -1059,14 +1059,8 @@ class MoQFrameWriter {
   struct PendingKey {
     uint64_t value{0}; // 0 means none.
     PendingKey() = default;
-    PendingKey(const PendingKey& other) noexcept {
-      XCHECK_EQ(other.value, 0u) << "Copying a writer with a pending stream";
-    }
-    PendingKey& operator=(const PendingKey& other) noexcept {
-      XCHECK_EQ(other.value, 0u) << "Copying a writer with a pending stream";
-      value = 0;
-      return *this;
-    }
+    PendingKey(const PendingKey& other) noexcept;
+    PendingKey& operator=(const PendingKey& other) noexcept;
   };
 
   uint64_t version_;

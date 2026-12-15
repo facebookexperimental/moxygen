@@ -4145,6 +4145,17 @@ WriteResult MoQFrameWriter::writePaddingDatagram(
   return size;
 }
 
+MoQFrameWriter::PendingKey::PendingKey(const PendingKey& other) noexcept {
+  XCHECK_EQ(other.value, 0u) << "Copying a writer with a pending stream";
+}
+
+MoQFrameWriter::PendingKey& MoQFrameWriter::PendingKey::operator=(
+    const PendingKey& other) noexcept {
+  XCHECK_EQ(other.value, 0u) << "Copying a writer with a pending stream";
+  value = 0;
+  return *this;
+}
+
 void MoQFrameWriter::setFetchGroupOrder(GroupOrder groupOrder) noexcept {
   fetchGroupOrder_ = groupOrder;
 }

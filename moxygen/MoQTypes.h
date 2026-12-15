@@ -869,20 +869,9 @@ class Parameters {
 
   folly::Expected<folly::Unit, ErrorCode> insertParam(
       size_t position,
-      Parameter&& param) {
-    auto key = static_cast<TrackRequestParamKey>(param.key);
-    if (!isParamAllowed(key)) {
-      return folly::makeUnexpected(ErrorCode::INVALID_REQUEST_ID);
-    }
-    XCHECK_LE(position, params_.size());
-    params_.insert(params_.begin() + position, std::move(param));
-    return folly::unit;
-  }
+      Parameter&& param);
 
-  void eraseParam(size_t position) {
-    XCHECK_LT(position, params_.size());
-    params_.erase(params_.begin() + position);
-  }
+  void eraseParam(size_t position);
 
   void modifyString(size_t position, const std::string& newValue) {
     params_.at(position).asString = newValue;
@@ -1527,14 +1516,7 @@ struct JoiningFetch {
   JoiningFetch(
       std::optional<RequestID> jsid,
       uint64_t joiningStartIn,
-      FetchType fetchTypeIn)
-      : joiningRequestID(jsid),
-        joiningStart(joiningStartIn),
-        fetchType(fetchTypeIn) {
-    XCHECK(
-        fetchType == FetchType::RELATIVE_JOINING ||
-        fetchType == FetchType::ABSOLUTE_JOINING);
-  }
+      FetchType fetchTypeIn);
   // std::nullopt means "let the session resolve the request ID automatically"
   // by matching the FullTrackName against pending requests and active tracks.
   std::optional<RequestID> joiningRequestID;
