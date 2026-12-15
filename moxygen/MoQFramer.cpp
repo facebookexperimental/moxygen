@@ -376,7 +376,7 @@ void appendIntRequestSpecificParam(
   if (!value.has_value()) {
     return;
   }
-  requestSpecificParams.emplace_back(folly::to_underlying(key), *value);
+  requestSpecificParams.push_back({folly::to_underlying(key), *value});
 }
 
 void appendIncludePropertiesParam(
@@ -392,9 +392,10 @@ void appendIncludePropertiesParam(
   }
   // The default is 1, so only encode the parameter when opting out.
   if (!includeProperties) {
-    requestSpecificParams.emplace_back(
-        folly::to_underlying(moxygen::TrackRequestParamKey::INCLUDE_PROPERTIES),
-        uint64_t(0));
+    appendIntRequestSpecificParam(
+        requestSpecificParams,
+        moxygen::TrackRequestParamKey::INCLUDE_PROPERTIES,
+        0);
   }
 }
 
@@ -431,32 +432,27 @@ std::vector<moxygen::Parameter> getPublishOkRequestSpecificParams(
     return requestSpecificParams;
   }
 
-  requestSpecificParams.emplace_back(
-      folly::to_underlying(moxygen::TrackRequestParamKey::LOCATION_FILTER),
-      publishOk.filter);
+  requestSpecificParams.push_back(
+      {folly::to_underlying(moxygen::TrackRequestParamKey::LOCATION_FILTER),
+       publishOk.filter});
 
   if (publishOk.subscriberPriority != moxygen::kDefaultPriority) {
-    moxygen::Parameter priorityParam;
-    priorityParam.key = folly::to_underlying(
-        moxygen::TrackRequestParamKey::SUBSCRIBER_PRIORITY);
-    priorityParam.asUint64 = publishOk.subscriberPriority;
-    requestSpecificParams.push_back(priorityParam);
+    appendIntRequestSpecificParam(
+        requestSpecificParams,
+        moxygen::TrackRequestParamKey::SUBSCRIBER_PRIORITY,
+        publishOk.subscriberPriority);
   }
 
   if (publishOk.groupOrder) {
-    moxygen::Parameter groupOrderParam;
-    groupOrderParam.key =
-        folly::to_underlying(moxygen::TrackRequestParamKey::GROUP_ORDER);
-    groupOrderParam.asUint64 = folly::to_underlying(*publishOk.groupOrder);
-    requestSpecificParams.push_back(groupOrderParam);
+    appendIntRequestSpecificParam(
+        requestSpecificParams,
+        moxygen::TrackRequestParamKey::GROUP_ORDER,
+        folly::to_underlying(*publishOk.groupOrder));
   }
 
   if (!publishOk.forward) {
-    moxygen::Parameter forwardParam;
-    forwardParam.key =
-        folly::to_underlying(moxygen::TrackRequestParamKey::FORWARD);
-    forwardParam.asUint64 = 0;
-    requestSpecificParams.push_back(forwardParam);
+    appendIntRequestSpecificParam(
+        requestSpecificParams, moxygen::TrackRequestParamKey::FORWARD, 0);
   }
 
   if (includeRequestOkOnlyParams) {
@@ -3702,15 +3698,16 @@ RequestOk RequestOk::fromTrackStatusOk(const TrackStatusOk& trackStatusOk) {
   requestOk.trackProperties = trackStatusOk.trackProperties;
 
   // Add expires parameter
-  requestOk.requestSpecificParams.emplace_back(
-      folly::to_underlying(TrackRequestParamKey::EXPIRES),
+  appendIntRequestSpecificParam(
+      requestOk.requestSpecificParams,
+      TrackRequestParamKey::EXPIRES,
       static_cast<uint64_t>(trackStatusOk.expires.count()));
 
   // Add the LARGEST_OBJECT param if present
   if (trackStatusOk.largest) {
-    requestOk.requestSpecificParams.emplace_back(
-        folly::to_underlying(TrackRequestParamKey::LARGEST_OBJECT),
-        trackStatusOk.largest.value());
+    requestOk.requestSpecificParams.push_back(
+        {folly::to_underlying(TrackRequestParamKey::LARGEST_OBJECT),
+         trackStatusOk.largest});
   }
   return requestOk;
 }
@@ -5001,42 +4998,35 @@ WriteResult MoQFrameWriter::writeSubscribeRequestHelper(
 
   std::vector<Parameter> requestSpecificParams;
   if (semanticFrameType != FrameType::TRACK_STATUS) {
-    Parameter subscriptionFilterParam;
-    subscriptionFilterParam.key =
-        folly::to_underlying(TrackRequestParamKey::LOCATION_FILTER);
-    subscriptionFilterParam.asLocationFilter = subscribeRequest.filter;
-    requestSpecificParams.push_back(subscriptionFilterParam);
+    requestSpecificParams.push_back(
+        {folly::to_underlying(TrackRequestParamKey::LOCATION_FILTER),
+         subscribeRequest.filter});
 
     if (subscribeRequest.fill && useFillFetch(version_)) {
-      requestSpecificParams.emplace_back(
-          folly::to_underlying(TrackRequestParamKey::FILL_PARAMETERS),
-          *subscribeRequest.fill);
+      requestSpecificParams.push_back(
+          {folly::to_underlying(TrackRequestParamKey::FILL_PARAMETERS),
+           *subscribeRequest.fill});
     }
 
     if (subscribeRequest.priority != kDefaultPriority) {
-      Parameter priorityParam;
-      priorityParam.key =
-          folly::to_underlying(TrackRequestParamKey::SUBSCRIBER_PRIORITY);
-      priorityParam.asUint64 = subscribeRequest.priority;
-      requestSpecificParams.push_back(priorityParam);
+      appendIntRequestSpecificParam(
+          requestSpecificParams,
+          TrackRequestParamKey::SUBSCRIBER_PRIORITY,
+          subscribeRequest.priority);
     }
 
     if (subscribeRequest.groupOrder) {
-      Parameter groupOrderParam;
-      groupOrderParam.key =
-          folly::to_underlying(TrackRequestParamKey::GROUP_ORDER);
-      groupOrderParam.asUint64 =
-          folly::to_underlying(*subscribeRequest.groupOrder);
-      requestSpecificParams.push_back(groupOrderParam);
+      appendIntRequestSpecificParam(
+          requestSpecificParams,
+          TrackRequestParamKey::GROUP_ORDER,
+          folly::to_underlying(*subscribeRequest.groupOrder));
     }
 
     if (subscribeRequest.forward == 0) {
       // The forward param defaults to 1 if not specified, so we only need
       // to insert the parameter if forward is 0.
-      Parameter forwardParam;
-      forwardParam.key = folly::to_underlying(TrackRequestParamKey::FORWARD);
-      forwardParam.asUint64 = 0;
-      requestSpecificParams.push_back(forwardParam);
+      appendIntRequestSpecificParam(
+          requestSpecificParams, TrackRequestParamKey::FORWARD, 0);
     }
   }
 
@@ -5074,14 +5064,14 @@ WriteResult MoQFrameWriter::writeRequestUpdate(
       filter = endGroup ? LocationFilter::range(start, *endGroup)
                         : LocationFilter::absoluteStart(start);
     }
-    requestSpecificParams.emplace_back(
-        folly::to_underlying(TrackRequestParamKey::LOCATION_FILTER), filter);
+    requestSpecificParams.push_back(
+        {folly::to_underlying(TrackRequestParamKey::LOCATION_FILTER), filter});
   }
 
   if (update.fill && useFillFetch(version_)) {
-    requestSpecificParams.emplace_back(
-        folly::to_underlying(TrackRequestParamKey::FILL_PARAMETERS),
-        *update.fill);
+    requestSpecificParams.push_back(
+        {folly::to_underlying(TrackRequestParamKey::FILL_PARAMETERS),
+         *update.fill});
   }
 
   // Emit SUBSCRIBER_PRIORITY whenever the update carries a priority,
@@ -5089,21 +5079,18 @@ WriteResult MoQFrameWriter::writeRequestUpdate(
   // from an omitted one on the wire. An absent priority is left off and read
   // back as "unchanged" (e.g. an explicit 128 must still override an earlier
   // 129).
-  if (update.priority.has_value()) {
-    Parameter priorityParam;
-    priorityParam.key =
-        folly::to_underlying(TrackRequestParamKey::SUBSCRIBER_PRIORITY);
-    priorityParam.asUint64 = *update.priority;
-    requestSpecificParams.push_back(priorityParam);
-  }
+  appendIntRequestSpecificParam(
+      requestSpecificParams,
+      TrackRequestParamKey::SUBSCRIBER_PRIORITY,
+      update.priority);
 
   // Only add FORWARD parameter if it's explicitly set (has value)
   // When absent, the receiver preserves existing forward state.
   if (update.forward.has_value()) {
-    Parameter forwardParam;
-    forwardParam.key = folly::to_underlying(TrackRequestParamKey::FORWARD);
-    forwardParam.asUint64 = *update.forward ? 1 : 0;
-    requestSpecificParams.push_back(forwardParam);
+    appendIntRequestSpecificParam(
+        requestSpecificParams,
+        TrackRequestParamKey::FORWARD,
+        *update.forward ? 1 : 0);
   }
   writeTrackRequestParams(
       writeBuf, update.params, requestSpecificParams, size, error);
@@ -5150,17 +5137,17 @@ WriteResult MoQFrameWriter::writeSubscribeOkHelper(
   std::vector<Parameter> requestSpecificParams;
   // Add EXPIRES parameter (only if non-zero)
   if (subscribeOk.expires.count() != 0) {
-    Parameter expiresParam;
-    expiresParam.key = folly::to_underlying(TrackRequestParamKey::EXPIRES);
-    expiresParam.asUint64 = static_cast<uint64_t>(subscribeOk.expires.count());
-    requestSpecificParams.push_back(expiresParam);
+    appendIntRequestSpecificParam(
+        requestSpecificParams,
+        TrackRequestParamKey::EXPIRES,
+        static_cast<uint64_t>(subscribeOk.expires.count()));
   }
 
   // Add LARGEST_OBJECT parameter (replaces fixed contentExists)
   if (subscribeOk.largest.has_value()) {
-    requestSpecificParams.emplace_back(
-        folly::to_underlying(TrackRequestParamKey::LARGEST_OBJECT),
-        subscribeOk.largest);
+    requestSpecificParams.push_back(
+        {folly::to_underlying(TrackRequestParamKey::LARGEST_OBJECT),
+         subscribeOk.largest});
   }
   writeTrackRequestParams(
       writeBuf, subscribeOk.params, requestSpecificParams, size, error);
@@ -5265,16 +5252,14 @@ WriteResult MoQFrameWriter::writePublish(
   if (publish.forward == 0) {
     // The forward param defaults to 1 if not specified, so we only need
     // to insert the parameter if forward is 0.
-    Parameter forwardParam;
-    forwardParam.key = folly::to_underlying(TrackRequestParamKey::FORWARD);
-    forwardParam.asUint64 = 0;
-    requestSpecificParams.push_back(forwardParam);
+    appendIntRequestSpecificParam(
+        requestSpecificParams, TrackRequestParamKey::FORWARD, 0);
   }
 
   if (publish.largest.has_value()) {
-    requestSpecificParams.emplace_back(
-        folly::to_underlying(TrackRequestParamKey::LARGEST_OBJECT),
-        publish.largest);
+    requestSpecificParams.push_back(
+        {folly::to_underlying(TrackRequestParamKey::LARGEST_OBJECT),
+         publish.largest});
   }
 
   auto params = publish.params;
@@ -5550,10 +5535,8 @@ WriteResult MoQFrameWriter::writeSubscribeNamespace(
   // FORWARD is only present as a parameter for drafts 16 and 17.
   std::vector<Parameter> requestSpecificParams;
   if (majorVersion < 18 && !subscribeNamespace.forward) {
-    Parameter forwardParam;
-    forwardParam.key = folly::to_underlying(TrackRequestParamKey::FORWARD);
-    forwardParam.asUint64 = 0;
-    requestSpecificParams.push_back(forwardParam);
+    appendIntRequestSpecificParam(
+        requestSpecificParams, TrackRequestParamKey::FORWARD, 0);
   }
 
   writeTrackRequestParams(
@@ -5582,10 +5565,8 @@ WriteResult MoQFrameWriter::writeSubscribeTracks(
   // default is true and is signaled by the parameter's absence).
   std::vector<Parameter> requestSpecificParams;
   if (!subscribeTracks.forward) {
-    Parameter forwardParam;
-    forwardParam.key = folly::to_underlying(TrackRequestParamKey::FORWARD);
-    forwardParam.asUint64 = 0;
-    requestSpecificParams.push_back(forwardParam);
+    appendIntRequestSpecificParam(
+        requestSpecificParams, TrackRequestParamKey::FORWARD, 0);
   }
 
   appendIncludePropertiesParam(
@@ -5713,25 +5694,23 @@ WriteResult MoQFrameWriter::writeFetch(
   if (standalone && useLocationFilter(version_)) {
     // A locally built Fetch carries its range in args; a parsed one already
     // has the filter the peer sent, which a relay forwards as-is.
-    requestSpecificParams.emplace_back(
-        folly::to_underlying(TrackRequestParamKey::LOCATION_FILTER),
-        fetch.filter == LocationFilter::none() ? toLocationFilter(*standalone)
-                                               : fetch.filter);
+    requestSpecificParams.push_back(
+        {folly::to_underlying(TrackRequestParamKey::LOCATION_FILTER),
+         fetch.filter == LocationFilter::none() ? toLocationFilter(*standalone)
+                                                : fetch.filter});
   }
   if (fetch.priority != kDefaultPriority) {
-    Parameter priorityParam;
-    priorityParam.key =
-        folly::to_underlying(TrackRequestParamKey::SUBSCRIBER_PRIORITY);
-    priorityParam.asUint64 = fetch.priority;
-    requestSpecificParams.push_back(priorityParam);
+    appendIntRequestSpecificParam(
+        requestSpecificParams,
+        TrackRequestParamKey::SUBSCRIBER_PRIORITY,
+        fetch.priority);
   }
 
   if (fetch.groupOrder != GroupOrder::OldestFirst) {
-    Parameter groupOrderParam;
-    groupOrderParam.key =
-        folly::to_underlying(TrackRequestParamKey::GROUP_ORDER);
-    groupOrderParam.asUint64 = folly::to_underlying(fetch.groupOrder);
-    requestSpecificParams.push_back(groupOrderParam);
+    appendIntRequestSpecificParam(
+        requestSpecificParams,
+        TrackRequestParamKey::GROUP_ORDER,
+        folly::to_underlying(fetch.groupOrder));
   }
 
   appendIncludePropertiesParam(

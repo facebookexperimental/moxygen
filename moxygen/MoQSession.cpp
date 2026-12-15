@@ -1770,9 +1770,9 @@ class MoQSession::TrackPublisherImpl : public MoQSession::PublisherImpl,
       // On a resume the params already hold the track's largest, which can be
       // ahead of what this subscription delivered.
       if (largest_ && !hasLargestObject(reqOk.requestSpecificParams)) {
-        reqOk.requestSpecificParams.emplace_back(
-            folly::to_underlying(TrackRequestParamKey::LARGEST_OBJECT),
-            largest_.value());
+        reqOk.requestSpecificParams.push_back(
+            {folly::to_underlying(TrackRequestParamKey::LARGEST_OBJECT),
+             largest_});
       }
       session_->requestUpdateOk(reqOk, existingRequestID);
     }
