@@ -636,6 +636,17 @@ void appendZeroPadding(
   }
 }
 
+constexpr bool isRequestErrorFrameType(moxygen::FrameType frameType) {
+  using moxygen::FrameType;
+  return frameType == FrameType::SUBSCRIBE_ERROR ||
+      frameType == FrameType::REQUEST_ERROR ||
+      frameType == FrameType::PUBLISH_NAMESPACE_ERROR ||
+      frameType == FrameType::SUBSCRIBE_NAMESPACE_ERROR ||
+      frameType == FrameType::PUBLISH_ERROR ||
+      frameType == FrameType::FETCH_ERROR ||
+      frameType == FrameType::TRACK_STATUS_ERROR;
+}
+
 } // namespace
 
 namespace moxygen {
@@ -3244,15 +3255,7 @@ folly::Expected<RequestError, ErrorCode> MoQFrameParser::parseRequestError(
     size_t length,
     FrameType frameType) const noexcept {
   RequestError requestError;
-  // XCHECK that frameType is one of the allowed types for this function
-  XCHECK(
-      frameType == FrameType::SUBSCRIBE_ERROR ||
-      frameType == FrameType::REQUEST_ERROR ||
-      frameType == FrameType::PUBLISH_NAMESPACE_ERROR ||
-      frameType == FrameType::SUBSCRIBE_NAMESPACE_ERROR ||
-      frameType == FrameType::PUBLISH_ERROR ||
-      frameType == FrameType::FETCH_ERROR ||
-      frameType == FrameType::TRACK_STATUS_ERROR)
+  XCHECK(isRequestErrorFrameType(frameType))
       << "Invalid frameType passed to parseRequestError: "
       << static_cast<int>(frameType);
 
@@ -5801,15 +5804,8 @@ WriteResult MoQFrameWriter::writeRequestError(
     folly::IOBufQueue& writeBuf,
     const RequestError& requestError,
     FrameType frameType) const noexcept {
-  // XCHECK that frameType is one of the allowed types for this function
   XCHECK(
-      frameType == FrameType::SUBSCRIBE_ERROR ||
-      frameType == FrameType::REQUEST_ERROR ||
-      frameType == FrameType::PUBLISH_NAMESPACE_ERROR ||
-      frameType == FrameType::SUBSCRIBE_NAMESPACE_ERROR ||
-      frameType == FrameType::PUBLISH_ERROR ||
-      frameType == FrameType::FETCH_ERROR ||
-      frameType == FrameType::TRACK_STATUS_ERROR ||
+      isRequestErrorFrameType(frameType) ||
       frameType == FrameType::SUBSCRIBE_UPDATE)
       << "Invalid frameType passed to writeRequestError: "
       << static_cast<int>(frameType);
