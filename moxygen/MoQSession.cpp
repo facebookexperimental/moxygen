@@ -3347,7 +3347,7 @@ MoQSession::PendingRequestState::setError(
       // REQUEST_ERROR == SUBSCRIBE_ERROR (both are 5), so check type
       if (type_ == Type::REQUEST_UPDATE) {
         // This is a REQUEST_ERROR for a REQUEST_UPDATE
-        storage_.requestUpdate_.setValue(
+        storage_.requestUpdate_.setResult(
             folly::makeUnexpected(
                 RequestError{
                     error.requestID, error.errorCode, error.reasonPhrase}));
@@ -3361,15 +3361,15 @@ MoQSession::PendingRequestState::setError(
       return type_;
     }
     case FrameType::PUBLISH_ERROR: {
-      auto promise = tryGetPublish();
-      if (!promise) {
+      auto reply = tryGetPublish();
+      if (!reply) {
         return folly::makeUnexpected(folly::unit);
       }
-      promise->setValue(folly::makeUnexpected(std::move(error)));
+      reply->setResult(folly::makeUnexpected(std::move(error)));
       return type_;
     }
     case FrameType::TRACK_STATUS: {
-      storage_.trackStatus_.setValue(folly::makeUnexpected(std::move(error)));
+      storage_.trackStatus_.setResult(folly::makeUnexpected(std::move(error)));
       return type_;
     }
     case FrameType::FETCH_ERROR: {
@@ -6093,7 +6093,7 @@ void MoQSession::onPublishOk(PublishOk publishOk) {
   // No disarm: PUBLISH_OK is non-terminal; publishDone's flush(fin) disarms.
 
   const auto requestID = publishOk.requestID;
-  publishPtr->setValue(std::move(publishOk));
+  publishPtr->setResult(std::move(publishOk));
   pendingRequests_.erase(pubIt);
   // Held joining FETCHes resume after the publisher's reply continuation, so
   // a relay has recorded the subscription before it is asked to serve them.
@@ -6393,14 +6393,13 @@ class MoQSession::ReceiverSubscriptionHandle
       requestUpdate.fill.reset();
     }
 
-    // Create promise/contract for tracking the response
-    auto contract = folly::coro::makePromiseContract<
-        folly::Expected<RequestOk, RequestError>>();
+    auto [reply, replyFuture] = LocalReply<RequestOk>::make();
+    auto result = reply.result;
 
     // Register pending request
     session->pendingRequests_.emplace(
         requestUpdate.requestID,
-        PendingRequestState::makeRequestUpdate(std::move(contract.first)));
+        PendingRequestState::makeRequestUpdate(std::move(reply)));
 
     if (!session->requestUpdate(requestUpdate, control_)) {
       session->pendingRequests_.erase(requestUpdate.requestID);
@@ -6420,9 +6419,9 @@ class MoQSession::ReceiverSubscriptionHandle
     // Wait for REQUEST_OK or REQUEST_ERROR response
     // unsubscribe() can reset session_ while this waits.
     auto cancelGuard = session->cancelOnExit(requestUpdate.requestID);
-    auto result = co_await std::move(contract.second);
+    co_await std::move(replyFuture);
     cancelGuard.dismiss();
-    co_return result;
+    co_return std::move(**result);
   }
 
   void unsubscribe(
@@ -7377,14 +7376,14 @@ void MoQSession::handleSubscribeUpdateOkFromRequestOk(
   auto pendingRequest = std::move(reqIt->second);
   pendingRequests_.erase(reqIt);
 
-  auto* promise = pendingRequest->tryGetRequestUpdate();
-  if (!promise) {
+  auto* reply = pendingRequest->tryGetRequestUpdate();
+  if (!reply) {
     XLOG(ERR) << "handleSubscribeUpdateOkFromRequestOk: invalid promise type"
               << " requestID=" << requestOk.requestID << " sess=" << this;
     return;
   }
 
-  promise->setValue(requestOk);
+  reply->setResult(requestOk);
 }
 
 folly::coro::Task<MoQSession::TrackStatusResult> MoQSession::trackStatus(
@@ -7429,16 +7428,15 @@ folly::coro::Task<MoQSession::TrackStatusResult> MoQSession::trackStatus(
   if (control) {
     control->writeFin();
   }
-  auto contract = folly::coro::makePromiseContract<
-      folly::Expected<TrackStatusOk, TrackStatusError>>();
-  auto pending =
-      PendingRequestState::makeTrackStatus(std::move(contract.first));
+  auto [reply, replyFuture] = LocalReply<TrackStatusOk>::make();
+  auto result = reply.result;
+  auto pending = PendingRequestState::makeTrackStatus(std::move(reply));
   pending->setBidiControl(std::move(control));
   pendingRequests_.emplace(reqID, std::move(pending));
   auto cancelGuard = cancelOnExit(reqID);
-  auto result = co_await std::move(contract.second);
+  co_await std::move(replyFuture);
   cancelGuard.dismiss();
-  co_return result;
+  co_return std::move(**result);
 }
 
 void MoQSession::onTrackStatusOk(TrackStatusOk trackStatusOk) {
@@ -7466,7 +7464,7 @@ void MoQSession::onTrackStatusOk(TrackStatusOk trackStatusOk) {
   if (const auto& control = trackStatusIt->second->bidiControl()) {
     control->disarmOnPeerTermination();
   }
-  trackStatusPtr->setValue(std::move(trackStatusOk));
+  trackStatusPtr->setResult(std::move(trackStatusOk));
   pendingRequests_.erase(trackStatusIt);
 }
 
@@ -7495,7 +7493,7 @@ void MoQSession::onTrackStatusError(TrackStatusError trackStatusError) {
   if (const auto& control = trackStatusIt->second->bidiControl()) {
     control->disarmOnPeerTermination();
   }
-  trackStatusPtr->setValue(folly::makeUnexpected(std::move(trackStatusError)));
+  trackStatusPtr->setResult(folly::makeUnexpected(std::move(trackStatusError)));
   pendingRequests_.erase(trackStatusIt);
 }
 
@@ -7753,17 +7751,18 @@ Subscriber::PublishResult MoQSession::publish(
   pubTracks_.emplace(pub.requestID, trackPublisher);
   pendingPublishTracks_.insert(pub.fullTrackName);
 
-  // Create Contract and place in pending publishes
-  auto contract = folly::coro::makePromiseContract<
-      folly::Expected<PublishOk, PublishError>>();
-  auto pending = PendingRequestState::makePublish(std::move(contract.first));
+  // Create the reply and place it in pending publishes
+  auto [reply, replyFuture] = LocalReply<PublishOk>::make();
+  auto result = reply.result;
+  auto pending = PendingRequestState::makePublish(std::move(reply));
   pending->setBidiControl(control);
   pendingRequests_.emplace(pub.requestID, std::move(pending));
 
   auto replyTask = folly::coro::co_invoke(
-      [fut = std::move(contract.second)]() mutable
+      [future = std::move(replyFuture), slot = std::move(result)]() mutable
           -> folly::coro::Task<folly::Expected<PublishOk, PublishError>> {
-        co_return co_await std::move(fut);
+        co_await std::move(future);
+        co_return std::move(**slot);
       });
 
   // Return PublishConsumerAndReplyTask immediately (no co_await). forward, not

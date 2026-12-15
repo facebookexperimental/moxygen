@@ -1380,6 +1380,34 @@ class MoQSession : public Subscriber,
   std::shared_ptr<Subscriber> subscribeHandler_;
   std::shared_ptr<Publisher> publishHandler_;
 
+  // The reply to a local PUBLISH, TRACK_STATUS or REQUEST_UPDATE. The pending
+  // entry owns the promise, so erasing it unanswered breaks the waiter; the
+  // reply travels through the shared result slot, which the waiter reads once
+  // the promise is fulfilled.
+  template <typename T>
+  struct LocalReply {
+    using Result = folly::Expected<T, RequestError>;
+
+    // Returns the reply and the future its waiter awaits.
+    static std::pair<LocalReply, folly::coro::Future<void>> make() {
+      auto [promise, future] = folly::coro::makePromiseContract<void>();
+      return {
+          LocalReply{
+              std::move(promise), std::make_shared<std::optional<Result>>()},
+          std::move(future)};
+    }
+
+    void setResult(Result value) {
+      if (!promise.isFulfilled()) {
+        *result = std::move(value);
+        promise.setValue();
+      }
+    }
+
+    folly::coro::Promise<void> promise;
+    std::shared_ptr<std::optional<Result>> result;
+  };
+
   // Consolidated pending request state using bespoke discriminated union
   class PendingRequestState {
    public:
@@ -1404,12 +1432,10 @@ class MoQSession : public Subscriber,
       ~Storage() {}
 
       std::shared_ptr<SubscribeTrackReceiveState> subscribeTrack_;
-      folly::coro::Promise<folly::Expected<PublishOk, PublishError>> publish_;
-      folly::coro::Promise<folly::Expected<TrackStatusOk, TrackStatusError>>
-          trackStatus_;
+      LocalReply<PublishOk> publish_;
+      LocalReply<TrackStatusOk> trackStatus_;
       std::shared_ptr<FetchTrackReceiveState> fetchTrack_;
-      folly::coro::Promise<folly::Expected<RequestOk, RequestError>>
-          requestUpdate_;
+      LocalReply<RequestOk> requestUpdate_;
     } storage_;
 
    public:
@@ -1423,20 +1449,18 @@ class MoQSession : public Subscriber,
     }
 
     static std::unique_ptr<PendingRequestState> makePublish(
-        folly::coro::Promise<folly::Expected<PublishOk, PublishError>>
-            promise) {
+        LocalReply<PublishOk> reply) {
       auto result = std::make_unique<PendingRequestState>();
       result->type_ = Type::PUBLISH;
-      new (&result->storage_.publish_) auto(std::move(promise));
+      new (&result->storage_.publish_) auto(std::move(reply));
       return result;
     }
 
     static std::unique_ptr<PendingRequestState> makeTrackStatus(
-        folly::coro::Promise<folly::Expected<TrackStatusOk, TrackStatusError>>
-            promise) {
+        LocalReply<TrackStatusOk> reply) {
       auto result = std::make_unique<PendingRequestState>();
       result->type_ = Type::TRACK_STATUS;
-      new (&result->storage_.trackStatus_) auto(std::move(promise));
+      new (&result->storage_.trackStatus_) auto(std::move(reply));
       return result;
     }
 
@@ -1449,11 +1473,10 @@ class MoQSession : public Subscriber,
     }
 
     static std::unique_ptr<PendingRequestState> makeRequestUpdate(
-        folly::coro::Promise<folly::Expected<RequestOk, RequestError>>
-            promise) {
+        LocalReply<RequestOk> reply) {
       auto result = std::make_unique<PendingRequestState>();
       result->type_ = Type::REQUEST_UPDATE;
-      new (&result->storage_.requestUpdate_) auto(std::move(promise));
+      new (&result->storage_.requestUpdate_) auto(std::move(reply));
       return result;
     }
 
@@ -1470,17 +1493,17 @@ class MoQSession : public Subscriber,
           storage_.subscribeTrack_.~shared_ptr();
           break;
         case Type::PUBLISH:
-          storage_.publish_.~Promise();
+          storage_.publish_.~LocalReply();
           break;
         case Type::TRACK_STATUS:
-          storage_.trackStatus_.~Promise();
+          storage_.trackStatus_.~LocalReply();
           break;
         case Type::FETCH:
           // If FETCH storage is added, destroy it here, e.g.:
           storage_.fetchTrack_.~shared_ptr<FetchTrackReceiveState>();
           break;
         case Type::REQUEST_UPDATE:
-          storage_.requestUpdate_.~Promise();
+          storage_.requestUpdate_.~LocalReply();
           break;
         case Type::PUBLISH_NAMESPACE:
         case Type::SUBSCRIBE_NAMESPACE:
@@ -1542,13 +1565,11 @@ class MoQSession : public Subscriber,
                                             : nullptr;
     }
 
-    folly::coro::Promise<folly::Expected<PublishOk, PublishError>>*
-    tryGetPublish() {
+    LocalReply<PublishOk>* tryGetPublish() {
       return type_ == Type::PUBLISH ? &storage_.publish_ : nullptr;
     }
 
-    folly::coro::Promise<folly::Expected<TrackStatusOk, TrackStatusError>>*
-    tryGetTrackStatus() {
+    LocalReply<TrackStatusOk>* tryGetTrackStatus() {
       return type_ == Type::TRACK_STATUS ? &storage_.trackStatus_ : nullptr;
     }
 
@@ -1556,8 +1577,7 @@ class MoQSession : public Subscriber,
       return type_ == Type::FETCH ? &storage_.fetchTrack_ : nullptr;
     }
 
-    folly::coro::Promise<folly::Expected<RequestOk, RequestError>>*
-    tryGetRequestUpdate() {
+    LocalReply<RequestOk>* tryGetRequestUpdate() {
       return type_ == Type::REQUEST_UPDATE ? &storage_.requestUpdate_ : nullptr;
     }
 

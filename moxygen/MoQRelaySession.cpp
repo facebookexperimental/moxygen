@@ -622,12 +622,12 @@ MoQRelaySession::sendRequestUpdateOnBidi(
   // Register the pending state before writing so the REQUEST_OK / REQUEST_ERROR
   // response can never race ahead of the promise. onRequestOk /
   // handleSubscribeUpdateOkFromRequestOk (and setError for REQUEST_ERROR) route
-  // the response back to this promise.
-  auto contract = folly::coro::makePromiseContract<
-      folly::Expected<RequestOk, RequestError>>();
+  // the response back to this reply.
+  auto [reply, replyFuture] = LocalReply<RequestOk>::make();
+  auto result = reply.result;
   pendingRequests_.emplace(
       reqUpdate.requestID,
-      PendingRequestState::makeRequestUpdate(std::move(contract.first)));
+      PendingRequestState::makeRequestUpdate(std::move(reply)));
 
   if (onBidi) {
     // Draft 18+: REQUEST_OK / REQUEST_ERROR carry no requestID on the wire; the
@@ -641,9 +641,9 @@ MoQRelaySession::sendRequestUpdateOnBidi(
   }
 
   auto cancelGuard = cancelOnExit(reqUpdate.requestID);
-  auto result = co_await std::move(contract.second);
+  co_await std::move(replyFuture);
   cancelGuard.dismiss();
-  co_return result;
+  co_return std::move(**result);
 }
 
 void MoQRelaySession::handleSubscribeNamespaceRequestUpdate(
