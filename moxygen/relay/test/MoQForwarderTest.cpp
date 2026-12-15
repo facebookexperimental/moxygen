@@ -248,6 +248,22 @@ struct PromiseHoldingCallback : public MoQForwarder::Callback {
   std::vector<Fetch> fills;
 };
 
+// Answers a resume before forwardChanged returns, and reads the forwarder's
+// Largest, which applies the reply.
+struct InlineReplyCallback : public MoQForwarder::Callback {
+  void onEmpty(MoQForwarder*) override {}
+  void forwardChanged(
+      MoQForwarder* fwd,
+      bool forward,
+      MoQForwarder::LargestPromise largest) override {
+    if (forward) {
+      largest.complete(reply);
+      fwd->largest();
+    }
+  }
+  AbsoluteLocation reply;
+};
+
 struct TestNGRCallback : public MoQForwarder::Callback {
   void onEmpty(MoQForwarder*) override {}
   void newGroupRequested(MoQForwarder*, uint64_t group) override {
@@ -2681,9 +2697,9 @@ TEST_F(MoQForwarderResumeTest, ResumeWaitsForUpstreamLargest) {
   EXPECT_EQ(subscriber_->joiningLocation, (AbsoluteLocation{12, 2}));
 }
 
-// Test: an object that arrives before upstream's reply is larger than the
-// reply's Largest Object, so the OK reports the object.
-TEST_F(MoQForwarderResumeTest, ObjectBeforeUpstreamReplyWins) {
+// Test: an object arrives before upstream's reply and goes to the subscriber
+// live, so the OK reports the reply's Largest Object, not the object.
+TEST_F(MoQForwarderResumeTest, UpstreamReplyWinsOverEarlierObject) {
   auto ok = startForwardUpdate(subscriber_, RequestID(2), true);
   ASSERT_EQ(callback_->promises.size(), 1);
   forwarder_->updateLargest(12, 3);
@@ -2693,7 +2709,28 @@ TEST_F(MoQForwarderResumeTest, ObjectBeforeUpstreamReplyWins) {
   ASSERT_TRUE(ok.isReady());
   auto res = std::move(ok).get();
   ASSERT_TRUE(res.hasValue());
-  EXPECT_EQ(okLargest(*res), (AbsoluteLocation{12, 3}));
+  EXPECT_EQ(okLargest(*res), (AbsoluteLocation{12, 2}));
+  EXPECT_EQ(subscriber_->joiningLocation, (AbsoluteLocation{12, 2}));
+  EXPECT_EQ(forwarder_->largest(), (AbsoluteLocation{12, 3}));
+}
+
+// Test: a joining FETCH that resolves after upstream's reply but before the
+// resuming update runs again ends at the reply's Largest Object.
+TEST_F(MoQForwarderResumeTest, ResumeSetsReplyLargestBeforeUpdateResumes) {
+  auto ok = startForwardUpdate(subscriber_, RequestID(2), true);
+  ASSERT_EQ(callback_->promises.size(), 1);
+  auto start = subscriber_->range.start;
+
+  callback_->promises[0].complete(AbsoluteLocation{12, 2});
+  // Applies the reply, as a joining FETCH does before it resolves.
+  EXPECT_FALSE(forwarder_->largestReady().has_value());
+  EXPECT_FALSE(ok.isReady());
+  EXPECT_EQ(subscriber_->joiningLocation, (AbsoluteLocation{12, 2}));
+  EXPECT_EQ(subscriber_->range.start, start);
+
+  executor_.drain();
+  ASSERT_TRUE(ok.isReady());
+  EXPECT_EQ(okLargest(*std::move(ok).get()), (AbsoluteLocation{12, 2}));
 }
 
 // Test: a fill in the resume update resolves against upstream's Largest Object,
@@ -2721,6 +2758,53 @@ TEST_F(MoQForwarderResumeTest, FillInResumeWaitsForUpstreamLargest) {
       toFetchRange(LocationFilter::relativeStart(1), AbsoluteLocation{12, 2});
   EXPECT_EQ(range->start, expected.start);
   EXPECT_EQ(range->end, expected.end);
+}
+
+// Test: a fill-only update that arrives while the subscriber's resume is
+// pending resolves against the reply's Largest Object, not an object that
+// reached the subscriber live first.
+TEST_F(MoQForwarderResumeTest, FillDuringPendingResumeUsesJoiningLocation) {
+  auto resume = startForwardUpdate(subscriber_, RequestID(2), true);
+  ASSERT_EQ(callback_->promises.size(), 1);
+  forwarder_->updateLargest(12, 3);
+
+  RequestUpdate update;
+  update.requestID = RequestID(3);
+  update.existingRequestID = RequestID(1);
+  update.fill = FillParameters{LocationFilter::relativeStart(1), {}, {}, {}};
+  auto fillOk = folly::coro::co_withExecutor(
+                    &executor_, subscriber_->requestUpdate(update))
+                    .start();
+  executor_.drain();
+  EXPECT_TRUE(callback_->fills.empty());
+
+  callback_->promises[0].complete(AbsoluteLocation{12, 2});
+  executor_.drain();
+  ASSERT_TRUE(resume.isReady());
+  ASSERT_TRUE(fillOk.isReady());
+  ASSERT_EQ(callback_->fills.size(), 1);
+  auto* range = std::get_if<StandaloneFetch>(&callback_->fills[0].args);
+  ASSERT_NE(range, nullptr);
+  auto expected =
+      toFetchRange(LocationFilter::relativeStart(1), AbsoluteLocation{12, 2});
+  EXPECT_EQ(range->start, expected.start);
+  EXPECT_EQ(range->end, expected.end);
+}
+
+// Test: a second forward=1 update while the subscriber's resume is pending
+// waits for the reply, so both OKs report the reply's Largest Object.
+TEST_F(MoQForwarderResumeTest, RepeatForwardDuringPendingResumeWaits) {
+  auto resume = startForwardUpdate(subscriber_, RequestID(2), true);
+  ASSERT_EQ(callback_->promises.size(), 1);
+  auto repeat = startForwardUpdate(subscriber_, RequestID(3), true);
+  EXPECT_FALSE(repeat.isReady());
+
+  callback_->promises[0].complete(AbsoluteLocation{12, 2});
+  executor_.drain();
+  ASSERT_TRUE(resume.isReady());
+  ASSERT_TRUE(repeat.isReady());
+  EXPECT_EQ(okLargest(*std::move(resume).get()), (AbsoluteLocation{12, 2}));
+  EXPECT_EQ(okLargest(*std::move(repeat).get()), (AbsoluteLocation{12, 2}));
 }
 
 // Test: a relative filter in the resume update resolves against upstream's
@@ -2864,8 +2948,8 @@ TEST_F(MoQForwarderTest, UpdateLargestMovesARelativeStart) {
 }
 
 // Test: destroying the LargestPromise, as a relay does when its upstream update
-// fails, releases the OK with the forwarder's current Largest.
-TEST_F(MoQForwarderResumeTest, DestroyedPromiseReleasesWithCurrentLargest) {
+// fails, releases the OK with the Largest from where the subscriber resumed.
+TEST_F(MoQForwarderResumeTest, DestroyedPromiseReleasesWithJoinPoint) {
   auto ok = startForwardUpdate(subscriber_, RequestID(2), true);
   ASSERT_EQ(callback_->promises.size(), 1);
 
@@ -2895,7 +2979,8 @@ TEST_F(MoQForwarderResumeTest, SecondResumerWaitsOnPendingResume) {
 }
 
 // Test: forward 1, 0, 1 while upstream answers each in order. The pause does
-// not wait, and the last resume reports the last upstream reply.
+// not wait. Each resume waits until no reply is pending, so both report the
+// last upstream reply and the forwarder leaves no waiter flag behind.
 TEST_F(MoQForwarderResumeTest, ForwardFlapReportsNewestResume) {
   auto resume1 = startForwardUpdate(subscriber_, RequestID(2), true);
   auto pause = startForwardUpdate(subscriber_, RequestID(3), false);
@@ -2905,14 +2990,35 @@ TEST_F(MoQForwarderResumeTest, ForwardFlapReportsNewestResume) {
 
   callback_->promises[0].complete(AbsoluteLocation{11, 0});
   executor_.drain();
-  ASSERT_TRUE(resume1.isReady());
+  EXPECT_FALSE(resume1.isReady());
   EXPECT_FALSE(resume2.isReady());
 
   callback_->promises[1].complete(AbsoluteLocation{12, 2});
   executor_.drain();
+  ASSERT_TRUE(resume1.isReady());
   ASSERT_TRUE(resume2.isReady());
+  EXPECT_EQ(okLargest(*std::move(resume1).get()), (AbsoluteLocation{12, 2}));
   EXPECT_EQ(okLargest(*std::move(resume2).get()), (AbsoluteLocation{12, 2}));
   EXPECT_EQ(subscriber_->joiningLocation, (AbsoluteLocation{12, 2}));
+  EXPECT_FALSE(subscriber_->awaitingResume);
+}
+
+// Test: upstream's reply does not carry a Largest Object. The subscriber
+// received the object that arrived during the wait live, so a joining FETCH
+// and the update's OK both end where the subscriber resumed.
+TEST_F(MoQForwarderResumeTest, EmptyReplyKeepsJoinPoint) {
+  auto ok = startForwardUpdate(subscriber_, RequestID(2), true);
+  ASSERT_EQ(callback_->promises.size(), 1);
+  forwarder_->updateLargest(11, 0);
+
+  callback_->promises[0].complete(std::nullopt);
+  // Applies the reply, as a joining FETCH does before it resolves.
+  EXPECT_FALSE(forwarder_->largestReady().has_value());
+  EXPECT_EQ(subscriber_->joiningLocation, (AbsoluteLocation{10, 5}));
+
+  executor_.drain();
+  ASSERT_TRUE(ok.isReady());
+  EXPECT_EQ(okLargest(*std::move(ok).get()), (AbsoluteLocation{10, 5}));
 }
 
 // Test: the newest upstream update fails while an older one is in flight. The
@@ -2992,6 +3098,162 @@ TEST_F(MoQForwarderResumeTest, LargestReadyEmptyUnlessPending) {
   callback_->promises[0].complete(AbsoluteLocation{12, 2});
   EXPECT_FALSE(forwarder_->largestReady().has_value());
   EXPECT_EQ(forwarder_->largest(), (AbsoluteLocation{12, 2}));
+}
+
+// Test: a subscriber added while a resume is pending takes upstream's Largest
+// as joiningLocation when the reply is applied, so a joining FETCH that runs
+// before the SUBSCRIBE resumes ends there.
+TEST_F(MoQForwarderResumeTest, WaitingSubscriberTakesLargestWhenApplied) {
+  SubscribeRequest sub;
+  sub.fullTrackName = kFwdTestTrackName;
+  sub.requestID = RequestID(5);
+  sub.filter = LocationFilter::nextObject();
+  auto waiter = forwarder_->addSubscriber(
+      createMockSession()->sessionId(), sub, createMockConsumer());
+  ASSERT_NE(waiter, nullptr);
+  ASSERT_EQ(callback_->promises.size(), 1);
+  EXPECT_TRUE(waiter->awaitingResume);
+  EXPECT_EQ(waiter->joiningLocation, (AbsoluteLocation{10, 5}));
+
+  callback_->promises[0].complete(AbsoluteLocation{12, 2});
+  // Applies the reply, as a joining FETCH does before it resolves.
+  EXPECT_FALSE(forwarder_->largestReady().has_value());
+  EXPECT_EQ(waiter->joiningLocation, (AbsoluteLocation{12, 2}));
+  EXPECT_FALSE(waiter->awaitingResume);
+}
+
+// Test: a reply that completes before a SUBSCRIBE is added is applied when the
+// subscriber is added, so it joins at the reply and does not wait.
+TEST_F(MoQForwarderResumeTest, SubscriberAddedAfterReplyJoinsAtIt) {
+  auto ok = startForwardUpdate(subscriber_, RequestID(2), true);
+  ASSERT_EQ(callback_->promises.size(), 1);
+  callback_->promises[0].complete(AbsoluteLocation{12, 2});
+
+  SubscribeRequest sub;
+  sub.fullTrackName = kFwdTestTrackName;
+  sub.requestID = RequestID(5);
+  sub.filter = LocationFilter::nextObject();
+  auto added = forwarder_->addSubscriber(
+      createMockSession()->sessionId(), sub, createMockConsumer());
+  ASSERT_NE(added, nullptr);
+  EXPECT_FALSE(added->awaitingResume);
+  EXPECT_EQ(added->joiningLocation, (AbsoluteLocation{12, 2}));
+  EXPECT_EQ(added->subscribeOk().largest, (AbsoluteLocation{12, 2}));
+
+  executor_.drain();
+  ASSERT_TRUE(ok.isReady());
+  EXPECT_EQ(okLargest(*std::move(ok).get()), (AbsoluteLocation{12, 2}));
+}
+
+// Test: a SUBSCRIBE that replaces a forwarding subscriber while its resume is
+// pending is marked too, so it ends at the reply.
+TEST_F(MoQForwarderResumeTest, ReplacingForwardingSubscriberTakesReply) {
+  forwarder_->setReplaceDuplicateSubscriptions(true);
+  auto ok = startForwardUpdate(subscriber_, RequestID(2), true);
+  ASSERT_EQ(callback_->promises.size(), 1);
+
+  SubscribeRequest sub;
+  sub.fullTrackName = kFwdTestTrackName;
+  sub.requestID = RequestID(5);
+  sub.filter = LocationFilter::nextObject();
+  auto replacement = forwarder_->addSubscriber(
+      subscriber_->sessionId, sub, createMockConsumer());
+  ASSERT_NE(replacement, nullptr);
+  ASSERT_NE(replacement, subscriber_);
+  EXPECT_TRUE(replacement->awaitingResume);
+
+  callback_->promises[0].complete(AbsoluteLocation{12, 2});
+  EXPECT_FALSE(forwarder_->largestReady().has_value());
+  EXPECT_EQ(replacement->joiningLocation, (AbsoluteLocation{12, 2}));
+  EXPECT_FALSE(replacement->awaitingResume);
+  executor_.drain();
+}
+
+// Test: a callback that applies the reply before forwardChanged returns still
+// raises the resuming subscriber, which then does not wait.
+TEST_F(MoQForwarderTest, InlineReplyRaisesResumingSubscriber) {
+  auto forwarder = std::make_shared<MoQForwarder>(
+      kFwdTestTrackName, AbsoluteLocation{10, 5});
+  auto callback = std::make_shared<InlineReplyCallback>();
+  callback->reply = AbsoluteLocation{12, 2};
+  forwarder->setCallback(callback);
+  SubscribeRequest sub;
+  sub.fullTrackName = kFwdTestTrackName;
+  sub.requestID = RequestID(1);
+  sub.filter = LocationFilter::nextObject();
+  sub.forward = false;
+  auto subscriber = forwarder->addSubscriber(
+      createMockSession()->sessionId(), sub, createMockConsumer());
+  ASSERT_NE(subscriber, nullptr);
+
+  auto ok = startForwardUpdate(subscriber, RequestID(2), true);
+  ASSERT_TRUE(ok.isReady());
+  EXPECT_EQ(okLargest(*std::move(ok).get()), (AbsoluteLocation{12, 2}));
+  EXPECT_EQ(subscriber->joiningLocation, (AbsoluteLocation{12, 2}));
+  EXPECT_FALSE(subscriber->awaitingResume);
+}
+
+// Test: a waiting subscriber takes the reply's Largest even when an object
+// that arrived first is larger, because the subscriber received that object.
+TEST_F(MoQForwarderResumeTest, WaitingSubscriberTakesReplyOverEarlierObject) {
+  SubscribeRequest sub;
+  sub.fullTrackName = kFwdTestTrackName;
+  sub.requestID = RequestID(5);
+  sub.filter = LocationFilter::nextObject();
+  auto waiter = forwarder_->addSubscriber(
+      createMockSession()->sessionId(), sub, createMockConsumer());
+  ASSERT_NE(waiter, nullptr);
+  ASSERT_EQ(callback_->promises.size(), 1);
+  EXPECT_TRUE(waiter->awaitingResume);
+  forwarder_->updateLargest(12, 3);
+
+  callback_->promises[0].complete(AbsoluteLocation{12, 2});
+  EXPECT_FALSE(forwarder_->largestReady().has_value());
+  EXPECT_EQ(waiter->joiningLocation, (AbsoluteLocation{12, 2}));
+  EXPECT_EQ(forwarder_->largest(), (AbsoluteLocation{12, 3}));
+}
+
+// Test: a SUBSCRIBE that arrives after an early object starts past it, so it
+// does not receive that object live. Its joining FETCH ends at the object,
+// while the subscriber that resumed earlier ends at the reply.
+TEST_F(MoQForwarderResumeTest, SubscriberAddedAfterEarlyObjectEndsAtIt) {
+  auto ok = startForwardUpdate(subscriber_, RequestID(2), true);
+  ASSERT_EQ(callback_->promises.size(), 1);
+  forwarder_->updateLargest(12, 3);
+
+  SubscribeRequest sub;
+  sub.fullTrackName = kFwdTestTrackName;
+  sub.requestID = RequestID(5);
+  sub.filter = LocationFilter::nextObject();
+  auto late = forwarder_->addSubscriber(
+      createMockSession()->sessionId(), sub, createMockConsumer());
+  ASSERT_NE(late, nullptr);
+  EXPECT_TRUE(late->awaitingResume);
+
+  callback_->promises[0].complete(AbsoluteLocation{12, 2});
+  executor_.drain();
+  EXPECT_EQ(late->subscribeOk().largest, (AbsoluteLocation{12, 3}));
+  EXPECT_EQ(late->joiningLocation, (AbsoluteLocation{12, 3}));
+  ASSERT_TRUE(ok.isReady());
+  EXPECT_EQ(okLargest(*std::move(ok).get()), (AbsoluteLocation{12, 2}));
+}
+
+// Test: a paused subscriber that resumes after an early object did not receive
+// it live, so its OK reports the object rather than the reply.
+TEST_F(MoQForwarderResumeTest, ResumeAfterEarlyObjectEndsAtIt) {
+  auto late = addPausedSubscriber(RequestID(5));
+  auto first = startForwardUpdate(subscriber_, RequestID(2), true);
+  ASSERT_EQ(callback_->promises.size(), 1);
+  forwarder_->updateLargest(12, 3);
+  auto second = startForwardUpdate(late, RequestID(6), true);
+  ASSERT_EQ(callback_->promises.size(), 1);
+
+  callback_->promises[0].complete(AbsoluteLocation{12, 2});
+  executor_.drain();
+  ASSERT_TRUE(first.isReady());
+  ASSERT_TRUE(second.isReady());
+  EXPECT_EQ(okLargest(*std::move(first).get()), (AbsoluteLocation{12, 2}));
+  EXPECT_EQ(okLargest(*std::move(second).get()), (AbsoluteLocation{12, 3}));
 }
 
 // Test: a callback that overrides only forwardChanged(fwd, forward) does not
