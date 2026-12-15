@@ -6,13 +6,13 @@
 
 #pragma once
 
+#include <folly/Function.h>
 #include <folly/container/F14Map.h>
 #include <folly/logging/xlog.h>
 #include <quic/common/events/QuicTimer.h>
 #include <moxygen/MoQFramer.h>
 #include <moxygen/events/MoQExecutor.h>
 #include <chrono>
-#include <functional>
 #include <memory>
 #include <optional>
 
@@ -22,7 +22,7 @@ namespace moxygen {
 class ObjectTimerCallback;
 
 // Callback type for session close functionality
-using StreamResetCallback = std::function<void(ResetStreamErrorCode)>;
+using StreamResetCallback = folly::Function<void(ResetStreamErrorCode)>;
 
 /*
  * Stream scoped delivery timeout manager used to track per object delivery

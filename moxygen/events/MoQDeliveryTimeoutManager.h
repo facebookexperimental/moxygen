@@ -6,10 +6,10 @@
 
 #pragma once
 
+#include <folly/Function.h>
 #include <folly/logging/xlog.h>
 #include <algorithm>
 #include <chrono>
-#include <functional>
 #include <optional>
 
 namespace moxygen {
@@ -25,7 +25,7 @@ class MoQDeliveryTimeoutManager {
  public:
   // Callback type invoked when effective timeout changes
   using OnChangeCallback =
-      std::function<void(std::optional<std::chrono::milliseconds>)>;
+      folly::Function<void(std::optional<std::chrono::milliseconds>)>;
 
   MoQDeliveryTimeoutManager() = default;
 

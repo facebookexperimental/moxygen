@@ -17,11 +17,13 @@ moxygen_add_library(moxygen_events_moq_delivery_timer
     moxygen_moq_framer
     mvfst::mvfst_common_events_quic_timer
     Folly::folly_container_f14_hash
+    Folly::folly_function
     Folly::folly_logging_logging
 )
 
 moxygen_add_library(moxygen_events_moq_delivery_timeout_manager
   EXPORTED_DEPS
+    Folly::folly_function
     Folly::folly_logging_logging
 )
 

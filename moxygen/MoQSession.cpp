@@ -6,6 +6,7 @@
 
 #include "moxygen/MoQSession.h"
 #include <folly/Chrono.h>
+#include <folly/Function.h>
 #include <folly/Random.h>
 #include <folly/concurrency/ProcessLocalUniqueId.h>
 #include <folly/container/F14Set.h>
@@ -5021,7 +5022,9 @@ class ObjectStreamCallback : public MoQObjectStreamCodec::ObjectCallback {
   using OnSubgroupResult =
       std::shared_ptr<MoQSession::SubscribeTrackReceiveState>;
 
-  using OnSubgroupFunc = std::function<OnSubgroupResult(
+  // The referenced callables are locals of dataStreamReadLoop, which
+  // outlive this object.
+  using OnSubgroupFunc = folly::FunctionRef<OnSubgroupResult(
       TrackAlias alias,
       uint64_t group,
       uint64_t subgroup,
@@ -5029,7 +5032,7 @@ class ObjectStreamCallback : public MoQObjectStreamCodec::ObjectCallback {
       const SubgroupOptions& options)>;
 
   using OnFetchFunc =
-      std::function<std::shared_ptr<MoQSession::FetchTrackReceiveState>(
+      folly::FunctionRef<std::shared_ptr<MoQSession::FetchTrackReceiveState>(
           RequestID requestID)>;
 
   ObjectStreamCallback(
@@ -5037,8 +5040,8 @@ class ObjectStreamCallback : public MoQObjectStreamCodec::ObjectCallback {
       OnSubgroupFunc onSubgroupFunc,
       OnFetchFunc onFetchFunc)
       : session_(session),
-        onSubgroupFunc_(std::move(onSubgroupFunc)),
-        onFetchFunc_(std::move(onFetchFunc)) {}
+        onSubgroupFunc_(onSubgroupFunc),
+        onFetchFunc_(onFetchFunc) {}
   ObjectStreamCallback(const ObjectStreamCallback&) = delete;
   ObjectStreamCallback& operator=(const ObjectStreamCallback&) = delete;
   ObjectStreamCallback(ObjectStreamCallback&&) = delete;
