@@ -10,6 +10,7 @@
 #include "moxygen/MoQSession.h"
 
 #include <folly/container/F14Set.h>
+#include <folly/futures/SharedPromise.h>
 #include <folly/hash/Hash.h>
 
 namespace moxygen {
@@ -58,8 +59,44 @@ class MoQForwarder : public TrackConsumer {
   void setLargest(AbsoluteLocation largest);
 
   std::optional<AbsoluteLocation> largest() {
+    applyFulfilledLargest();
     return largest_;
   }
+
+  // The source's Largest Object once it forwards again. Resuming subscribers
+  // wait until complete(). Destroying it completes it empty. complete() can
+  // run on any thread. Waiters resume on their own executor.
+  class LargestPromise {
+   public:
+    using State = folly::SharedPromise<std::optional<AbsoluteLocation>>;
+
+    // Empty: complete() does nothing.
+    LargestPromise() = default;
+    explicit LargestPromise(std::shared_ptr<State> state)
+        : state_(std::move(state)) {}
+    LargestPromise(LargestPromise&&) noexcept = default;
+    LargestPromise& operator=(LargestPromise&& other) noexcept {
+      if (this != &other) {
+        complete(std::nullopt);
+        state_ = std::move(other.state_);
+      }
+      return *this;
+    }
+    LargestPromise(const LargestPromise&) = delete;
+    LargestPromise& operator=(const LargestPromise&) = delete;
+    ~LargestPromise() {
+      complete(std::nullopt);
+    }
+
+    void complete(std::optional<AbsoluteLocation> largest) {
+      if (auto state = std::exchange(state_, nullptr)) {
+        state->setValue(largest);
+      }
+    }
+
+   private:
+    std::shared_ptr<State> state_;
+  };
 
   class Callback {
    public:
@@ -76,6 +113,14 @@ class MoQForwarder : public TrackConsumer {
       forwardChanged(fwd);
     }
     virtual void forwardChanged(MoQForwarder*) {}
+    // The forwarder calls this overload. largest is empty when forward is
+    // false. The default destroys it, so subscribers do not wait.
+    virtual void forwardChanged(
+        MoQForwarder* fwd,
+        bool forward,
+        LargestPromise /*largest*/) {
+      forwardChanged(fwd, forward);
+    }
     // This fires whenever an unseen NGR is received
     virtual void newGroupRequested(MoQForwarder*, uint64_t /*group*/) {}
     // Serve `fetch` into consumer->beginFill(fetch.requestID).
@@ -98,6 +143,16 @@ class MoQForwarder : public TrackConsumer {
   void setReplaceDuplicateSubscriptions(bool replace) {
     replaceDuplicateSubscriptions_ = replace;
   }
+
+  struct Subscriber;
+  // Ready when every pending LargestPromise completes, after which largest()
+  // includes their values. Empty when no promise is pending.
+  std::optional<folly::SemiFuture<folly::Unit>> largestReady();
+  // Ready once the forwarder sets joiningLocation for the resumes that were
+  // pending when `subscriber` started forwarding. Call it until it returns
+  // empty, because a resume that starts during the wait extends the batch.
+  std::optional<folly::SemiFuture<folly::Unit>> joiningLocationReady(
+      const Subscriber& subscriber);
 
   struct SubgroupIdentifier {
     uint64_t group;
@@ -130,6 +185,8 @@ class MoQForwarder : public TrackConsumer {
     // Deprecated: setExtensions now internally resolves group order
     void setPublisherGroupOrder(GroupOrder pubGroupOrder);
 
+    // Sets the Largest that SUBSCRIBE_OK reports, and resolves a Next Object or
+    // relative start against it again. Once per subscription, before the OK.
     void updateLargest(AbsoluteLocation largest);
 
     // Deprecated: track properties are now carried in extensions
@@ -151,7 +208,15 @@ class MoQForwarder : public TrackConsumer {
     void requestFill(
         RequestID fillRequestID,
         const FillParameters& fill,
-        std::optional<AbsoluteLocation> largest);
+        std::optional<AbsoluteLocation> largest) {
+      requestFill(fillRequestID, fill, largest, filter, priority);
+    }
+    void requestFill(
+        RequestID fillRequestID,
+        const FillParameters& fill,
+        std::optional<AbsoluteLocation> largest,
+        const LocationFilter& fillFilter,
+        uint8_t fillPriority);
 
     void unsubscribe(
         ResetStreamErrorCode /*code*/ =
@@ -174,7 +239,7 @@ class MoQForwarder : public TrackConsumer {
     RequestID requestID;
     SubscribeRange range;
     // What a fill inherits from the subscription.
-    LocationFilter filter{LocationFilter::nextObject()};
+    LocationFilter filter{LocationFilter::none()};
     uint8_t priority{kDefaultPriority};
     std::optional<GroupOrder> groupOrder;
     TrackRequestParameters params{FrameType::SUBSCRIBE};
@@ -189,9 +254,13 @@ class MoQForwarder : public TrackConsumer {
         tombstonedSubgroups;
     MoQForwarder* forwarder;
     bool shouldForward;
-    // Largest as of the last Forward State 0 -> 1 transition. A joining FETCH
-    // ends here so that it meets the subscription without a gap or overlap.
+    // Largest as of the last Forward State 0 -> 1 transition, raised to a
+    // pending resume's reply. A joining FETCH ends here so that it meets the
+    // subscription without a gap or overlap.
     std::optional<AbsoluteLocation> joiningLocation;
+    // True from when the subscriber starts forwarding during a pending resume
+    // until the forwarder applies the last pending reply.
+    bool awaitingResume{false};
     bool receivedPublishDone_{false};
 
     void detach() {
@@ -203,6 +272,9 @@ class MoQForwarder : public TrackConsumer {
     // firing forwardChanged when the count crosses zero.  Shared by
     // onPublishOk and requestUpdate.
     void updateForwardState(bool newForward);
+
+    // Resolves a Next Object or relative start against `largest`.
+    void resolveStart(std::optional<AbsoluteLocation> largest);
   };
 
   using SubscriberMap = folly::
@@ -230,7 +302,7 @@ class MoQForwarder : public TrackConsumer {
 
   folly::Expected<SubscribeRange, FetchError> resolveJoiningFetch(
       SessionId sessionId,
-      const JoiningFetch& joining) const;
+      const JoiningFetch& joining);
 
   // Gracefully drains a subscriber - forwards publishDone but doesn't reset
   // open subgroups. Calls removeSubscriber() if no subgroups are open.
@@ -408,6 +480,8 @@ class MoQForwarder : public TrackConsumer {
   };
 
   void addForwardingSubscriber();
+  // Also sets awaitingResume on `subscriber` while a resume's reply is pending.
+  void addForwardingSubscriber(Subscriber& subscriber);
 
   void removeForwardingSubscriber();
 
@@ -431,6 +505,12 @@ class MoQForwarder : public TrackConsumer {
   void checkAndFireOnEmpty();
 
   void drainSubscribers(const PublishDone& pubDone);
+
+  void fireForwardChanged(bool forward);
+
+  void applyFulfilledLargest();
+  // largestReady() without applying the fulfilled replies first.
+  std::optional<folly::SemiFuture<folly::Unit>> pendingResumesReady();
 
   // onEmpty may destroy this forwarder, so a live OnEmptyGuard defers it until
   // iteration unwinds; the outermost guard re-checks emptiness and fires once.
@@ -486,6 +566,13 @@ class MoQForwarder : public TrackConsumer {
       subgroups_;
   GroupOrder groupOrder_{GroupOrder::OldestFirst};
   std::optional<AbsoluteLocation> largest_;
+  struct PendingResume {
+    std::shared_ptr<LargestPromise::State> reply;
+    // largest_ when the resume started. A correct reply is not below it.
+    std::optional<AbsoluteLocation> largestBeforeResume;
+  };
+  // Removed once applied to largest_.
+  std::vector<PendingResume> pendingResumes_;
   Extensions extensions_;
   // The NEW_GROUP_REQUEST value most recently forwarded upstream; cleared when
   // the upstream Largest Group advances (indicating the request was fulfilled).
