@@ -8,9 +8,8 @@
 #include <moxygen/MoQVersions.h>
 
 #include <folly/Conv.h>
+#include <folly/Range.h>
 #include <folly/String.h>
-#include <folly/container/F14Map.h>
-#include <folly/container/F14Set.h>
 #include <folly/logging/xlog.h>
 
 namespace {
@@ -481,122 +480,106 @@ std::ostream& operator<<(std::ostream& os, const ObjectHeader& header) {
 
 //// Parameters ////
 
-// Frame type sets for parameter allowlist
-static const folly::F14FastSet<FrameType>& allowedFramesForAuthToken() {
-  static const folly::F14FastSet<FrameType> value = {
-      FrameType::PUBLISH,
-      FrameType::SUBSCRIBE,
-      FrameType::SUBSCRIBE_UPDATE,
-      FrameType::SUBSCRIBE_NAMESPACE,
-      FrameType::SUBSCRIBE_TRACKS,
-      FrameType::PUBLISH_NAMESPACE,
-      FrameType::TRACK_STATUS,
-      FrameType::FETCH};
-  return value;
-}
+using FrameTypes = folly::Range<const FrameType*>;
 
-static const folly::F14FastSet<FrameType>& allowedFramesForDeliveryTimeout() {
-  static const folly::F14FastSet<FrameType> value = {
-      FrameType::PUBLISH_OK, FrameType::SUBSCRIBE, FrameType::SUBSCRIBE_UPDATE};
-  return value;
-}
+// Frame types for parameter allowlist
+constexpr FrameType kAuthTokenFrames[] = {
+    FrameType::PUBLISH,
+    FrameType::SUBSCRIBE,
+    FrameType::SUBSCRIBE_UPDATE,
+    FrameType::SUBSCRIBE_NAMESPACE,
+    FrameType::SUBSCRIBE_TRACKS,
+    FrameType::PUBLISH_NAMESPACE,
+    FrameType::TRACK_STATUS,
+    FrameType::FETCH};
+
+constexpr FrameType kDeliveryTimeoutFrames[] = {
+    FrameType::PUBLISH_OK,
+    FrameType::SUBSCRIBE,
+    FrameType::SUBSCRIBE_UPDATE};
 
 // In v18+, key 0x02 is OBJECT_DELIVERY_TIMEOUT. REQUEST_OK is accepted at
 // parse time because PUBLISH_OK is encoded on the wire as REQUEST_OK; the
 // PUBLISH_OK conversion validates once the pending request resolves.
-static const folly::F14FastSet<FrameType>&
-allowedFramesForObjectDeliveryTimeoutV18() {
-  static const folly::F14FastSet<FrameType> value = {
-      FrameType::PUBLISH_OK,
-      FrameType::REQUEST_OK,
-      FrameType::SUBSCRIBE,
-      FrameType::REQUEST_UPDATE};
-  return value;
-}
+constexpr FrameType kObjectDeliveryTimeoutV18Frames[] = {
+    FrameType::PUBLISH_OK,
+    FrameType::REQUEST_OK,
+    FrameType::SUBSCRIBE,
+    FrameType::REQUEST_UPDATE};
 
-static const folly::F14FastSet<FrameType>&
-allowedFramesForSubscriberPriority() {
-  static const folly::F14FastSet<FrameType> value = {
-      FrameType::SUBSCRIBE,
-      FrameType::FETCH,
-      FrameType::SUBSCRIBE_UPDATE,
-      FrameType::PUBLISH_OK};
-  return value;
-}
+constexpr FrameType kSubscriberPriorityFrames[] = {
+    FrameType::SUBSCRIBE,
+    FrameType::FETCH,
+    FrameType::SUBSCRIBE_UPDATE,
+    FrameType::PUBLISH_OK};
 
-static const folly::F14FastSet<FrameType>&
-allowedFramesForSubscriptionFilter() {
-  static const folly::F14FastSet<FrameType> value = {
-      FrameType::SUBSCRIBE, FrameType::PUBLISH_OK, FrameType::SUBSCRIBE_UPDATE};
-  return value;
-}
+constexpr FrameType kSubscriptionFilterFrames[] = {
+    FrameType::SUBSCRIBE,
+    FrameType::PUBLISH_OK,
+    FrameType::SUBSCRIBE_UPDATE};
 
-static const folly::F14FastSet<FrameType>& allowedFramesForExpires() {
-  static const folly::F14FastSet<FrameType> value = {
-      FrameType::SUBSCRIBE_OK,
-      FrameType::PUBLISH,
-      FrameType::PUBLISH_OK,
-      FrameType::REQUEST_OK};
-  return value;
-}
+constexpr FrameType kExpiresFrames[] = {
+    FrameType::SUBSCRIBE_OK,
+    FrameType::PUBLISH,
+    FrameType::PUBLISH_OK,
+    FrameType::REQUEST_OK};
 
-static const folly::F14FastSet<FrameType>& allowedFramesForGroupOrder() {
-  static const folly::F14FastSet<FrameType> value = {
-      FrameType::SUBSCRIBE, FrameType::PUBLISH_OK, FrameType::FETCH};
-  return value;
-}
+constexpr FrameType kGroupOrderFrames[] = {
+    FrameType::SUBSCRIBE,
+    FrameType::PUBLISH_OK,
+    FrameType::FETCH};
 
-static const folly::F14FastSet<FrameType>& allowedFramesForLargestObject() {
-  static const folly::F14FastSet<FrameType> value = {
-      FrameType::SUBSCRIBE_OK, FrameType::PUBLISH, FrameType::REQUEST_OK};
-  return value;
-}
+constexpr FrameType kLargestObjectFrames[] = {
+    FrameType::SUBSCRIBE_OK,
+    FrameType::PUBLISH,
+    FrameType::REQUEST_OK};
 
-static const folly::F14FastSet<FrameType>& allowedFramesForForward() {
-  static const folly::F14FastSet<FrameType> value = {
-      FrameType::SUBSCRIBE,
-      FrameType::SUBSCRIBE_UPDATE,
-      FrameType::PUBLISH,
-      FrameType::PUBLISH_OK,
-      FrameType::SUBSCRIBE_NAMESPACE,
-      FrameType::SUBSCRIBE_TRACKS};
-  return value;
-}
+constexpr FrameType kForwardFrames[] = {
+    FrameType::SUBSCRIBE,
+    FrameType::SUBSCRIBE_UPDATE,
+    FrameType::PUBLISH,
+    FrameType::PUBLISH_OK,
+    FrameType::SUBSCRIBE_NAMESPACE,
+    FrameType::SUBSCRIBE_TRACKS};
 
 // REQUEST_OK is accepted at parse time because PUBLISH_OK is encoded on the
 // wire as REQUEST_OK; validateRequestOkParams rejects it on other responses.
-static const folly::F14FastSet<FrameType>& allowedFramesForNewGroupRequest() {
-  static const folly::F14FastSet<FrameType> value = {
-      FrameType::SUBSCRIBE,
-      FrameType::REQUEST_UPDATE,
-      FrameType::PUBLISH_OK,
-      FrameType::REQUEST_OK};
-  return value;
-}
+constexpr FrameType kNewGroupRequestFrames[] = {
+    FrameType::SUBSCRIBE,
+    FrameType::REQUEST_UPDATE,
+    FrameType::PUBLISH_OK,
+    FrameType::REQUEST_OK};
 
 // v18+ SUBGROUP_DELIVERY_TIMEOUT (0x06): MAY appear in PUBLISH_OK,
 // SUBSCRIBE, or REQUEST_UPDATE.
-static const folly::F14FastSet<FrameType>&
-allowedFramesForSubgroupDeliveryTimeout() {
-  static const folly::F14FastSet<FrameType> value = {
-      FrameType::PUBLISH_OK,
-      FrameType::REQUEST_OK,
-      FrameType::SUBSCRIBE,
-      FrameType::REQUEST_UPDATE};
-  return value;
-}
+constexpr FrameType kSubgroupDeliveryTimeoutFrames[] = {
+    FrameType::PUBLISH_OK,
+    FrameType::REQUEST_OK,
+    FrameType::SUBSCRIBE,
+    FrameType::REQUEST_UPDATE};
 
 // v18+ FILL_TIMEOUT (0x0A): MAY appear in FETCH only.
-static const folly::F14FastSet<FrameType>& allowedFramesForFillTimeout() {
-  static const folly::F14FastSet<FrameType> value = {FrameType::FETCH};
-  return value;
-}
+constexpr FrameType kFillTimeoutFrames[] = {FrameType::FETCH};
 
 // v18+ TRACK_NAMESPACE_PREFIX (0x34): MAY appear in REQUEST_UPDATE only.
-static const folly::F14FastSet<FrameType>&
-allowedFramesForTrackNamespacePrefix() {
-  static const folly::F14FastSet<FrameType> value = {FrameType::REQUEST_UPDATE};
-  return value;
+constexpr FrameType kTrackNamespacePrefixFrames[] = {FrameType::REQUEST_UPDATE};
+
+// v22+ FILL_PARAMETERS (0x23): MAY appear in SUBSCRIBE or REQUEST_UPDATE.
+constexpr FrameType kFillParametersFrames[] = {
+    FrameType::SUBSCRIBE,
+    FrameType::REQUEST_UPDATE};
+
+// v22+ INCLUDE_PROPERTIES (0x35): MAY appear in SUBSCRIBE, TRACK_STATUS,
+// FETCH, or SUBSCRIBE_TRACKS.
+constexpr FrameType kIncludePropertiesFrames[] = {
+    FrameType::SUBSCRIBE,
+    FrameType::TRACK_STATUS,
+    FrameType::FETCH,
+    FrameType::SUBSCRIBE_TRACKS};
+
+static bool containsFrameType(FrameTypes frameTypes, FrameType frameType) {
+  return std::find(frameTypes.begin(), frameTypes.end(), frameType) !=
+      frameTypes.end();
 }
 
 static bool isLegacyPublishOkSubscriptionParameter(TrackRequestParamKey key) {
@@ -641,60 +624,56 @@ bool isPublishSubscriptionParameter(TrackRequestParamKey key) {
   }
 }
 
-// Allowlist mapping: TrackRequestParamKey -> set of allowed FrameTypes
-// Empty set means allowed for all frame types
-static const folly::
-    F14FastMap<TrackRequestParamKey, folly::F14FastSet<FrameType>>&
-    paramAllowlist() {
-  static const folly::
-      F14FastMap<TrackRequestParamKey, folly::F14FastSet<FrameType>>
-          value = {
-              {TrackRequestParamKey::AUTHORIZATION_TOKEN,
-               allowedFramesForAuthToken()},
-              {TrackRequestParamKey::DELIVERY_TIMEOUT,
-               allowedFramesForDeliveryTimeout()},
-              {TrackRequestParamKey::MAX_CACHE_DURATION, {}},
-              {TrackRequestParamKey::PUBLISHER_PRIORITY, {}},
-              {TrackRequestParamKey::SUBSCRIBER_PRIORITY,
-               allowedFramesForSubscriberPriority()},
-              {TrackRequestParamKey::SUBSCRIPTION_FILTER,
-               allowedFramesForSubscriptionFilter()},
-              {TrackRequestParamKey::EXPIRES, allowedFramesForExpires()},
-              {TrackRequestParamKey::GROUP_ORDER, allowedFramesForGroupOrder()},
-              {TrackRequestParamKey::LARGEST_OBJECT,
-               allowedFramesForLargestObject()},
-              {TrackRequestParamKey::FORWARD, allowedFramesForForward()},
-              {TrackRequestParamKey::NEW_GROUP_REQUEST,
-               allowedFramesForNewGroupRequest()},
-              {TrackRequestParamKey::SUBGROUP_DELIVERY_TIMEOUT,
-               allowedFramesForSubgroupDeliveryTimeout()},
-              {TrackRequestParamKey::FILL_TIMEOUT,
-               allowedFramesForFillTimeout()},
-              {TrackRequestParamKey::TRACK_NAMESPACE_PREFIX,
-               allowedFramesForTrackNamespacePrefix()},
-              // v22+ FILL_PARAMETERS (0x23): MAY appear in SUBSCRIBE or
-              // REQUEST_UPDATE.
-              {TrackRequestParamKey::FILL_PARAMETERS,
-               {FrameType::SUBSCRIBE, FrameType::REQUEST_UPDATE}},
-              // v22+ INCLUDE_PROPERTIES (0x35): MAY appear in SUBSCRIBE,
-              // TRACK_STATUS, FETCH, or SUBSCRIBE_TRACKS.
-              {TrackRequestParamKey::INCLUDE_PROPERTIES,
-               {FrameType::SUBSCRIBE,
-                FrameType::TRACK_STATUS,
-                FrameType::FETCH,
-                FrameType::SUBSCRIBE_TRACKS}},
-          };
-  return value;
+// Allowlist mapping: TrackRequestParamKey -> allowed FrameTypes. An empty
+// range means allowed for all frame types; std::nullopt means unknown key.
+static std::optional<FrameTypes> allowedFrameTypes(TrackRequestParamKey key) {
+  using K = TrackRequestParamKey;
+  switch (key) {
+    case K::AUTHORIZATION_TOKEN:
+      return folly::range(kAuthTokenFrames);
+    case K::DELIVERY_TIMEOUT:
+      return folly::range(kDeliveryTimeoutFrames);
+    case K::MAX_CACHE_DURATION:
+    case K::PUBLISHER_PRIORITY:
+      return FrameTypes();
+    case K::SUBSCRIBER_PRIORITY:
+      return folly::range(kSubscriberPriorityFrames);
+    case K::SUBSCRIPTION_FILTER:
+      return folly::range(kSubscriptionFilterFrames);
+    case K::EXPIRES:
+      return folly::range(kExpiresFrames);
+    case K::GROUP_ORDER:
+      return folly::range(kGroupOrderFrames);
+    case K::LARGEST_OBJECT:
+      return folly::range(kLargestObjectFrames);
+    case K::FORWARD:
+      return folly::range(kForwardFrames);
+    case K::NEW_GROUP_REQUEST:
+      return folly::range(kNewGroupRequestFrames);
+    case K::SUBGROUP_DELIVERY_TIMEOUT:
+      return folly::range(kSubgroupDeliveryTimeoutFrames);
+    case K::FILL_TIMEOUT:
+      return folly::range(kFillTimeoutFrames);
+    case K::TRACK_NAMESPACE_PREFIX:
+      return folly::range(kTrackNamespacePrefixFrames);
+    case K::FILL_PARAMETERS:
+      return folly::range(kFillParametersFrames);
+    case K::INCLUDE_PROPERTIES:
+      return folly::range(kIncludePropertiesFrames);
+  }
+  return std::nullopt;
 }
 
 // Frame types that allow all parameters (no validation)
-static const folly::F14FastSet<FrameType>& allowAllParamsFrameTypes() {
-  static const folly::F14FastSet<FrameType> value = {
-      FrameType::CLIENT_SETUP,
-      FrameType::SERVER_SETUP,
-      FrameType::SETUP,
-  };
-  return value;
+static bool allowsAllParams(FrameType frameType) {
+  switch (frameType) {
+    case FrameType::CLIENT_SETUP:
+    case FrameType::SERVER_SETUP:
+    case FrameType::SETUP:
+      return true;
+    default:
+      return false;
+  }
 }
 
 // Parameter keys introduced in draft 18 that reuse no earlier key value. They
@@ -724,12 +703,12 @@ bool Parameters::isKnownParamKey(uint64_t key, uint64_t majorVersion) {
   if (majorVersion < 22 && isV22OnlyParamKey(typedKey)) {
     return false;
   }
-  return paramAllowlist().find(typedKey) != paramAllowlist().end();
+  return allowedFrameTypes(typedKey).has_value();
 }
 
 bool Parameters::isParamAllowed(TrackRequestParamKey key) const {
   // Setup frame types allow all parameters
-  if (allowAllParamsFrameTypes().contains(frameType_)) {
+  if (allowsAllParams(frameType_)) {
     return true;
   }
 
@@ -755,7 +734,8 @@ bool Parameters::isParamAllowed(TrackRequestParamKey key) const {
   }
   if (key == TrackRequestParamKey::OBJECT_DELIVERY_TIMEOUT &&
       majorVersion_.has_value() && *majorVersion_ >= 18) {
-    return allowedFramesForObjectDeliveryTimeoutV18().contains(frameType_);
+    return containsFrameType(
+        folly::range(kObjectDeliveryTimeoutV18Frames), frameType_);
   }
 
   // Version-specific restrictions for track property params
@@ -801,20 +781,15 @@ bool Parameters::isParamAllowed(TrackRequestParamKey key) const {
     return isLocationFilterAllowedV22(frameType_);
   }
 
-  auto it = paramAllowlist().find(key);
-  if (it == paramAllowlist().end()) {
+  const auto frameTypes = allowedFrameTypes(key);
+  if (!frameTypes) {
     // The wire parser rejects unknown keys (isKnownParamKey); local callers
     // may still carry application-defined ones.
     return true;
   }
 
-  const auto& allowedFrameTypes = it->second;
-  if (allowedFrameTypes.empty()) {
-    // Empty set means allowed for all frame types
-    return true;
-  }
-
-  return allowedFrameTypes.contains(frameType_);
+  // Empty range means allowed for all frame types
+  return frameTypes->empty() || containsFrameType(*frameTypes, frameType_);
 }
 
 Extensions noExtensions() {

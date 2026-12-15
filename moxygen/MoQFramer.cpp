@@ -171,7 +171,10 @@ bool satisfiesMessageParameterRules(
     return true;
   }
   const auto majorVersion = moxygen::getDraftMajorVersion(version);
-  folly::F14FastMap<uint64_t, size_t> counts;
+  std::vector<uint64_t> seenKeys;
+  const auto isSeen = [&](uint64_t key) {
+    return std::find(seenKeys.begin(), seenKeys.end(), key) != seenKeys.end();
+  };
   for (const auto& parameter : parameters) {
     if (moxygen::Parameters::isKnownParamKey(parameter.key, majorVersion)) {
       continue;
@@ -192,12 +195,14 @@ bool satisfiesMessageParameterRules(
         return false;
       }
     }
-    if (++counts[parameter.key] > 1 && !rule->repeatable) {
+    if (!isSeen(parameter.key)) {
+      seenKeys.push_back(parameter.key);
+    } else if (!rule->repeatable) {
       return false;
     }
   }
   for (const auto& [key, rule] : *extensions) {
-    const bool isMissing = counts.count(key) == 0;
+    const bool isMissing = !isSeen(key);
     const bool isRequired = std::find(
                                 rule.requiredFrames.begin(),
                                 rule.requiredFrames.end(),
