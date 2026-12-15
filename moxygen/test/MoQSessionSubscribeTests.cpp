@@ -2178,6 +2178,51 @@ CO_TEST_P_X(MoQSessionTest, SubscribeCallerCancelledBeforeSubscribeOk) {
   clientSession_->close(SessionCloseErrorCode::NO_ERROR);
 }
 
+CO_TEST_P_X(MoQSessionTest, SubscribeCallerCancelledBeforeRequestTimeout) {
+  co_await setupMoQSession();
+  MoQSettings moqSettings;
+  moqSettings.requestTimeout = std::chrono::milliseconds(100);
+  clientSession_->setMoqSettings(moqSettings);
+
+  folly::coro::Baton serverSawSubscribe;
+  folly::coro::Baton releaseHandler;
+  std::shared_ptr<MockSubscriptionHandle> serverHandle;
+  EXPECT_CALL(*serverPublisher, subscribe(_, _))
+      .WillOnce([&](auto sub, auto /*pub*/) -> TaskSubscribeResult {
+        serverSawSubscribe.post();
+        co_await releaseHandler;
+        serverHandle = makeSubscribeOkResult(sub);
+        EXPECT_CALL(*serverHandle, unsubscribe(testing::_))
+            .Times(testing::AnyNumber());
+        co_return serverHandle;
+      });
+
+  folly::CancellationSource cancelSource;
+  auto subscribeFut =
+      folly::coro::co_withExecutor(
+          &eventBase_,
+          folly::coro::co_withCancellation(
+              cancelSource.getToken(),
+              clientSession_->subscribe(
+                  getSubscribe(kTestTrackName), subscribeCallback_)))
+          .start()
+          .via(&eventBase_);
+  co_await serverSawSubscribe;
+
+  // The caller's cancellation, not the armed deadline, ends the request.
+  cancelSource.requestCancellation();
+  EXPECT_THROW(co_await std::move(subscribeFut), folly::OperationCancelled);
+  co_await folly::coro::sleep(std::chrono::milliseconds(200));
+  releaseHandler.post();
+  co_await folly::coro::sleep(std::chrono::milliseconds(50));
+
+  EXPECT_FALSE(clientSession_->isClosed());
+  if (serverHandle) {
+    testing::Mock::VerifyAndClearExpectations(serverHandle.get());
+  }
+  clientSession_->close(SessionCloseErrorCode::NO_ERROR);
+}
+
 // Y's caller is cancelled from inside X's SUBSCRIBE_OK processing while Y's
 // own SUBSCRIBE_OK is already queued behind it (same control-stream read
 // before draft 18, an already-scheduled bidi read on draft 18). Y's

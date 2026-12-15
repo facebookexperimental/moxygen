@@ -2380,6 +2380,52 @@ CO_TEST_P_X(MoQSessionTest, FetchCallerCancelledBeforeFetchOk) {
   clientSession_->close(SessionCloseErrorCode::NO_ERROR);
 }
 
+CO_TEST_P_X(MoQSessionTest, FetchCallerCancelledBeforeRequestTimeout) {
+  co_await setupMoQSession();
+  MoQSettings moqSettings;
+  moqSettings.requestTimeout = std::chrono::milliseconds(100);
+  clientSession_->setMoqSettings(moqSettings);
+
+  folly::coro::Baton serverSawFetch;
+  folly::coro::Baton releaseHandler;
+  std::shared_ptr<MockFetchHandle> serverHandle;
+  EXPECT_CALL(*serverPublisher, fetch(_, _))
+      .WillOnce([&](Fetch fetch, auto /*pub*/) -> TaskFetchResult {
+        serverSawFetch.post();
+        co_await releaseHandler;
+        serverHandle = makeFetchOkResult(fetch, AbsoluteLocation{0, 0});
+        EXPECT_CALL(*serverHandle, fetchCancel(testing::_))
+            .Times(testing::AnyNumber());
+        co_return serverHandle;
+      });
+
+  auto consumer = std::make_shared<testing::StrictMock<MockFetchConsumer>>();
+  EXPECT_CALL(*consumer, reset(ResetStreamErrorCode::CANCELLED));
+  folly::CancellationSource cancelSource;
+  auto fetchFut = folly::coro::co_withExecutor(
+                      &eventBase_,
+                      folly::coro::co_withCancellation(
+                          cancelSource.getToken(),
+                          clientSession_->fetch(
+                              getFetch({0, 0}, {0, 1}), std::move(consumer))))
+                      .start()
+                      .via(&eventBase_);
+  co_await serverSawFetch;
+
+  // The caller's cancellation, not the armed deadline, ends the request.
+  cancelSource.requestCancellation();
+  EXPECT_THROW(co_await std::move(fetchFut), folly::OperationCancelled);
+  co_await folly::coro::sleep(std::chrono::milliseconds(200));
+  releaseHandler.post();
+  co_await folly::coro::sleep(std::chrono::milliseconds(50));
+
+  EXPECT_FALSE(clientSession_->isClosed());
+  if (serverHandle) {
+    testing::Mock::VerifyAndClearExpectations(serverHandle.get());
+  }
+  clientSession_->close(SessionCloseErrorCode::NO_ERROR);
+}
+
 CO_TEST_P_X(MoQSessionTest, FetchTimesOutBeforeFetchOk) {
   co_await setupMoQSession();
   int publisherBegins = 0;

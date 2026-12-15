@@ -11,8 +11,8 @@
 #include <folly/concurrency/ProcessLocalUniqueId.h>
 #include <folly/coro/Baton.h>
 #include <folly/coro/Collect.h>
-#include <folly/coro/FutureUtil.h>
 #include <folly/coro/SharedPromise.h>
+#include <folly/futures/Future.h>
 #include <quic/common/CircularDeque.h>
 #include <quic/priority/HTTPPriorityQueue.h>
 #include <moxygen/BidiStreamControl.h>
@@ -1527,6 +1527,82 @@ folly::CancellationToken mergeTokens(
     folly::CancellationToken a,
     folly::CancellationToken b) {
   return folly::cancellation_token_merge(std::move(a), std::move(b));
+}
+
+// Arms the folly::futures::sleep that folly::coro::timeout uses, without a
+// timeout() instantiation per awaited type. Await with
+// co_withCancellation(token(), ...); timeoutError() is then what timeout()
+// would have completed with instead of the awaited result.
+class RequestDeadline {
+ public:
+  // No deadline when limit is std::nullopt.
+  RequestDeadline(
+      folly::CancellationToken parent,
+      std::optional<std::chrono::milliseconds> limit);
+  RequestDeadline(const RequestDeadline&) = delete;
+  RequestDeadline& operator=(const RequestDeadline&) = delete;
+  ~RequestDeadline();
+
+  const folly::CancellationToken& token() const {
+    return token_;
+  }
+
+  // Empty unless the deadline, not the parent token, ended the wait.
+  folly::exception_wrapper timeoutError() const;
+
+ private:
+  // Shared with the sleep's continuation, which can still run on the
+  // Timekeeper thread after the deadline is destroyed.
+  struct Expiry {
+    folly::CancellationSource source;
+    folly::exception_wrapper error;
+  };
+
+  folly::CancellationToken parent_;
+  folly::CancellationToken token_;
+  std::shared_ptr<Expiry> expiry_;
+  folly::Future<folly::Unit> sleep_{folly::Future<folly::Unit>::makeEmpty()};
+};
+
+RequestDeadline::RequestDeadline(
+    folly::CancellationToken parent,
+    std::optional<std::chrono::milliseconds> limit)
+    : parent_(std::move(parent)), token_(parent_) {
+  if (!limit) {
+    return;
+  }
+  expiry_ = std::make_shared<Expiry>();
+  token_ = mergeTokens(parent_, expiry_->source.getToken());
+  sleep_ = folly::futures::sleep(*limit).toUnsafeFuture().thenTry(
+      [expiry = expiry_](folly::Try<folly::Unit>&& slept) {
+        expiry->error = slept.hasException()
+            ? std::move(slept.exception())
+            : folly::make_exception_wrapper<folly::FutureTimeout>();
+        expiry->source.requestCancellation();
+      });
+}
+
+RequestDeadline::~RequestDeadline() {
+  if (sleep_.valid()) {
+    sleep_.cancel();
+  }
+}
+
+folly::exception_wrapper RequestDeadline::timeoutError() const {
+  if (!expiry_ || !expiry_->source.isCancellationRequested() ||
+      parent_.isCancellationRequested()) {
+    return {};
+  }
+  return expiry_->error;
+}
+
+// A requestTimeout of 0 means no deadline.
+std::optional<std::chrono::milliseconds> requestLimit(
+    const MoQSettings& settings) {
+  if (settings.requestTimeout > std::chrono::milliseconds::zero()) {
+    return settings.requestTimeout;
+  }
+  return std::nullopt;
 }
 
 } // namespace
@@ -4255,12 +4331,14 @@ folly::coro::Task<Setup> MoQSession::awaitPeerSetup() {
   auto deletedToken = cancellationSource_.getToken();
   auto token = co_await folly::coro::co_current_cancellation_token;
   auto mergeToken = mergeTokens(deletedToken, token);
-  auto serverSetup = co_await co_awaitTry(co_withCancellation(
-      mergeToken,
-      folly::coro::timeout(
-          std::move(setupFuture_), moqSettings_.setupTimeout)));
+  RequestDeadline deadline(mergeToken, moqSettings_.setupTimeout);
+  auto serverSetup = co_await co_awaitTry(
+      co_withCancellation(deadline.token(), std::move(setupFuture_)));
   if (mergeToken.isCancellationRequested()) {
     co_yield folly::coro::co_stopped_may_throw;
+  }
+  if (auto timedOut = deadline.timeoutError()) {
+    serverSetup.emplaceException(std::move(timedOut));
   }
   if (serverSetup.hasException()) {
     close(SessionCloseErrorCode::VERSION_NEGOTIATION_FAILED);
@@ -5624,10 +5702,11 @@ folly::coro::Task<void> MoQSession::dataStreamReadLoop(
           // exits.
           auto waiter = std::make_unique<AliasWaiter>(*this, deferredAlias);
           bufferedSubgroups_[deferredAlias].push_back(*waiter);
-          auto waitRes = co_await co_awaitTry(co_withCancellation(
-              mergedToken,
-              waiter->baton.wait(moqSettings_.unknownAliasTimeout)));
-          if (waitRes.hasException()) {
+          RequestDeadline deadline(
+              mergedToken, moqSettings_.unknownAliasTimeout);
+          auto waitRes = co_await co_awaitTry(
+              co_withCancellation(deadline.token(), waiter->baton.wait()));
+          if (waitRes.hasException() || deadline.timeoutError()) {
             XLOG(ERR) << "Timed out waiting for subscription state id=" << id
                       << " sess=" << this;
             break;
@@ -8025,12 +8104,13 @@ folly::coro::Task<Publisher::SubscribeResult> MoQSession::subscribe(
                 std::move(fillConsumer))))
         .startInlineUnsafe();
   }
-  const auto limit = moqSettings_.requestTimeout;
-  auto reply = limit > std::chrono::milliseconds::zero()
-      ? folly::coro::toTask(
-            folly::coro::timeout(trackReceiveState->subscribeFuture(), limit))
-      : folly::coro::toTask(trackReceiveState->subscribeFuture());
-  auto subscribeResultTry = co_await co_awaitTry(std::move(reply));
+  const auto& token = co_await folly::coro::co_current_cancellation_token;
+  RequestDeadline deadline(token, requestLimit(moqSettings_));
+  auto subscribeResultTry = co_await co_awaitTry(co_withCancellation(
+      deadline.token(), trackReceiveState->subscribeFuture()));
+  if (auto timedOut = deadline.timeoutError()) {
+    subscribeResultTry.emplaceException(std::move(timedOut));
+  }
   if (subscribeResultTry.tryGetExceptionObject<folly::FutureTimeout>()) {
     endUnopenedFill(reqID);
     SubscribeError subscribeError = {
@@ -8588,14 +8668,12 @@ folly::coro::Task<Publisher::FetchResult> MoQSession::fetch(
       trackReceiveState->getRequestID(),
       PendingRequestState::makeFetch(trackReceiveState));
   auto cancelGuard = cancelOnExit(reqID);
-  auto reply = trackReceiveState->fetchFuture();
-  const auto limit = moqSettings_.requestTimeout;
-  folly::Try<FetchTrackReceiveState::FetchResult> fetchResultTry;
-  if (limit > std::chrono::milliseconds::zero()) {
-    fetchResultTry =
-        co_await co_awaitTry(folly::coro::timeout(std::move(reply), limit));
-  } else {
-    fetchResultTry = co_await co_awaitTry(std::move(reply));
+  const auto& token = co_await folly::coro::co_current_cancellation_token;
+  RequestDeadline deadline(token, requestLimit(moqSettings_));
+  auto fetchResultTry = co_await co_awaitTry(
+      co_withCancellation(deadline.token(), trackReceiveState->fetchFuture()));
+  if (auto timedOut = deadline.timeoutError()) {
+    fetchResultTry.emplaceException(std::move(timedOut));
   }
   if (fetchResultTry.tryGetExceptionObject<folly::FutureTimeout>()) {
     trackReceiveState->dropFetchCallback();
