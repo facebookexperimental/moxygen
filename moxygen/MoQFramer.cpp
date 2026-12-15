@@ -310,18 +310,32 @@ validateDeliveryTimeoutExtension(
   return folly::unit;
 }
 
-std::vector<moxygen::Parameter> sortParamsByKey(
-    std::vector<moxygen::Parameter> params) {
-  std::stable_sort(
-      params.begin(),
-      params.end(),
-      [](const moxygen::Parameter& a, const moxygen::Parameter& b) {
-        return a.key < b.key;
-      });
-  return params;
+// (key, position) pairs sort into ascending keys with equal keys kept in input
+// order, the order delta-encoded key/value blocks go on the wire.
+using KeyOrder = std::vector<std::pair<uint64_t, uint64_t>>;
+
+KeyOrder sortedKeyOrder(KeyOrder order) {
+  std::sort(order.begin(), order.end());
+  return order;
 }
 
-std::vector<moxygen::Parameter> mergeAndSortParams(
+KeyOrder keyOrder(const std::vector<moxygen::Parameter>& params) {
+  KeyOrder order(params.size());
+  for (uint64_t i = 0; i < params.size(); ++i) {
+    order[i] = {params[i].key, i};
+  }
+  return sortedKeyOrder(std::move(order));
+}
+
+KeyOrder keyOrder(const std::vector<moxygen::Extension>& extensions) {
+  KeyOrder order(extensions.size());
+  for (uint64_t i = 0; i < extensions.size(); ++i) {
+    order[i] = {extensions[i].type, i};
+  }
+  return sortedKeyOrder(std::move(order));
+}
+
+std::vector<moxygen::Parameter> mergeParams(
     const std::vector<moxygen::Parameter>& requestSpecificParams,
     const moxygen::Parameters& params) {
   std::vector<moxygen::Parameter> allParams;
@@ -334,7 +348,7 @@ std::vector<moxygen::Parameter> mergeAndSortParams(
     allParams.push_back(param);
   }
 
-  return sortParamsByKey(std::move(allParams));
+  return allParams;
 }
 
 bool isPublishOkRequestSpecificParam(
@@ -454,17 +468,6 @@ std::vector<moxygen::Parameter> getPublishOkRequestSpecificParams(
   }
 
   return requestSpecificParams;
-}
-
-std::vector<moxygen::Extension> sortExtensionsByType(
-    std::vector<moxygen::Extension> extensions) {
-  std::sort(
-      extensions.begin(),
-      extensions.end(),
-      [](const moxygen::Extension& a, const moxygen::Extension& b) {
-        return a.type < b.type;
-      });
-  return extensions;
 }
 
 // Helper for delta decoding with overflow check.
@@ -3983,25 +3986,24 @@ WriteResult writeSetup(
   }
   auto sizePtr = writer.writeFrameHeader(writeBuf, frameType, error);
 
-  // Collect params that should be included
-  std::vector<Parameter> filteredParams;
-  for (const auto& param : setup.params) {
-    if (includeSetupParam(version, param.key)) {
-      filteredParams.push_back(param);
+  KeyOrder order;
+  for (uint64_t i = 0; i < setup.params.size(); ++i) {
+    const auto key = setup.params.at(i).key;
+    if (includeSetupParam(version, key)) {
+      order.emplace_back(key, i);
     }
   }
-
-  // Sort params by key for delta encoding
-  filteredParams = sortParamsByKey(std::move(filteredParams));
+  order = sortedKeyOrder(std::move(order));
 
   // Draft-17 removed the Number-of-Options field; options span the rest of
   // the message length. Older drafts still carry an explicit count.
   if (getDraftMajorVersion(version) < 17) {
-    writer.writeVarint(writeBuf, filteredParams.size(), size, error);
+    writer.writeVarint(writeBuf, order.size(), size, error);
   }
 
   uint64_t previousKey = 0;
-  for (const auto& param : filteredParams) {
+  for (const auto& keyAndPosition : order) {
+    const auto& param = setup.params.at(keyAndPosition.second);
     auto keyToWrite = param.key - previousKey;
     previousKey = param.key;
     writer.writeVarint(writeBuf, keyToWrite, size, error);
@@ -4155,11 +4157,9 @@ void MoQFrameWriter::writeKeyValuePairs(
     const std::vector<Extension>& extensions,
     size_t& size,
     bool& error) const noexcept {
-  // Sort extensions by type for delta encoding
-  auto sortedExtensions = sortExtensionsByType(extensions);
-
   uint64_t previousType = 0;
-  for (const auto& ext : sortedExtensions) {
+  for (const auto& typeAndPosition : keyOrder(extensions)) {
+    const auto& ext = extensions[typeAndPosition.second];
     // Delta encode type
     uint64_t typeToWrite = ext.type - previousType;
     previousType = ext.type;
@@ -4223,10 +4223,11 @@ void MoQFrameWriter::writeExtensions(
         blockBuf, extensions.getImmutableExtensions(), blockSize, error);
   };
 
-  auto sortedMutable = sortExtensionsByType(extensions.getMutableExtensions());
+  const auto& mutableExtensions = extensions.getMutableExtensions();
   uint64_t previousType = 0;
   bool containerPlaced = false;
-  for (const auto& ext : sortedMutable) {
+  for (const auto& typeAndPosition : keyOrder(mutableExtensions)) {
+    const auto& ext = mutableExtensions[typeAndPosition.second];
     // Do we need to prepend immutable before going further?
     if (hasImmutableBlob && !containerPlaced &&
         ext.type > kImmutableExtensionType) {
@@ -4289,12 +4290,10 @@ size_t MoQFrameWriter::calculateExtensionVectorSize(
     return 0;
   }
 
-  // Sort and compute delta-encoded type sizes to match what
-  // writeKeyValuePairs actually writes.
-  auto sortedExtensions = sortExtensionsByType(extensions);
-
+  // Compute delta-encoded type sizes in the order writeKeyValuePairs writes.
   uint64_t previousType = 0;
-  for (const auto& ext : sortedExtensions) {
+  for (const auto& typeAndPosition : keyOrder(extensions)) {
+    const auto& ext = extensions[typeAndPosition.second];
     uint64_t typeToSize = ext.type - previousType;
     previousType = ext.type;
     size += getVarintSize(typeToSize, error);
@@ -4347,7 +4346,7 @@ void MoQFrameWriter::writeTrackRequestParams(
               (majorVersion < 22 || param.asUint64 > 1);
         });
   };
-  auto allParams = mergeAndSortParams(requestSpecificParams, params);
+  const auto allParams = mergeParams(requestSpecificParams, params);
   if (includePropertiesIsInvalid(allParams) ||
       containsInvalidMessageParameterExtension(
           allParams,
@@ -4368,7 +4367,8 @@ void MoQFrameWriter::writeTrackRequestParams(
       writeBuf, params.size() + requestSpecificParams.size(), size, error);
 
   uint64_t previousKey = 0;
-  for (const auto& param : allParams) {
+  for (const auto& keyAndPosition : keyOrder(allParams)) {
+    const auto& param = allParams[keyAndPosition.second];
     writeVarint(writeBuf, param.key - previousKey, size, error);
     previousKey = param.key;
     writeParamValue(writeBuf, param, size, error);
