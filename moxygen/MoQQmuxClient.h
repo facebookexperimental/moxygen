@@ -31,11 +31,62 @@ class QmuxTransportFactory {
       const std::vector<std::string>& alpns) = 0;
 };
 
-// MoQClient that runs the MoQ session over a QMUX-on-TCP transport instead of
-// QUIC.  The base WebTransport surface that MoQSession programs against is
+// MoQ client that runs the MoQ session over a QMUX-on-TCP transport instead
+// of QUIC.  The base WebTransport surface that MoQSession programs against is
 // satisfied by QmuxSession (which is-a WebTransport via WtSessionBase), so no
 // changes to MoQSession itself are required.
-class MoQQmuxClient : public MoQClientBase {
+//
+// This base runs the session over a connected transport; subclasses decide
+// where that transport comes from.
+class MoQQmuxClientBase : public MoQClientBase {
+ public:
+  ~MoQQmuxClientBase() override;
+
+  // Returns the underlying byte-stream transport carrying the QMUX session, or
+  // nullptr when the transport does not expose a folly::AsyncTransport.
+  folly::AsyncTransport* getUnderlyingTransport() const;
+
+ protected:
+  MoQQmuxClientBase(std::shared_ptr<MoQExecutor> exec, proxygen::URL url)
+      : MoQClientBase(std::move(exec), std::move(url)) {}
+
+  MoQQmuxClientBase(
+      std::shared_ptr<MoQExecutor> exec,
+      proxygen::URL url,
+      SessionFactory sessionFactory)
+      : MoQClientBase(
+            std::move(exec),
+            std::move(url),
+            std::move(sessionFactory)) {}
+
+  // Runs the QMUX handshake and then MoQ SETUP over `transport`.
+  // `connectTimeout` is the whole connect budget, counted from `connectStart`.
+  // A null `transport` fails the returned Task with std::logic_error.
+  folly::coro::Task<void> setupOverTransport(
+      std::unique_ptr<proxygen::qmux::QmuxTransport> transport,
+      std::optional<std::string> negotiatedProtocol,
+      std::chrono::steady_clock::time_point connectStart,
+      std::chrono::milliseconds connectTimeout,
+      std::shared_ptr<Publisher> publishHandler,
+      std::shared_ptr<Subscriber> subscribeHandler,
+      const quic::TransportSettings& transportSettings);
+
+  // QMUX has no QUIC connection. The base class uses connectQuic() only from
+  // its default setupMoQSession(), which every QMUX client overrides; this
+  // implementation exists solely to satisfy the pure-virtual contract.
+  folly::coro::Task<std::shared_ptr<quic::QuicClientTransport>> connectQuic(
+      std::chrono::milliseconds timeoutMs,
+      std::shared_ptr<fizz::CertificateVerifier> verifier,
+      const std::vector<std::string>& alpns,
+      const quic::TransportSettings& transportSettings) override;
+
+ private:
+  proxygen::qmux::QmuxSession::Ptr qmuxSession_;
+};
+
+// QMUX client that dials its transport through a QmuxTransportFactory, unless
+// one has been adopted with setQmuxTransport().
+class MoQQmuxClient : public MoQQmuxClientBase {
  public:
   MoQQmuxClient(
       std::shared_ptr<MoQExecutor> exec,
@@ -57,15 +108,14 @@ class MoQQmuxClient : public MoQClientBase {
   // which QMUX needs to pick the MoQ draft. Call before setupMoQSession().
   //
   // The QUIC-side equivalent is MoQClientBase::setTransport(); this is a
-  // separate name because the transports are unrelated types.
+  // separate name because the transports are unrelated types. A client that
+  // only ever adopts can be a MoQAdoptedQmuxClient instead.
   void setQmuxTransport(
       std::unique_ptr<proxygen::qmux::QmuxTransport> transport,
       std::optional<std::string> negotiatedProtocol = std::nullopt) {
     adoptedTransport_ = std::move(transport);
     adoptedProtocol_ = std::move(negotiatedProtocol);
   }
-
-  ~MoQQmuxClient() override;
 
   folly::coro::Task<void> setupMoQSession(
       std::chrono::milliseconds connectTimeout,
@@ -75,27 +125,39 @@ class MoQQmuxClient : public MoQClientBase {
       const quic::TransportSettings& transportSettings,
       const std::vector<std::string>& alpns = {}) override;
 
-  // Returns the underlying byte-stream transport carrying the QMUX session, or
-  // nullptr when the transport does not expose a folly::AsyncTransport.
-  folly::AsyncTransport* getUnderlyingTransport() const;
-
- protected:
-  // QMUX has no QUIC connection. The base class uses connectQuic() only from
-  // its default setupMoQSession(), which we override above; this implementation
-  // exists solely to satisfy the pure-virtual contract.
-  folly::coro::Task<std::shared_ptr<quic::QuicClientTransport>> connectQuic(
-      std::chrono::milliseconds timeoutMs,
-      std::shared_ptr<fizz::CertificateVerifier> verifier,
-      const std::vector<std::string>& alpns,
-      const quic::TransportSettings& transportSettings) override;
-
  private:
   std::shared_ptr<QmuxTransportFactory> transportFactory_;
   // Non-null when the caller supplied a connected transport; consumed by the
   // first session setup.
   std::unique_ptr<proxygen::qmux::QmuxTransport> adoptedTransport_;
   std::optional<std::string> adoptedProtocol_;
-  proxygen::qmux::QmuxSession::Ptr qmuxSession_;
+};
+
+// QMUX client over a transport the caller has already connected, e.g. the TCP
+// leg that won a QUIC/TCP race. It never dials, and its transport is consumed
+// by the first setupMoQSession(). With a null transport, or on a later call,
+// setupMoQSession() fails its Task with std::logic_error.
+class MoQAdoptedQmuxClient final : public MoQQmuxClientBase {
+ public:
+  // `negotiatedProtocol` is the ALPN the caller's handshake settled on, which
+  // QMUX needs to pick the MoQ draft.
+  MoQAdoptedQmuxClient(
+      std::shared_ptr<MoQExecutor> exec,
+      proxygen::URL url,
+      std::unique_ptr<proxygen::qmux::QmuxTransport> transport,
+      std::optional<std::string> negotiatedProtocol = std::nullopt);
+
+  folly::coro::Task<void> setupMoQSession(
+      std::chrono::milliseconds connectTimeout,
+      std::chrono::milliseconds transactionTimeout,
+      std::shared_ptr<Publisher> publishHandler,
+      std::shared_ptr<Subscriber> subscribeHandler,
+      const quic::TransportSettings& transportSettings,
+      const std::vector<std::string>& alpns = {}) override;
+
+ private:
+  std::unique_ptr<proxygen::qmux::QmuxTransport> transport_;
+  std::optional<std::string> adoptedProtocol_;
 };
 
 } // namespace moxygen

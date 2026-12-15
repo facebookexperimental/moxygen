@@ -19,7 +19,7 @@ MoQQmuxClient::MoQQmuxClient(
     std::shared_ptr<MoQExecutor> exec,
     proxygen::URL url,
     std::shared_ptr<QmuxTransportFactory> transportFactory)
-    : MoQClientBase(std::move(exec), std::move(url)),
+    : MoQQmuxClientBase(std::move(exec), std::move(url)),
       transportFactory_(std::move(transportFactory)) {
   if (!transportFactory_) {
     throw std::invalid_argument("MoQQmuxClient requires a transport factory");
@@ -31,16 +31,13 @@ MoQQmuxClient::MoQQmuxClient(
     proxygen::URL url,
     SessionFactory sessionFactory,
     std::shared_ptr<QmuxTransportFactory> transportFactory)
-    : MoQClientBase(std::move(exec), std::move(url), std::move(sessionFactory)),
+    : MoQQmuxClientBase(
+          std::move(exec),
+          std::move(url),
+          std::move(sessionFactory)),
       transportFactory_(std::move(transportFactory)) {
   if (!transportFactory_) {
     throw std::invalid_argument("MoQQmuxClient requires a transport factory");
-  }
-}
-
-MoQQmuxClient::~MoQQmuxClient() {
-  if (qmuxSession_) {
-    qmuxSession_->setHandler(nullptr);
   }
 }
 
@@ -73,8 +70,36 @@ folly::coro::Task<void> MoQQmuxClient::setupMoQSession(
     co_yield folly::coro::co_error(
         std::runtime_error("QMUX transport factory returned no transport"));
   }
-  if (connectResult.negotiatedProtocol) {
-    negotiatedProtocol_ = std::move(connectResult.negotiatedProtocol);
+  co_await setupOverTransport(
+      std::move(connectResult.transport),
+      std::move(connectResult.negotiatedProtocol),
+      connectStart,
+      connectTimeout,
+      std::move(publishHandler),
+      std::move(subscribeHandler),
+      transportSettings);
+}
+
+MoQQmuxClientBase::~MoQQmuxClientBase() {
+  if (qmuxSession_) {
+    qmuxSession_->setHandler(nullptr);
+  }
+}
+
+folly::coro::Task<void> MoQQmuxClientBase::setupOverTransport(
+    std::unique_ptr<proxygen::qmux::QmuxTransport> transport,
+    std::optional<std::string> negotiatedProtocol,
+    std::chrono::steady_clock::time_point connectStart,
+    std::chrono::milliseconds connectTimeout,
+    std::shared_ptr<Publisher> publishHandler,
+    std::shared_ptr<Subscriber> subscribeHandler,
+    const quic::TransportSettings& transportSettings) {
+  if (!transport) {
+    throw std::logic_error("QMUX transport is null or already used");
+  }
+  auto executor = co_await folly::coro::co_current_executor;
+  if (negotiatedProtocol) {
+    negotiatedProtocol_ = std::move(negotiatedProtocol);
   }
 
   // Calculate the remaining timeout budget.
@@ -95,7 +120,7 @@ folly::coro::Task<void> MoQQmuxClient::setupMoQSession(
           exec_,
           proxygen::qmux::WtDir::Client,
           qmuxParamsFromTransportSettings(ts),
-          std::move(connectResult.transport),
+          std::move(transport),
           qmuxConnectTimeout));
   qmuxSession_->start(qmuxSession_);
 
@@ -111,18 +136,44 @@ folly::coro::Task<void> MoQQmuxClient::setupMoQSession(
   co_await folly::coro::co_withExecutor(executor, awaitSetupComplete());
 }
 
-folly::AsyncTransport* MoQQmuxClient::getUnderlyingTransport() const {
+folly::AsyncTransport* MoQQmuxClientBase::getUnderlyingTransport() const {
   return qmuxSession_ ? qmuxSession_->getUnderlyingTransport() : nullptr;
 }
 
 folly::coro::Task<std::shared_ptr<quic::QuicClientTransport>>
-MoQQmuxClient::connectQuic(
+MoQQmuxClientBase::connectQuic(
     std::chrono::milliseconds /*timeoutMs*/,
     std::shared_ptr<fizz::CertificateVerifier> /*verifier*/,
     const std::vector<std::string>& /*alpns*/,
     const quic::TransportSettings& /*transportSettings*/) {
-  LOG(FATAL) << "MoQQmuxClient does not use QUIC transport";
+  LOG(FATAL) << "QMUX clients do not use QUIC transport";
   co_return nullptr;
+}
+
+MoQAdoptedQmuxClient::MoQAdoptedQmuxClient(
+    std::shared_ptr<MoQExecutor> exec,
+    proxygen::URL url,
+    std::unique_ptr<proxygen::qmux::QmuxTransport> transport,
+    std::optional<std::string> negotiatedProtocol)
+    : MoQQmuxClientBase(std::move(exec), std::move(url)),
+      transport_(std::move(transport)),
+      adoptedProtocol_(std::move(negotiatedProtocol)) {}
+
+folly::coro::Task<void> MoQAdoptedQmuxClient::setupMoQSession(
+    std::chrono::milliseconds connectTimeout,
+    std::chrono::milliseconds /*transactionTimeout*/,
+    std::shared_ptr<Publisher> publishHandler,
+    std::shared_ptr<Subscriber> subscribeHandler,
+    const quic::TransportSettings& transportSettings,
+    const std::vector<std::string>& /*alpns*/) {
+  return setupOverTransport(
+      std::move(transport_),
+      std::move(adoptedProtocol_),
+      std::chrono::steady_clock::now(),
+      connectTimeout,
+      std::move(publishHandler),
+      std::move(subscribeHandler),
+      transportSettings);
 }
 
 } // namespace moxygen

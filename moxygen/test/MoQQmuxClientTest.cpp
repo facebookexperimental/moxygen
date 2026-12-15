@@ -218,7 +218,7 @@ class IdleTcpServer : public folly::AsyncServerSocket::AcceptCallback,
 };
 
 folly::coro::Task<void> setupAndCapture(
-    std::shared_ptr<MoQQmuxClient> client,
+    std::shared_ptr<MoQClientBase> client,
     std::chrono::milliseconds connectTimeout,
     std::vector<std::string> alpns,
     folly::exception_wrapper* error,
@@ -368,6 +368,80 @@ TEST(MoQQmuxClientTest, DeclaresMaxDatagramFrameSize) {
   ASSERT_TRUE(params.hasValue());
   ASSERT_TRUE(params->maxDatagramFrameSize.hasValue());
   EXPECT_EQ(*params->maxDatagramFrameSize, quic::kMaxDatagramFrameSize);
+}
+
+// The adopted client sets up over the transport it was given: the stub's
+// failing write is the first thing the QMUX handshake does.
+TEST(MoQQmuxClientTest, AdoptedClientSetsUpOverItsTransport) {
+  auto executor =
+      std::make_shared<quic::QuicLibevExecutorImpl>(std::make_unique<EvLoop>());
+  auto client = std::make_shared<MoQAdoptedQmuxClient>(
+      executor,
+      proxygen::URL("moqt://example.com:4443/path"),
+      std::make_unique<StubQmuxTransport>(),
+      "moqt-16-meta-00");
+
+  folly::exception_wrapper error;
+  bool done = false;
+  folly::coro::co_withExecutor(
+      executor.get(),
+      setupAndCapture(
+          client, std::chrono::milliseconds(321), {}, &error, &done))
+      .start();
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds(1);
+  while (!done && std::chrono::steady_clock::now() < deadline) {
+    executor->loop();
+  }
+
+  ASSERT_TRUE(done);
+  const auto* writeError = error.get_exception<std::runtime_error>();
+  ASSERT_NE(writeError, nullptr);
+  EXPECT_STREQ(writeError->what(), "stub transport write");
+}
+
+// The first setupMoQSession() consumes the transport. A second call, like a
+// call on a client built without a transport, fails its Task with
+// std::logic_error instead of handing QMUX a null transport.
+TEST(MoQQmuxClientTest, AdoptedClientSetupWithoutTransportFails) {
+  auto executor =
+      std::make_shared<quic::QuicLibevExecutorImpl>(std::make_unique<EvLoop>());
+  auto setup = [&](const std::shared_ptr<MoQClientBase>& client) {
+    folly::exception_wrapper error;
+    bool done = false;
+    folly::coro::co_withExecutor(
+        executor.get(),
+        setupAndCapture(
+            client, std::chrono::milliseconds(321), {}, &error, &done))
+        .start();
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    while (!done && std::chrono::steady_clock::now() < deadline) {
+      executor->loop();
+    }
+    EXPECT_TRUE(done);
+    return error;
+  };
+  auto expectNoTransport = [](const folly::exception_wrapper& error) {
+    const auto* logicError = error.get_exception<std::logic_error>();
+    ASSERT_NE(logicError, nullptr);
+    EXPECT_STREQ(logicError->what(), "QMUX transport is null or already used");
+  };
+
+  auto client = std::make_shared<MoQAdoptedQmuxClient>(
+      executor,
+      proxygen::URL("moqt://example.com:4443/path"),
+      std::make_unique<StubQmuxTransport>(),
+      "moqt-16-meta-00");
+  const auto first = setup(client);
+  const auto* writeError = first.get_exception<std::runtime_error>();
+  ASSERT_NE(writeError, nullptr);
+  EXPECT_STREQ(writeError->what(), "stub transport write");
+  expectNoTransport(setup(client));
+
+  auto withoutTransport = std::make_shared<MoQAdoptedQmuxClient>(
+      executor, proxygen::URL("moqt://example.com:4443/path"), nullptr);
+  expectNoTransport(setup(withoutTransport));
 }
 
 void testCancellationDrainsParkedFizzHandshake(bool cancelOnEventBase) {
