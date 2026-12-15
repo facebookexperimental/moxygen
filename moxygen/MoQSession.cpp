@@ -6354,7 +6354,10 @@ void MoQSession::onSubscribeOk(SubscribeOk subOk) {
 }
 
 void MoQSession::deliverBufferedData(TrackAlias trackAlias) {
-  auto datagramsIt = bufferedDatagrams_.find(trackAlias);
+  auto datagramsIt = std::find_if(
+      bufferedDatagrams_.begin(),
+      bufferedDatagrams_.end(),
+      [trackAlias](const auto& entry) { return entry.first == trackAlias; });
   if (datagramsIt != bufferedDatagrams_.end()) {
     auto datagrams = std::move(datagramsIt->second);
     bufferedDatagrams_.erase(datagramsIt);
@@ -9267,14 +9270,20 @@ void MoQSession::handleDatagram(
                  << alias << " sess = " << this;
       return;
     }
-    auto it = bufferedDatagrams_.emplace(alias, std::vector<Payload>());
-    if (it.first->second.size() > kMaxBufferedDatagramsPerTrack) {
+    auto it = std::find_if(
+        bufferedDatagrams_.begin(),
+        bufferedDatagrams_.end(),
+        [alias](const auto& entry) { return entry.first == alias; });
+    auto& datagrams = it != bufferedDatagrams_.end()
+        ? it->second
+        : bufferedDatagrams_.emplace_back(alias, std::vector<Payload>()).second;
+    if (datagrams.size() > kMaxBufferedDatagramsPerTrack) {
       XLOG(DBG2)
           << " Too many buffered datagrams for track, dropping datagram for alias="
           << alias << " sess = " << this;
       return;
     }
-    it.first->second.push_back(readBuf.move());
+    datagrams.push_back(readBuf.move());
     return;
   }
   readBuf.trimStart(readBuf.chainLength() - remainingLength);

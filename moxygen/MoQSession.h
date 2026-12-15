@@ -1703,8 +1703,9 @@ class MoQSession : public Subscriber,
       pubTracks_;
   folly::F14FastSet<FullTrackName, FullTrackName::hash> pendingPublishTracks_;
   folly::F14FastSet<FullTrackName, FullTrackName::hash> pendingSubscribeTracks_;
-  folly::F14FastMap<TrackAlias, std::vector<Payload>, TrackAlias::hash>
-      bufferedDatagrams_;
+  // Datagrams that arrived before their track alias was known. handleDatagram
+  // keeps at most kMaxBufferedTracks + 1 tracks.
+  std::vector<std::pair<TrackAlias, std::vector<Payload>>> bufferedDatagrams_;
   folly::F14FastMap<
       RequestID,
       std::vector<std::shared_ptr<JoiningDependency>>,
