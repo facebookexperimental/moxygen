@@ -1655,6 +1655,13 @@ class MoQSession : public Subscriber,
   };
   using AliasWaiterList = folly::IntrusiveList<AliasWaiter, &AliasWaiter::hook>;
 
+  // A bidi stream that arrived before SETUP completed.  The waiting coroutine
+  // frame owns it, so any unwind deregisters it.
+  struct SetupWaiter {
+    TimedBaton baton;
+    folly::IntrusiveListHook hook;
+  };
+
   // Private implementation methods
   void initializeVersionState();
   // Returns false if an extension rejected the SETUPs and closed the session.
@@ -1707,8 +1714,7 @@ class MoQSession : public Subscriber,
       std::make_shared<MessageParameterExtensions>()};
   std::vector<std::shared_ptr<MoQExtension>> extensions_;
   bool setupComplete_{false};
-  using SetupWaiters = folly::F14FastMap<uint64_t, folly::coro::Promise<void>>;
-  std::shared_ptr<SetupWaiters> setupWaiters_;
+  folly::IntrusiveList<SetupWaiter, &SetupWaiter::hook> setupWaiters_;
   bool peerControlStreamReceived_{false};
   struct BufferedUniStream {
     ReadHandleRef readHandle;

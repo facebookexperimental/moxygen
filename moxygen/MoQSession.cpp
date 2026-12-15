@@ -9,7 +9,6 @@
 #include <folly/Function.h>
 #include <folly/Random.h>
 #include <folly/concurrency/ProcessLocalUniqueId.h>
-#include <folly/container/F14Set.h>
 #include <folly/coro/Baton.h>
 #include <folly/coro/Collect.h>
 #include <folly/coro/FutureUtil.h>
@@ -4104,19 +4103,24 @@ folly::Expected<folly::Unit, quic::TransportErrorCode> MoQSession::sendSetup(
   setup.params.insertParam(SetupParameter(
       {folly::to_underlying(SetupKey::MOQT_IMPLEMENTATION),
        getMoQTImplementationString(negotiatedVersion_)}));
-  folly::F14FastSet<uint64_t> extensionOptionKeys;
+  // Each extension appends its distinct keys after those of earlier extensions.
+  std::vector<uint64_t> extensionOptionKeys;
   for (const auto& extension : extensions_) {
     auto options = extension->getSetupOptions(negotiatedVersion_);
-    folly::F14FastSet<uint64_t> keys;
+    const auto firstOwnKey = extensionOptionKeys.size();
     for (const auto& option : options) {
-      keys.insert(option.key);
-    }
-    for (auto key : keys) {
-      if (!extensionOptionKeys.insert(key).second) {
-        XLOG(DFATAL) << "SETUP option supplied by two extensions, key=" << key
-                     << " sess=" << this;
+      const auto ownKeys = extensionOptionKeys.begin() + firstOwnKey;
+      if (std::find(ownKeys, extensionOptionKeys.end(), option.key) !=
+          extensionOptionKeys.end()) {
+        continue;
       }
-      setup.params.eraseAllParamsOfType(key);
+      if (std::find(extensionOptionKeys.begin(), ownKeys, option.key) !=
+          ownKeys) {
+        XLOG(DFATAL) << "SETUP option supplied by two extensions, key="
+                     << option.key << " sess=" << this;
+      }
+      extensionOptionKeys.push_back(option.key);
+      setup.params.eraseAllParamsOfType(option.key);
     }
     for (auto& option : options) {
       setup.params.insertParam(std::move(option));
@@ -4219,13 +4223,10 @@ void MoQSession::initPeerMaxRequestID(const Parameters& peerParams) {
 
 void MoQSession::markSetupComplete() {
   setupComplete_ = true;
-  if (!setupWaiters_) {
-    return;
-  }
-  auto waiters = std::exchange(setupWaiters_, nullptr);
-  auto pending = std::exchange(*waiters, {});
-  for (auto& [_, promise] : pending) {
-    promise.setValue();
+  while (!setupWaiters_.empty()) {
+    auto& waiter = setupWaiters_.front();
+    setupWaiters_.pop_front();
+    waiter.baton.signal();
   }
 }
 
@@ -8987,16 +8988,10 @@ folly::coro::Task<void> MoQSession::bidiStreamDemuxer(
     co_return;
   }
   if (!setupComplete_ && useUniControlStreams(negotiatedVersion_)) {
-    if (!setupWaiters_) {
-      setupWaiters_ = std::make_shared<SetupWaiters>();
-    }
-    auto waiters = setupWaiters_;
-    const auto id = readHandle.id();
-    auto [promise, future] = folly::coro::makePromiseContract<void>();
-    waiters->emplace(id, std::move(promise));
-    auto removeWaiter = folly::makeGuard([waiters, id] { waiters->erase(id); });
+    SetupWaiter waiter;
+    setupWaiters_.push_back(waiter);
     auto ready = co_await co_awaitTry(
-        folly::coro::co_withCancellation(token, std::move(future)));
+        folly::coro::co_withCancellation(token, waiter.baton.wait()));
     if (token.isCancellationRequested() || ready.hasException()) {
       co_return;
     }
