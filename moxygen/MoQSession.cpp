@@ -1461,21 +1461,19 @@ class RequestUpdateSequencer {
 
 // Runs a handle's requestUpdate on the session executor. An exception becomes
 // INTERNAL_ERROR with exceptionPhrase, or the exception text if that is empty.
-template <typename HandleT>
 void startRequestUpdate(
     MoQSession& session,
-    std::shared_ptr<HandleT> handle,
-    RequestUpdate update,
+    // The task may outlive the publisher's reference to the handle.
+    std::shared_ptr<void> handle,
+    folly::coro::Task<RequestUpdateSequencer::Result> task,
+    RequestID requestID,
     std::string exceptionPhrase,
     folly::Function<void(RequestUpdateSequencer::Result)> done) {
-  auto requestID = update.requestID;
-  auto task = handle->requestUpdate(std::move(update));
   folly::coro::co_withExecutor(
       session.getExecutor(),
       folly::coro::co_withCancellation(
           session.getCancelToken(), std::move(task)))
       .start([requestID,
-              // The task may outlive the publisher's reference to the handle.
               handle = std::move(handle),
               exceptionPhrase = std::move(exceptionPhrase),
               done = std::move(done)](
@@ -1521,6 +1519,14 @@ folly::coro::Future<void> cancellableWait(
         }
       });
   return std::move(wait);
+}
+
+// By value, so that every two-token merge shares one cancellation_token_merge
+// instantiation.
+folly::CancellationToken mergeTokens(
+    folly::CancellationToken a,
+    folly::CancellationToken b) {
+  return folly::cancellation_token_merge(std::move(a), std::move(b));
 }
 
 } // namespace
@@ -1711,10 +1717,17 @@ class MoQSession::TrackPublisherImpl : public MoQSession::PublisherImpl,
     bool pausing = requestUpdate.forward.has_value() &&
         startPauseChange(!*requestUpdate.forward, batch->newestRequestID);
 
+    // requestUpdate() can end the subscription, clearing session_ and
+    // subscriptionHandle_, before it returns.
+    auto& session = *session_;
+    auto handle = subscriptionHandle_;
+    auto updateID = requestUpdate.requestID;
+    auto task = handle->requestUpdate(std::move(requestUpdate));
     startRequestUpdate(
-        *session_,
-        subscriptionHandle_,
-        std::move(requestUpdate),
+        session,
+        std::move(handle),
+        std::move(task),
+        updateID,
         "",
         [weakSelf = std::weak_ptr<PublisherImpl>(shared_from_this()),
          batch,
@@ -2244,10 +2257,17 @@ class MoQSession::FetchPublisherImpl : public MoQSession::PublisherImpl {
       }
       folly::RequestContextScopeGuard guard;
       session_->setRequestSession();
+      // requestUpdate() can end the fetch, clearing session_ and handle_,
+      // before it returns.
+      auto& session = *session_;
+      auto handle = handle_;
+      auto updateID = batch->update.requestID;
+      auto task = handle->requestUpdate(std::move(batch->update));
       startRequestUpdate(
-          *session_,
-          handle_,
-          std::move(batch->update),
+          session,
+          std::move(handle),
+          std::move(task),
+          updateID,
           "Exception in requestUpdate",
           [weakSelf = std::weak_ptr<PublisherImpl>(shared_from_this()),
            batch](RequestUpdateSequencer::Result result) mutable {
@@ -3646,7 +3666,7 @@ void MoQSession::startControlWriteLoop(
 
 void MoQSession::launchControlWriteLoop(
     proxygen::WebTransport::StreamWriteHandle* writeHandle) {
-  auto mergeToken = folly::cancellation_token_merge(
+  auto mergeToken = mergeTokens(
       cancellationSource_.getToken(), writeHandle->getCancelToken());
   co_withExecutor(
       exec_.get(),
@@ -4234,7 +4254,7 @@ folly::coro::Task<Setup> MoQSession::awaitPeerSetup() {
   XLOG(DBG1) << __func__ << " sess=" << this;
   auto deletedToken = cancellationSource_.getToken();
   auto token = co_await folly::coro::co_current_cancellation_token;
-  auto mergeToken = folly::cancellation_token_merge(deletedToken, token);
+  auto mergeToken = mergeTokens(deletedToken, token);
   auto serverSetup = co_await co_awaitTry(co_withCancellation(
       mergeToken,
       folly::coro::timeout(
@@ -4443,7 +4463,7 @@ bool MoQSession::BidiRequestCallback::handleFirstFrame(RequestID reqId) {
   session_->setOnPeerTermination(control_, std::move(onPeerTerminationFn_));
   replyContext_ = std::make_shared<BidiStreamReplyContext>(
       control_,
-      folly::cancellation_token_merge(
+      mergeTokens(
           session_->cancellationSource_.getToken(),
           control_->getPeerCancelToken()));
   return true;
@@ -4792,7 +4812,7 @@ MoQSession::SendRequestResult MoQSession::sendRequest(
         okType,
         &control->responseIDQueue());
     setOnPeerTermination(control, std::move(onPeerTermination));
-    auto mergedToken = folly::cancellation_token_merge(
+    auto mergedToken = mergeTokens(
         cancellationSource_.getToken(), control->getReadCancelToken());
     // The loop outlives the call, so it starts without the caller's context.
     folly::RequestContextScopeGuard guard;
@@ -5571,7 +5591,7 @@ folly::coro::Task<void> MoQSession::dataStreamReadLoop(
 
       // Handle BLOCKED state
       if (result == MoQCodec::ParseResult::BLOCKED) {
-        auto mergedToken = folly::cancellation_token_merge(
+        auto mergedToken = mergeTokens(
             cancellationSource_.getToken(), readHandle.cancelToken());
         if (dcb.hasFetchState()) {
           XLOG(DBG4) << "Fetch consumer BLOCKED, awaiting readiness id=" << id;
@@ -7826,6 +7846,7 @@ RequestID MoQSession::getNextRequestID() {
 }
 
 folly::coro::Task<void> MoQSession::sendFetchForFill(
+    std::shared_ptr<MoQSession> session, // keeps session alive
     RequestID subscribeID,
     SubscribeRequest sub,
     std::shared_ptr<FetchConsumer> consumer) {
@@ -7997,15 +8018,11 @@ folly::coro::Task<Publisher::SubscribeResult> MoQSession::subscribe(
         exec_.get(),
         co_withCancellation(
             cancellationSource_.getToken(),
-            folly::coro::co_invoke(
-                [self = shared_from_this(),
-                 reqID,
-                 sub,
-                 consumer = std::move(
-                     fillConsumer)]() mutable -> folly::coro::Task<void> {
-                  co_await self->sendFetchForFill(
-                      reqID, std::move(sub), std::move(consumer));
-                })))
+            sendFetchForFill(
+                shared_from_this(),
+                reqID,
+                std::move(sub),
+                std::move(fillConsumer))))
         .startInlineUnsafe();
   }
   const auto limit = moqSettings_.requestTimeout;
@@ -8979,10 +8996,9 @@ folly::coro::Task<void> MoQSession::bidiStreamDemuxer(
     proxygen::WebTransport::StreamWriteHandle* writeHandle) noexcept {
   co_await folly::coro::co_safe_point;
   auto sessionToken = co_await folly::coro::co_current_cancellation_token;
-  auto streamToken = folly::cancellation_token_merge(
-      readHandle.cancelToken(), writeHandle->getCancelToken());
-  auto token =
-      folly::cancellation_token_merge(sessionToken, std::move(streamToken));
+  auto streamToken =
+      mergeTokens(readHandle.cancelToken(), writeHandle->getCancelToken());
+  auto token = mergeTokens(sessionToken, std::move(streamToken));
   if (token.isCancellationRequested()) {
     co_return;
   }
@@ -9066,7 +9082,7 @@ folly::coro::Task<void> MoQSession::bidiStreamDemuxer(
       auto cb = std::make_unique<BidiRequestCallback>(
           this, control, std::move(config->onPeerTermination));
       auto* cbPtr = cb.get();
-      auto mergedToken = folly::cancellation_token_merge(
+      auto mergedToken = mergeTokens(
           cancellationSource_.getToken(), control->getReadCancelToken());
       // FIFO-correlate post-terminal REQUEST_OK/ERROR for REQUEST_UPDATEs
       // this end sends (e.g. PUBLISH bidi).
@@ -9760,7 +9776,7 @@ std::shared_ptr<ReplyContext> MoQSession::makeReplyContext(
     XCHECK(control->writeHandle())
         << "BidiStreamControl handed to makeReplyContext must have a live "
            "write handle";
-    auto token = folly::cancellation_token_merge(
+    auto token = mergeTokens(
         cancellationSource_.getToken(), control->getPeerCancelToken());
     return std::make_shared<BidiStreamReplyContext>(
         std::move(control), std::move(token));

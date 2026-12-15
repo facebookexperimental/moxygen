@@ -835,6 +835,7 @@ class MoQSession : public Subscriber,
   // Serves a subscription's fill below draft 22, as a standalone FETCH for an
   // absolute range and a Joining FETCH otherwise.
   folly::coro::Task<void> sendFetchForFill(
+      std::shared_ptr<MoQSession> session,
       RequestID subscribeID,
       SubscribeRequest sub,
       std::shared_ptr<FetchConsumer> consumer);

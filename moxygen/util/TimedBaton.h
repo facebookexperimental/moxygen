@@ -27,8 +27,8 @@ class TimedBaton {
     return folly::coro::timeout(std::move(future_), timeout, tk);
   }
 
-  folly::coro::Task<void> wait() {
-    co_await std::move(future_);
+  folly::coro::Future<void> wait() {
+    return std::move(future_);
   }
 
   void signal() {

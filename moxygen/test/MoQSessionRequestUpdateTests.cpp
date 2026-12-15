@@ -2457,6 +2457,62 @@ CO_TEST_P_X(MoQSessionTest, RequestUpdateAfterPublishDone) {
   clientSession_->close(SessionCloseErrorCode::NO_ERROR);
 }
 
+namespace {
+// requestUpdate() is not a coroutine: it ends the subscription before it
+// returns its task.
+class EndingRequestUpdateHandle : public MockSubscriptionHandle {
+ public:
+  using MockSubscriptionHandle::MockSubscriptionHandle;
+
+  folly::coro::Task<folly::Expected<RequestOk, RequestError>> requestUpdate(
+      RequestUpdate update) override {
+    requestUpdateCalled(update);
+    if (auto trackConsumer = consumer.lock()) {
+      trackConsumer->publishDone(std::move(done));
+    }
+    return folly::coro::makeTask<folly::Expected<RequestOk, RequestError>>(
+        RequestOk{.requestID = update.requestID});
+  }
+
+  std::weak_ptr<TrackConsumer> consumer;
+  PublishDone done;
+};
+} // namespace
+
+CO_TEST_P_X(
+    MoQSessionTest,
+    RequestUpdateHandlerEndsSubscriptionBeforeReturning) {
+  co_await setupMoQSession();
+  std::shared_ptr<EndingRequestUpdateHandle> handle;
+  expectPublishDone();
+  expectSubscribe([&handle](auto sub, auto pub) -> TaskSubscribeResult {
+    handle = std::make_shared<EndingRequestUpdateHandle>(
+        makeSubscribeOkResult(sub, AbsoluteLocation{0, 0})->subscribeOk());
+    handle->consumer = pub;
+    handle->done = getTrackEndedPublishDone(sub.requestID);
+    co_return handle;
+  });
+  auto subscribeRequest = getSubscribe(kTestTrackName);
+  auto res =
+      co_await clientSession_->subscribe(subscribeRequest, subscribeCallback_);
+  EXPECT_FALSE(res.hasError());
+  if (res.hasError()) {
+    co_return;
+  }
+  EXPECT_CALL(*serverPublisherStatsCallback_, onRequestUpdate());
+  EXPECT_CALL(*handle, requestUpdateCalled(_));
+  RequestUpdate update;
+  update.existingRequestID = subscribeRequest.requestID;
+  update.requestID = RequestID(getRequestIDMultiplier());
+  update.priority = kDefaultPriority + 1;
+  static_cast<MoQControlCodec::ControlCallback*>(serverSession_.get())
+      ->onRequestUpdate(std::move(update));
+  co_await publishDone_;
+  co_await folly::coro::co_reschedule_on_current_executor;
+  co_await folly::coro::co_reschedule_on_current_executor;
+  clientSession_->close(SessionCloseErrorCode::NO_ERROR);
+}
+
 // A subscriber's REQUEST_UPDATE that is never sent must fail at once. Waiting
 // for a reply that cannot arrive holds the handle and the session forever.
 CO_TEST_P_X(MoQSessionTest, SubscriberRequestUpdateAfterPublishDoneFails) {
