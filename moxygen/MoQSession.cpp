@@ -3857,6 +3857,19 @@ MoQFrameWriter MoQSession::makeStreamWriter(uint64_t streamID) const {
   return writer;
 }
 
+std::shared_ptr<BidiStreamControl> MoQSession::makeBidiStreamControl(
+    proxygen::WebTransport::StreamWriteHandle* writeHandle,
+    bool finIsCancellation,
+    MoQFrameWriter writer) {
+  return std::make_shared<BidiStreamControl>(
+      writeHandle,
+      cancellationSource_.getToken(),
+      negotiatedVersion_,
+      finIsCancellation,
+      egressTracker_,
+      std::move(writer));
+}
+
 std::shared_ptr<MLogger> MoQSession::getLogger() const {
   return logger_;
 }
@@ -4539,11 +4552,7 @@ bool MoQSession::BidiRequestCallback::handleFirstFrame(RequestID reqId) {
   // A config with no teardown of its own still needs the close to fail the
   // REQUEST_UPDATEs this end sends on the stream.
   session_->setOnPeerTermination(control_, std::move(onPeerTerminationFn_));
-  replyContext_ = std::make_shared<BidiStreamReplyContext>(
-      control_,
-      mergeTokens(
-          session_->cancellationSource_.getToken(),
-          control_->getPeerCancelToken()));
+  replyContext_ = session_->makeBidiReplyContext(control_);
   return true;
 }
 
@@ -4875,12 +4884,9 @@ MoQSession::SendRequestResult MoQSession::sendRequest(
     egressTracker_->write(
         *bidiStream->writeHandle, writeBuf.move(), /*fin=*/false);
     auto* cb = senderCallback ? senderCallback.get() : this;
-    auto control = std::make_shared<BidiStreamControl>(
+    auto control = makeBidiStreamControl(
         bidiStream->writeHandle,
-        cancellationSource_.getToken(),
-        negotiatedVersion_,
         /*finIsCancellation=*/true,
-        egressTracker_,
         std::move(writer));
     control->setRequestID(requestID);
     auto codec = makeBidiCodec(
@@ -5821,15 +5827,12 @@ void MoQSession::onSubscribeImpl(
     deliveryTimeout = std::chrono::milliseconds(*timeoutValue);
   }
 
-  auto trackPublisher = std::make_shared<TrackPublisherImpl>(
-      this,
+  auto trackPublisher = makeTrackPublisher(
       subscribeRequest.fullTrackName,
       subscribeRequest.requestID,
       std::nullopt,
       subscribeRequest.priority,
       subscribeRequest.groupOrder.value_or(GroupOrder::OldestFirst),
-      negotiatedVersion_,
-      moqSettings_.bufferingThresholds.perSubscription,
       forward,
       deliveryTimeout);
   trackPublisher->setReplyContext(replyContext);
@@ -5943,19 +5946,52 @@ folly::coro::Task<void> MoQSession::handleSubscribe(
   }
 }
 
+std::shared_ptr<MoQSession::TrackPublisherImpl> MoQSession::makeTrackPublisher(
+    const FullTrackName& fullTrackName,
+    RequestID requestID,
+    std::optional<TrackAlias> trackAlias,
+    Priority subPriority,
+    GroupOrder groupOrder,
+    bool forward,
+    std::optional<std::chrono::milliseconds> deliveryTimeout) {
+  return std::make_shared<TrackPublisherImpl>(
+      this,
+      fullTrackName,
+      requestID,
+      trackAlias,
+      subPriority,
+      groupOrder,
+      negotiatedVersion_,
+      moqSettings_.bufferingThresholds.perSubscription,
+      forward,
+      deliveryTimeout);
+}
+
+std::shared_ptr<MoQSession::FetchPublisherImpl> MoQSession::makeFetchPublisher(
+    const FullTrackName& fullTrackName,
+    RequestID requestID,
+    Priority subPriority,
+    GroupOrder groupOrder) {
+  return std::make_shared<FetchPublisherImpl>(
+      this,
+      fullTrackName,
+      requestID,
+      subPriority,
+      groupOrder,
+      negotiatedVersion_,
+      moqSettings_.bufferingThresholds.perSubscription);
+}
+
 folly::Expected<std::shared_ptr<FetchConsumer>, MoQPublishError>
 MoQSession::openFillStream(
     const std::shared_ptr<TrackPublisherImpl>& trackPublisher,
     RequestID requestID,
     const FillParameters& fill) {
-  auto fillPublisher = std::make_shared<FetchPublisherImpl>(
-      this,
+  auto fillPublisher = makeFetchPublisher(
       trackPublisher->fullTrackName(),
       requestID,
       fill.subscriberPriority.value_or(trackPublisher->subPriority()),
-      fill.groupOrder.value_or(GroupOrder::OldestFirst),
-      negotiatedVersion_,
-      moqSettings_.bufferingThresholds.perSubscription);
+      fill.groupOrder.value_or(GroupOrder::OldestFirst));
   fillPublisher->setFrameObserver(logger_);
   fillPublisher->setTrackStats(trackPublisher->trackStats());
   fillPublisher->initialize();
@@ -6633,6 +6669,17 @@ void MoQSession::onPublishImpl(
           std::move(replyContext)));
 }
 
+std::shared_ptr<MoQSession::SubscribeTrackReceiveState>
+MoQSession::makeSubscribeTrackReceiveState(
+    const FullTrackName& fullTrackName,
+    RequestID requestID,
+    std::shared_ptr<TrackConsumer> callback,
+    TrackAlias alias,
+    bool publish) {
+  return std::make_shared<SubscribeTrackReceiveState>(
+      fullTrackName, requestID, std::move(callback), this, alias, publish);
+}
+
 bool MoQSession::installPublishReceiveState(
     const FullTrackName& fullTrackName,
     RequestID requestID,
@@ -6640,8 +6687,8 @@ bool MoQSession::installPublishReceiveState(
     std::optional<uint64_t> publisherPriority,
     const std::shared_ptr<TrackConsumer>& consumer,
     std::shared_ptr<MoQTrackStats> trackStats) {
-  auto trackReceiveState = std::make_shared<SubscribeTrackReceiveState>(
-      fullTrackName, requestID, consumer, this, alias, true);
+  auto trackReceiveState = makeSubscribeTrackReceiveState(
+      fullTrackName, requestID, consumer, alias, /*publish=*/true);
   trackReceiveState->setTrackStats(std::move(trackStats));
   auto emplaceRes = subTracks_.try_emplace(alias, trackReceiveState);
   if (!emplaceRes.second) {
@@ -7105,14 +7152,8 @@ void MoQSession::onFetchImpl(
     }
     dependency = std::move(prepared.value());
   }
-  auto fetchPublisher = std::make_shared<FetchPublisherImpl>(
-      this,
-      fetch.fullTrackName,
-      fetch.requestID,
-      fetch.priority,
-      fetch.groupOrder,
-      negotiatedVersion_,
-      moqSettings_.bufferingThresholds.perSubscription);
+  auto fetchPublisher = makeFetchPublisher(
+      fetch.fullTrackName, fetch.requestID, fetch.priority, fetch.groupOrder);
   fetchPublisher->setFrameObserver(logger_);
   fetchPublisher->initialize();
   // Kept for draft-18+ REQUEST_UPDATE replies on the FETCH bidi.
@@ -7831,15 +7872,12 @@ Subscriber::PublishResult MoQSession::publish(
     subscriptionGroupOrder = getGroupOrderParam(pub.params);
   }
 
-  auto trackPublisher = std::make_shared<TrackPublisherImpl>(
-      this,
+  auto trackPublisher = makeTrackPublisher(
       pub.fullTrackName,
       pub.requestID,
       pub.trackAlias,
       subscriberPriority,
       subscriptionGroupOrder.value_or(pub.groupOrder),
-      negotiatedVersion_,
-      moqSettings_.bufferingThresholds.perSubscription,
       pub.forward);
 
   // Record the publisher's advertised delivery timeout as the publisher source.
@@ -8069,8 +8107,8 @@ folly::coro::Task<Publisher::SubscribeResult> MoQSession::subscribe(
     co_return folly::makeUnexpected(subscribeError);
   }
   auto control = std::move(sendResult.value());
-  auto trackReceiveState = std::make_shared<SubscribeTrackReceiveState>(
-      fullTrackName, reqID, callback, this, trackAlias);
+  auto trackReceiveState = makeSubscribeTrackReceiveState(
+      fullTrackName, reqID, callback, trackAlias, /*publish=*/false);
   trackReceiveState->setBidiControl(control);
   trackReceiveState->setRequestedGroupOrder(sub.groupOrder);
   if (sub.fill) {
@@ -8155,7 +8193,8 @@ folly::coro::Task<Publisher::SubscribeResult> MoQSession::subscribe(
         std::move(subscribeResult.value()),
         trackAlias,
         shared_from_this(),
-        std::move(control));
+        std::move(control),
+        /*waitForPublishOk=*/false);
     handle->setTrackStats(trackReceiveState->trackStats());
     co_return handle;
   }
@@ -8619,7 +8658,7 @@ folly::coro::Task<Publisher::FetchResult> MoQSession::fetch(
   }
 
   auto [standalone, joining] = fetchType(fetch);
-  FullTrackName fullTrackName = fetch.fullTrackName;
+  const FullTrackName fullTrackName = fetch.fullTrackName;
   auto reqID = getNextRequestID();
   fetch.requestID = reqID;
   if (joining) {
@@ -9158,12 +9197,9 @@ folly::coro::Task<void> MoQSession::bidiStreamDemuxer(
         co_return;
       }
       writeHandle->setPriority(controlPriority());
-      auto control = std::make_shared<BidiStreamControl>(
+      auto control = makeBidiStreamControl(
           writeHandle,
-          cancellationSource_.getToken(),
-          negotiatedVersion_,
           config->finIsCancellation,
-          egressTracker_,
           makeStreamWriter(writeHandle->getID()));
       auto cb = std::make_unique<BidiRequestCallback>(
           this, control, std::move(config->onPeerTermination));
@@ -9868,12 +9904,17 @@ std::shared_ptr<ReplyContext> MoQSession::makeReplyContext(
     XCHECK(control->writeHandle())
         << "BidiStreamControl handed to makeReplyContext must have a live "
            "write handle";
-    auto token = mergeTokens(
-        cancellationSource_.getToken(), control->getPeerCancelToken());
-    return std::make_shared<BidiStreamReplyContext>(
-        std::move(control), std::move(token));
+    return makeBidiReplyContext(std::move(control));
   }
   return controlStreamReplyContext();
+}
+
+std::shared_ptr<ReplyContext> MoQSession::makeBidiReplyContext(
+    std::shared_ptr<BidiStreamControl> control) {
+  auto token = mergeTokens(
+      cancellationSource_.getToken(), control->getPeerCancelToken());
+  return std::make_shared<BidiStreamReplyContext>(
+      std::move(control), std::move(token));
 }
 
 std::shared_ptr<ReplyContext> MoQSession::controlStreamReplyContext() {

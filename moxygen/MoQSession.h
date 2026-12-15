@@ -991,8 +991,30 @@ class MoQSession : public Subscriber,
       std::shared_ptr<MoQSession> session,
       ReadHandleRef readHandle);
 
+  std::shared_ptr<BidiStreamControl> makeBidiStreamControl(
+      proxygen::WebTransport::StreamWriteHandle* writeHandle,
+      bool finIsCancellation,
+      MoQFrameWriter writer);
+  // makeReplyContext for a non-null control, without its write-handle check.
+  std::shared_ptr<ReplyContext> makeBidiReplyContext(
+      std::shared_ptr<BidiStreamControl> control);
+
   class TrackPublisherImpl;
   class FetchPublisherImpl;
+
+  std::shared_ptr<TrackPublisherImpl> makeTrackPublisher(
+      const FullTrackName& fullTrackName,
+      RequestID requestID,
+      std::optional<TrackAlias> trackAlias,
+      Priority subPriority,
+      GroupOrder groupOrder,
+      bool forward,
+      std::optional<std::chrono::milliseconds> deliveryTimeout = std::nullopt);
+  std::shared_ptr<FetchPublisherImpl> makeFetchPublisher(
+      const FullTrackName& fullTrackName,
+      RequestID requestID,
+      Priority subPriority,
+      GroupOrder groupOrder);
 
   folly::coro::Task<void> handleTrackStatus(
       TrackStatus trackStatus,
@@ -1084,6 +1106,13 @@ class MoQSession : public Subscriber,
       PublishRequest publish,
       std::shared_ptr<ReceiverSubscriptionHandle> publishHandle,
       std::shared_ptr<ReplyContext> replyContext);
+  // publish: the peer PUBLISHed the track rather than this end SUBSCRIBing.
+  std::shared_ptr<SubscribeTrackReceiveState> makeSubscribeTrackReceiveState(
+      const FullTrackName& fullTrackName,
+      RequestID requestID,
+      std::shared_ptr<TrackConsumer> callback,
+      TrackAlias alias,
+      bool publish);
   // Returns false if the peer reused a live track alias.
   bool installPublishReceiveState(
       const FullTrackName& fullTrackName,
