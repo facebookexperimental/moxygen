@@ -99,7 +99,6 @@ moxygen_add_library(moxygen_moq
     Folly::folly_concurrency_process_local_unique_id
     Folly::folly_coro_baton
     Folly::folly_coro_collect
-    Folly::folly_coro_detach_on_cancel
     Folly::folly_coro_future_util
     Folly::folly_coro_shared_promise
     Folly::folly_random

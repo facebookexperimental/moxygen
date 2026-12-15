@@ -12,7 +12,6 @@
 #include <folly/container/F14Set.h>
 #include <folly/coro/Baton.h>
 #include <folly/coro/Collect.h>
-#include <folly/coro/DetachOnCancel.h>
 #include <folly/coro/FutureUtil.h>
 #include <folly/coro/SharedPromise.h>
 #include <quic/common/CircularDeque.h>
@@ -1502,6 +1501,27 @@ bool hasLargestObject(const std::vector<Parameter>& params) {
     return param.key ==
         folly::to_underlying(TrackRequestParamKey::LARGEST_OBJECT);
   });
+}
+
+// Waits for a SemiFuture whose producer ignores cancellation.  Completes on
+// exec with the SemiFuture's outcome (its value dropped), or with
+// OperationCancelled as soon as the awaiting coroutine is cancelled; the
+// SemiFuture then runs on unobserved.  The same result as
+// folly::coro::detachOnCancel, without starting a coroutine per wait.
+template <typename T>
+folly::coro::Future<void> cancellableWait(
+    folly::SemiFuture<T> future,
+    folly::Executor* exec) {
+  auto [promise, wait] = folly::coro::makePromiseContract<void>();
+  std::move(future).via(exec).thenTry(
+      [promise = std::move(promise)](folly::Try<T>&& result) mutable {
+        if (result.hasException()) {
+          promise.setException(std::move(result.exception()));
+        } else {
+          promise.setValue();
+        }
+      });
+  return std::move(wait);
 }
 
 } // namespace
@@ -5560,8 +5580,7 @@ folly::coro::Task<void> MoQSession::dataStreamReadLoop(
           auto awaitRes = co_await co_awaitTry(
               folly::coro::co_withCancellation(
                   mergedToken,
-                  folly::coro::detachOnCancel(
-                      dcb.getFetchBlockedTask().via(exec_.get()))));
+                  cancellableWait(dcb.getFetchBlockedTask(), exec_.get())));
           if (fetchState) {
             fetchState->resumeStallTimeout();
           }
