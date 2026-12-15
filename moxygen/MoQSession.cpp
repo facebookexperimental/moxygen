@@ -2016,7 +2016,7 @@ class MoQSession::TrackPublisherImpl : public MoQSession::PublisherImpl,
   // reported in REQUEST_UPDATE acks. Seeded from the SUBSCRIBE_OK largest.
   std::optional<AbsoluteLocation> largest_;
   std::map<uint64_t, uint64_t> groupRanks_;
-  std::deque<uint64_t> groupRankOrder_;
+  quic::CircularDeque<uint64_t> groupRankOrder_;
 };
 
 class MoQSession::FetchPublisherImpl : public MoQSession::PublisherImpl {
@@ -4372,7 +4372,7 @@ std::unique_ptr<MoQControlCodec> MoQSession::makeBidiCodec(
     std::vector<FrameType> allowedFrames,
     std::optional<RequestID> requestID,
     std::optional<FrameType> okType,
-    std::deque<RequestID>* responseIDQueue) {
+    quic::CircularDeque<RequestID>* responseIDQueue) {
   auto codec = std::make_unique<MoQBidiStreamCodec>(
       negotiatedVersion_,
       callback,

@@ -8,7 +8,7 @@
 
 #include "moxygen/MoQFramer.h"
 
-#include <deque>
+#include <quic/common/CircularDeque.h>
 
 namespace moxygen {
 
@@ -349,7 +349,7 @@ class MoQBidiStreamCodec : public MoQControlCodec {
  public:
   // Terminal uses the stream's primary request id once. Post-terminal pops from
   // the queue (sender appends one entry per REQUEST_UPDATE sent).
-  void setResponseIDQueue(std::deque<RequestID>* queue) {
+  void setResponseIDQueue(quic::CircularDeque<RequestID>* queue) {
     responseIDQueue_ = queue;
   }
   std::optional<RequestID> takeNextResponseRequestID() override {
@@ -374,7 +374,7 @@ class MoQBidiStreamCodec : public MoQControlCodec {
   std::vector<FrameType> allowedFrames_;
   std::optional<RequestID> streamRequestID_;
   std::optional<FrameType> okType_;
-  std::deque<RequestID>* responseIDQueue_{nullptr};
+  quic::CircularDeque<RequestID>* responseIDQueue_{nullptr};
   bool primaryResponseIDConsumed_{false};
   bool firstFrameSeen_{false};
 };

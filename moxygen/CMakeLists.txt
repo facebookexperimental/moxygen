@@ -76,6 +76,7 @@ moxygen_add_library(moxygen_moq_codec
     Folly::folly_logging_logging
   EXPORTED_DEPS
     moxygen_moq_framer
+    mvfst::mvfst_common_circular_deque
 )
 
 moxygen_add_library(moxygen_moq_location
@@ -94,7 +95,6 @@ moxygen_add_library(moxygen_moq
   DEPS
     moxygen_events_moq_delivery_timeout_manager
     moxygen_moq_location
-    mvfst::mvfst_common_circular_deque
     Folly::folly_chrono
     Folly::folly_concurrency_process_local_unique_id
     Folly::folly_coro_baton
@@ -115,6 +115,7 @@ moxygen_add_library(moxygen_moq
     moxygen_stats_moq_stats
     moxygen_util_recent_group_window
     proxygen::proxygen_http_webtransport
+    mvfst::mvfst_common_circular_deque
     mvfst::mvfst_config
     mvfst::mvfst_priority_http_priority_queue
     Folly::folly_cancellation_token

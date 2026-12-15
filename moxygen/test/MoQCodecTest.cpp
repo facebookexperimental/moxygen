@@ -1663,7 +1663,7 @@ TEST(MoQCodecTest, BidiRequestSideRequestOkUsesPendingUpdateIdV18) {
        FrameType::REQUEST_UPDATE,
        FrameType::REQUEST_OK,
        FrameType::REQUEST_ERROR});
-  std::deque<RequestID> responseIDQueue{RequestID(2)};
+  quic::CircularDeque<RequestID> responseIDQueue{RequestID(2)};
   bidiCodec.setResponseIDQueue(&responseIDQueue);
 
   testing::InSequence seq;
@@ -1719,7 +1719,7 @@ TEST(MoQCodecTest, BidiCodecPostTerminalOkV18) {
     // Simulate the sender having dispatched one REQUEST_UPDATE: the codec
     // FIFO-correlates post-terminal REQUEST_OK / REQUEST_ERROR against this
     // queue, so a post-terminal OK is only legal when an id is pending.
-    std::deque<RequestID> responseIDQueue{RequestID(2)};
+    quic::CircularDeque<RequestID> responseIDQueue{RequestID(2)};
     codec.setResponseIDQueue(&responseIDQueue);
     EXPECT_CALL(callback, onConnectionError(ErrorCode::PROTOCOL_VIOLATION))
         .Times(expectError ? 1 : 0);

@@ -8,9 +8,9 @@
 
 #include <folly/io/IOBuf.h>
 #include <folly/portability/GTest.h>
+#include <quic/common/CircularDeque.h>
 #include <moxygen/MoQFramer.h>
 
-#include <deque>
 #include <string>
 #include <vector>
 
@@ -36,7 +36,7 @@ struct TestRequestExchange {
   // The requester's codec admits okType first, then postTerminal.
   FrameType okType;
   std::vector<FrameType> postTerminal;
-  std::deque<RequestID> pendingUpdateIDs;
+  quic::CircularDeque<RequestID> pendingUpdateIDs;
   std::vector<FrameType> responderAllowedFrames;
   std::unique_ptr<folly::IOBuf> toResponder;
   std::vector<ExpectedFrame> atResponder;

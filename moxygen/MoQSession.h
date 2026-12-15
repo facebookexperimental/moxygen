@@ -1210,7 +1210,7 @@ class MoQSession : public Subscriber,
       std::vector<FrameType> allowedFrames,
       std::optional<RequestID> requestID = std::nullopt,
       std::optional<FrameType> okType = std::nullopt,
-      std::deque<RequestID>* responseIDQueue = nullptr);
+      quic::CircularDeque<RequestID>* responseIDQueue = nullptr);
 
   // Core session state
   MoQControlCodec::Direction dir_;

@@ -10,12 +10,12 @@
 #include <folly/Function.h>
 #include <folly/io/IOBufQueue.h>
 #include <proxygen/lib/http/webtransport/WebTransport.h>
+#include <quic/common/CircularDeque.h>
 #include <moxygen/EgressAckTracker.h>
 #include <moxygen/MoQFramer.h>
 #include <moxygen/MoQTypes.h>
 #include <moxygen/ReplyContext.h>
 #include <cstdint>
-#include <deque>
 #include <memory>
 #include <optional>
 
@@ -131,7 +131,7 @@ class BidiStreamControl {
 
   // Draft 18+: sender appends update IDs in send order; the response codec
   // pops from the front when it parses a post-terminal REQUEST_OK/ERROR.
-  std::deque<RequestID>& responseIDQueue() {
+  quic::CircularDeque<RequestID>& responseIDQueue() {
     return responseIDQueue_;
   }
 
@@ -165,7 +165,7 @@ class BidiStreamControl {
       onPeerTerminationFn_;
   std::optional<RequestID> requestID_;
   std::optional<folly::CancellationCallback> writeCancelCb_;
-  std::deque<RequestID> responseIDQueue_;
+  quic::CircularDeque<RequestID> responseIDQueue_;
   PeerClose peerClose_{PeerClose::None};
   bool finIsCancellation_{false};
   bool readLoopExited_{false};

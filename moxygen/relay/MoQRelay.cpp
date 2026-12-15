@@ -11,6 +11,8 @@
 #include "moxygen/MoQFramer.h"
 #include "moxygen/MoQTrackProperties.h"
 
+#include <deque>
+
 namespace {
 constexpr uint8_t kDefaultUpstreamPriority = 128;
 
