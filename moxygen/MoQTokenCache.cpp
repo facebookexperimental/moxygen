@@ -8,6 +8,8 @@
 
 #include <folly/logging/xlog.h>
 
+#include <algorithm>
+
 namespace moxygen {
 folly::Expected<MoQTokenCache::Alias, MoQTokenCache::ErrorCode>
 MoQTokenCache::registerToken(uint64_t tokenType, TokenValue tokenValue) {
@@ -31,22 +33,18 @@ MoQTokenCache::registerToken(
     Alias alias,
     uint64_t tokenType,
     TokenValue tokenValue) {
-  // Check if the cache size limit is exceeded
-  if (aliasToToken_.contains(alias)) {
+  if (findAlias(alias) != tokens_.end()) {
     return folly::makeUnexpected(ErrorCode::DUPLICATE_ALIAS);
   }
+  // Check if the cache size limit is exceeded
   auto tokenSize = cachedSize(tokenValue);
   if (totalSize_ + tokenSize > maxSize_) {
     return folly::makeUnexpected(ErrorCode::LIMIT_EXCEEDED);
   }
   totalSize_ += tokenSize;
 
-  // Insert the new token into the cache with the provided alias
-  lru_.push_back(alias);
   XLOG(DBG4) << "Inserting alias: " << alias;
-
-  aliasToToken_.emplace(
-      alias, CachedToken{tokenType, std::move(tokenValue), --lru_.end()});
+  tokens_.push_back(CachedToken{alias, tokenType, std::move(tokenValue)});
   return folly::unit;
 }
 
@@ -54,10 +52,10 @@ folly::Expected<MoQTokenCache::Alias, MoQTokenCache::ErrorCode>
 MoQTokenCache::getAliasForToken(
     uint64_t tokenType,
     const TokenValue& tokenValue) {
-  for (const auto& [alias, cachedToken] : aliasToToken_) {
+  for (const auto& cachedToken : tokens_) {
     if (cachedToken.tokenType == tokenType &&
         cachedToken.tokenValue == tokenValue) {
-      return alias;
+      return cachedToken.alias;
     }
   }
   return folly::makeUnexpected(ErrorCode::UNKNOWN_TOKEN);
@@ -65,53 +63,54 @@ MoQTokenCache::getAliasForToken(
 
 folly::Expected<folly::Unit, MoQTokenCache::ErrorCode>
 MoQTokenCache::deleteToken(Alias alias) {
-  auto it = aliasToToken_.find(alias);
-  if (it == aliasToToken_.end()) {
+  auto it = findAlias(alias);
+  if (it == tokens_.end()) {
     return folly::makeUnexpected(ErrorCode::UNKNOWN_ALIAS);
   }
-
-  XLOG(DBG4) << "Deleting alias: " << alias;
-  auto size = cachedSize(it->second.tokenValue);
-  XCHECK_GE(totalSize_, size);
-  totalSize_ -= size;
-  lru_.erase(it->second.aliasIt);
-  aliasToToken_.erase(it);
+  eraseToken(it);
   return folly::Unit();
 }
 
 folly::Expected<MoQTokenCache::TokenTypeAndValue, MoQTokenCache::ErrorCode>
 MoQTokenCache::getTokenForAlias(Alias alias) {
-  auto it = aliasToToken_.find(alias);
-  if (it == aliasToToken_.end()) {
+  auto it = findAlias(alias);
+  if (it == tokens_.end()) {
     return folly::makeUnexpected(ErrorCode::UNKNOWN_ALIAS);
   }
 
-  auto& cachedToken = it->second;
-  lru_.splice(lru_.end(), lru_, cachedToken.aliasIt);
-  return TokenTypeAndValue{cachedToken.tokenType, cachedToken.tokenValue};
+  // Move to the most recently used end
+  auto cachedToken = std::move(*it);
+  tokens_.erase(it);
+  tokens_.push_back(std::move(cachedToken));
+  const auto& mru = tokens_.back();
+  return TokenTypeAndValue{mru.tokenType, mru.tokenValue};
 }
 
-MoQTokenCache::Alias MoQTokenCache::evictHelper(std::list<Alias>::iterator it) {
-  XCHECK(it != lru_.end());
-  auto alias = *it;
-  lru_.erase(it);
-  auto tokenIt = aliasToToken_.find(alias);
-  XCHECK(tokenIt != aliasToToken_.end());
-  XCHECK_GE(totalSize_, cachedSize(tokenIt->second.tokenValue));
+MoQTokenCache::Tokens::iterator MoQTokenCache::findAlias(Alias alias) {
+  return std::find_if(
+      tokens_.begin(), tokens_.end(), [alias](const CachedToken& token) {
+        return token.alias == alias;
+      });
+}
+
+MoQTokenCache::Alias MoQTokenCache::eraseToken(Tokens::iterator it) {
+  auto alias = it->alias;
+  auto size = cachedSize(it->tokenValue);
+  XCHECK_GE(totalSize_, size);
   XLOG(DBG4) << "Removing alias: " << alias;
-  totalSize_ -= cachedSize(tokenIt->second.tokenValue);
-  aliasToToken_.erase(tokenIt);
+  totalSize_ -= size;
+  tokens_.erase(it);
   return alias;
 }
 
 MoQTokenCache::Alias MoQTokenCache::evictLRU() {
-  XCHECK(!lru_.empty());
-  return evictHelper(lru_.begin());
+  XCHECK(!tokens_.empty());
+  return eraseToken(tokens_.begin());
 }
 
 MoQTokenCache::Alias MoQTokenCache::evictMRU() {
-  XCHECK(!lru_.empty());
-  return evictHelper(--lru_.end());
+  XCHECK(!tokens_.empty());
+  return eraseToken(std::prev(tokens_.end()));
 }
 
 } // namespace moxygen

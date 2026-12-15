@@ -355,7 +355,6 @@ moxygen_add_library(moxygen_moq_token_cache
   DEPS
     Folly::folly_logging_logging
   EXPORTED_DEPS
-    Folly::folly_container_f14_hash
     Folly::folly_expected
 )
 

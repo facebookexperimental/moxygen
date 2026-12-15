@@ -7,9 +7,9 @@
 #pragma once
 
 #include <folly/Expected.h>
-#include <folly/container/F14Map.h>
 #include <cstdint>
-#include <list>
+#include <string>
+#include <vector>
 
 namespace moxygen {
 class MoQTokenCache {
@@ -86,15 +86,20 @@ class MoQTokenCache {
   constexpr static uint64_t kTokenOverhead = 16;
 
  private:
-  MoQTokenCache::Alias evictHelper(std::list<Alias>::iterator it);
-
   struct CachedToken {
+    Alias alias;
     uint64_t tokenType;
     TokenValue tokenValue;
-    std::list<Alias>::iterator aliasIt;
   };
-  folly::F14FastMap<Alias, CachedToken> aliasToToken_;
-  std::list<Alias> lru_; // technically only used by encoders, but it's O(1)
+  using Tokens = std::vector<CachedToken>;
+
+  Tokens::iterator findAlias(Alias alias);
+  Alias eraseToken(Tokens::iterator it);
+
+  // Least recently used first. Lookups are linear scans; every entry costs at
+  // least kTokenOverhead, and the session caps the caches at 4 KB (<= 256
+  // entries).
+  Tokens tokens_;
   uint64_t maxSize_;
   uint64_t nextAlias_ = 0;
   uint64_t totalSize_ = 0;
