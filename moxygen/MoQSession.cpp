@@ -1426,7 +1426,9 @@ class RequestUpdateSequencer {
 
   std::vector<std::shared_ptr<Batch>> takeQueued() {
     dispatchScheduled_ = false;
-    inFlight_.insert(inFlight_.end(), queued_.begin(), queued_.end());
+    for (const auto& batch : queued_) {
+      inFlight_.push_back(batch);
+    }
     return std::exchange(queued_, {});
   }
 
@@ -1454,7 +1456,7 @@ class RequestUpdateSequencer {
 
  private:
   std::vector<std::shared_ptr<Batch>> queued_;
-  std::deque<std::shared_ptr<Batch>> inFlight_;
+  quic::CircularDeque<std::shared_ptr<Batch>> inFlight_;
   bool dispatchScheduled_{false};
 };
 
