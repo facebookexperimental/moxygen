@@ -262,6 +262,8 @@ int main(int argc, char* argv[]) {
 
   // Clock loop: runs on the main evb so the sleep continuation always targets
   // a live executor. tick() hops to the publisher's session evb for fan-out.
+  // Ticks just after each wall-clock second starts, when the Largest Object
+  // that subscribers see first names that second.
   folly::CancellationSource cancelSrc;
   co_withExecutor(
       &evb,
@@ -270,9 +272,15 @@ int main(int argc, char* argv[]) {
             folly::EventBaseThreadTimekeeper timekeeper(evb);
             while (!cancelSrc.isCancellationRequested()) {
               publisher->tick();
+              auto now = std::chrono::system_clock::now();
+              auto next = std::chrono::floor<std::chrono::seconds>(now) +
+                  std::chrono::seconds(1) + std::chrono::milliseconds(5);
               co_await folly::coro::co_withCancellation(
                   cancelSrc.getToken(),
-                  folly::coro::sleep(std::chrono::seconds(1), &timekeeper));
+                  folly::coro::sleep(
+                      std::chrono::duration_cast<folly::HighResDuration>(
+                          next - now),
+                      &timekeeper));
             }
           }))
       .start();
