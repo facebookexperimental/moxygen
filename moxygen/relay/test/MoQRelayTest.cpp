@@ -3331,81 +3331,58 @@ TEST_F(MoQRelayTest, PublishReplacesSubscribeDrainsOldAndServesNew) {
   removeSession(subscriberSession);
 }
 
-// ---------------------------------------------------------------------------
-// MoQForwarder double-add tests
-//
-// When addSubscriber(session, subReq, consumer) is called for a session that
-// already has a subscriber in the forwarder (e.g. from a prior
-// addSubscriber(session, forward) call), the emplace into subscribers_ is a
-// no-op. Before the fix:
-//   - A new orphaned subscriber (not in the map) was returned.
-//   - addForwardingSubscriber() was called unconditionally, inflating the
-//   count.
-// After the fix:
-//   - The existing in-map subscriber is returned.
-//   - addForwardingSubscriber() is guarded by whether insertion actually
-//   occurred.
-// ---------------------------------------------------------------------------
-
-// Calling addSubscriber(subReq, consumer) for a session that was previously
-// added via addSubscriber(forward) must return the in-map subscriber (not an
-// orphan) and must not inflate the forwarding count.
-TEST_F(
-    MoQRelayTest,
-    ForwarderDoubleAdd_ReturnsExistingSubscriberAndNoCountInflation) {
+// A session can hold a PUBLISH-served and a SUBSCRIBE-served subscription to
+// the same track.
+TEST_F(MoQRelayTest, ForwarderKeepsPublishAndSubscribeFromOneSession) {
   auto session = createMockSession();
   auto forwarder = std::make_shared<MoQForwarder>(kTestTrackName, std::nullopt);
-
-  // First add via the publishToSession path.
-  auto first = forwarder->addSubscriber(session->sessionId(), /*forward=*/true);
-  ASSERT_NE(first, nullptr);
-  EXPECT_FALSE(forwarder->empty());
-  EXPECT_EQ(forwarder->numForwardingSubscribers(), 1);
-
-  // Second add via the direct-subscribe path — same session, already in map.
+  auto published =
+      forwarder->makeSubscriber(session->sessionId(), /*forward=*/true);
+  ASSERT_NE(published, nullptr);
+  ASSERT_TRUE(
+      forwarder->addSubscriber(published, RequestID(1), createMockConsumer()));
   SubscribeRequest subReq;
   subReq.fullTrackName = kTestTrackName;
-  subReq.requestID = RequestID(1);
+  subReq.requestID = RequestID(2);
   subReq.forward = true;
-  auto consumer = createMockConsumer();
 
-  auto second = forwarder->addSubscriber(
-      session->sessionId(), subReq, std::move(consumer));
-  ASSERT_NE(second, nullptr);
+  auto subscribed = forwarder->addSubscriber(
+      session->sessionId(), subReq, createMockConsumer());
 
-  // Must return the existing in-map entry, not a new orphaned subscriber.
-  EXPECT_EQ(first.get(), second.get());
-
-  // Forwarding count must not be inflated — still 1, not 2.
-  EXPECT_EQ(forwarder->numForwardingSubscribers(), 1);
-
-  // Exactly one subscriber is in the map — one removal empties the forwarder.
-  forwarder->removeSubscriber(session->sessionId(), std::nullopt, "test");
+  ASSERT_NE(subscribed, nullptr);
+  EXPECT_NE(subscribed, published);
+  EXPECT_EQ(forwarder->numForwardingSubscribers(), 2);
+  forwarder->removeSession(session->sessionId(), std::nullopt, "test");
   EXPECT_TRUE(forwarder->empty());
   EXPECT_EQ(forwarder->numForwardingSubscribers(), 0);
 }
 
-// Calling addSubscriber(session, forward) twice for the same session must
-// return the in-map subscriber and must not inflate the forwarding count.
-TEST_F(
-    MoQRelayTest,
-    ForwarderDoubleAdd_ForwardOverload_ReturnsExistingSubscriberAndNoCountInflation) {
+// A subscription that reuses the request ID of one in the forwarder is refused
+// and does not inflate the forwarding count.
+TEST_F(MoQRelayTest, ForwarderRefusesADuplicateRequestID) {
   auto session = createMockSession();
   auto forwarder = std::make_shared<MoQForwarder>(kTestTrackName, std::nullopt);
+  auto published =
+      forwarder->makeSubscriber(session->sessionId(), /*forward=*/true);
+  ASSERT_TRUE(
+      forwarder->addSubscriber(published, RequestID(1), createMockConsumer()));
+  auto republished =
+      forwarder->makeSubscriber(session->sessionId(), /*forward=*/true);
+  SubscribeRequest subReq;
+  subReq.fullTrackName = kTestTrackName;
+  subReq.requestID = RequestID(1);
+  subReq.forward = true;
 
-  auto first = forwarder->addSubscriber(session->sessionId(), /*forward=*/true);
-  ASSERT_NE(first, nullptr);
-  EXPECT_FALSE(forwarder->empty());
+  EXPECT_FALSE(forwarder->addSubscriber(
+      republished, RequestID(1), createMockConsumer()));
+  EXPECT_EQ(
+      forwarder->addSubscriber(
+          session->sessionId(), subReq, createMockConsumer()),
+      nullptr);
+
   EXPECT_EQ(forwarder->numForwardingSubscribers(), 1);
-
-  auto second =
-      forwarder->addSubscriber(session->sessionId(), /*forward=*/true);
-  ASSERT_NE(second, nullptr);
-
-  EXPECT_EQ(first.get(), second.get());
-  EXPECT_EQ(forwarder->numForwardingSubscribers(), 1);
-
-  forwarder->removeSubscriber(session->sessionId(), std::nullopt, "test");
+  forwarder->removeSubscriber(
+      session->sessionId(), RequestID(1), std::nullopt, "test");
   EXPECT_TRUE(forwarder->empty());
   EXPECT_EQ(forwarder->numForwardingSubscribers(), 0);
 }
@@ -3705,8 +3682,9 @@ TEST_F(MoQRelayTest, OnPublishOkUpdatesForwardingCount) {
 
   // Adding a forwarding subscriber fires forwardChanged (0->1).
   auto subscriber =
-      forwarder->addSubscriber(session->sessionId(), /*forward=*/true);
+      forwarder->makeSubscriber(session->sessionId(), /*forward=*/true);
   ASSERT_NE(subscriber, nullptr);
+  ASSERT_TRUE(forwarder->addSubscriber(subscriber, RequestID(0), nullptr));
   EXPECT_EQ(forwarder->numForwardingSubscribers(), 1u);
   ASSERT_EQ(cb->calls.size(), 1u);
   EXPECT_EQ(cb->calls[0], 1u);

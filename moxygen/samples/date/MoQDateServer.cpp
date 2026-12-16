@@ -70,24 +70,28 @@ folly::coro::Task<PublishRequest> DatePublisher::callPublish(
     publisherEvb_ = executor.get();
   }
 
-  // MoQForwarder::Subscriber is itself a SubscriptionHandle, so add it to
-  // the forwarder first and pass it directly as the handle to publish().
+  // MoQForwarder::Subscriber is itself a SubscriptionHandle, so make it
+  // first and pass it directly as the handle to publish().
   auto subscriptionHandle =
-      forwarder_.addSubscriber(session->sessionId(), req.forward);
+      forwarder_.makeSubscriber(session->sessionId(), req.forward);
   if (!subscriptionHandle) {
-    XLOG(ERR) << "Publish failed: addSubscriber returned null (draining?)";
+    XLOG(ERR) << "Publish failed: makeSubscriber returned null (draining?)";
     co_return req;
   }
-  auto guard = folly::makeGuard(
-      [subscriptionHandle] { subscriptionHandle->unsubscribe(); });
 
   auto publishResponse = session->publish(req, subscriptionHandle);
   if (!publishResponse.hasValue()) {
     XLOG(ERR) << "Publish error: " << publishResponse.error().reasonPhrase;
     co_return req;
   }
-  subscriptionHandle->trackConsumer =
-      std::move(publishResponse.value().consumer);
+  if (!forwarder_.addSubscriber(
+          subscriptionHandle,
+          publishResponse->requestID,
+          std::move(publishResponse->consumer))) {
+    co_return req;
+  }
+  auto guard = folly::makeGuard(
+      [subscriptionHandle] { subscriptionHandle->unsubscribe(); });
 
   auto pubResult =
       co_await co_awaitTry(std::move(publishResponse.value().reply));
@@ -109,7 +113,7 @@ void DatePublisher::removeSubscriber(
     SessionId sessionId,
     std::optional<PublishDone> pubDone,
     const std::string& reason) {
-  forwarder_.removeSubscriber(sessionId, std::move(pubDone), reason);
+  forwarder_.removeSession(sessionId, std::move(pubDone), reason);
 }
 
 std::pair<uint64_t, uint64_t> DatePublisher::now() {
@@ -263,7 +267,7 @@ folly::coro::Task<Publisher::FetchResult> DatePublisher::fetch(
 void DatePublisher::goaway(Goaway goaway) {
   XLOG(INFO) << "Processing goaway uri=" << goaway.newSessionUri;
   // TODO: relay is going away
-  forwarder_.removeSubscriber(
+  forwarder_.removeSession(
       MoQSession::getRequestContext().sessionId, std::nullopt, "goaway");
 }
 

@@ -367,14 +367,17 @@ CO_TEST_P_X(MoQSessionTest, DuplicatePublishRequestID) {
   auto reply1 = co_await std::move(result1.value().reply);
   EXPECT_TRUE(reply1.hasValue());
 
-  // Second PUBLISH with same RequestID should succeed
-  // (session-level duplicate detection isn't enforced)
-  EXPECT_CALL(*serverSubscriber, publish(_, _))
-      .WillOnce(
-          [](PublishRequest actualPub,
-             std::shared_ptr<SubscriptionHandle>) -> Subscriber::PublishResult {
-            return makePublishOkResult(actualPub);
-          });
+  // publish() assigns the second PUBLISH its own request ID. Before draft 22
+  // the peer refuses a second subscription to the track.
+  const bool refused = getDraftMajorVersion(getServerSelectedVersion()) < 22;
+  if (!refused) {
+    EXPECT_CALL(*serverSubscriber, publish(_, _))
+        .WillOnce(
+            [](PublishRequest actualPub, std::shared_ptr<SubscriptionHandle>)
+                -> Subscriber::PublishResult {
+              return makePublishOkResult(actualPub);
+            });
+  }
 
   // Create MockSubscriptionHandle to return to client
   auto handle2 = makePublishHandle();
@@ -384,7 +387,13 @@ CO_TEST_P_X(MoQSessionTest, DuplicatePublishRequestID) {
 
   // Wait for second publish to complete
   auto reply2 = co_await std::move(result2.value().reply);
-  EXPECT_TRUE(reply2.hasValue());
+  if (refused) {
+    CO_ASSERT_TRUE(reply2.hasError());
+    EXPECT_EQ(
+        reply2.error().errorCode, PublishErrorCode::DUPLICATE_SUBSCRIPTION);
+  } else {
+    EXPECT_TRUE(reply2.hasValue());
+  }
 
   clientSession_->close(SessionCloseErrorCode::NO_ERROR);
 }
@@ -687,6 +696,62 @@ CO_TEST_P_X(MoQSessionTest, PublishBasicSuccess) {
 
   EXPECT_TRUE(mockCalled) << "Mock was never called";
 
+  clientSession_->close(SessionCloseErrorCode::NO_ERROR);
+}
+CO_TEST_P_X(MoQSessionTest, PublishResultCarriesRequestID) {
+  co_await setupMoQSessionForPublish(initialMaxRequestID_);
+  std::optional<RequestID> received;
+  EXPECT_CALL(*serverSubscriber, publish(_, _))
+      .WillOnce(
+          [&received](
+              const PublishRequest& actualPub,
+              std::shared_ptr<SubscriptionHandle>)
+              -> Subscriber::PublishResult {
+            received = actualPub.requestID;
+            return makePublishOkResult(actualPub);
+          });
+  PublishRequest pub;
+  pub.requestID = kAutoRequestID;
+  pub.fullTrackName = FullTrackName{TrackNamespace{{"test"}}, "test-track"};
+
+  auto result = clientSession_->publish(std::move(pub), makePublishHandle());
+  CO_ASSERT_TRUE(result.hasValue());
+  auto replyRes = co_await std::move(result->reply);
+
+  EXPECT_TRUE(replyRes.hasValue());
+  EXPECT_NE(result->requestID, kAutoRequestID);
+  EXPECT_EQ(received, result->requestID);
+  clientSession_->close(SessionCloseErrorCode::NO_ERROR);
+}
+CO_TEST_P_X(MoQSessionTest, PublishForSubscribedTrackIsRefusedBeforeDraft22) {
+  if (getDraftMajorVersion(getServerSelectedVersion()) >= 22) {
+    co_return;
+  }
+  co_await setupMoQSessionForPublish(initialMaxRequestID_);
+  FullTrackName ftn{TrackNamespace{{"test"}}, "test-track"};
+  expectSubscribe([](auto sub, auto) -> TaskSubscribeResult {
+    co_return makeSubscribeOkResult(sub);
+  });
+  auto consumer = std::make_shared<testing::NiceMock<MockTrackConsumer>>();
+  ON_CALL(*consumer, setTrackAlias(_))
+      .WillByDefault(
+          testing::Return(
+              folly::Expected<folly::Unit, MoQPublishError>(folly::unit)));
+  ON_CALL(*consumer, publishDone(_))
+      .WillByDefault(testing::Return(folly::unit));
+  auto subRes = co_await clientSession_->subscribe(getSubscribe(ftn), consumer);
+  CO_ASSERT_TRUE(subRes.hasValue());
+
+  PublishRequest pub;
+  pub.requestID = kAutoRequestID;
+  pub.fullTrackName = ftn;
+  auto publishResult = serverSession_->publish(pub, makePublishHandle());
+  CO_ASSERT_TRUE(publishResult.hasValue());
+  auto replyRes = co_await std::move(publishResult->reply);
+
+  CO_ASSERT_TRUE(replyRes.hasError());
+  EXPECT_EQ(
+      replyRes.error().errorCode, PublishErrorCode::DUPLICATE_SUBSCRIPTION);
   clientSession_->close(SessionCloseErrorCode::NO_ERROR);
 }
 CO_TEST_P_X(MoQSessionTest, PublishWithFilterParameters) {

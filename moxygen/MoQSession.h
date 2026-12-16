@@ -1276,6 +1276,8 @@ class MoQSession : public Subscriber,
       bool parityMatters = true);
   bool shouldRejectNewPeerRequestDueToGoaway() const;
   bool shouldFailNewLocalRequestDueToGoaway() const;
+  // Before draft 22, a session holds one subscription per track each way.
+  bool oneSubscriptionPerTrack() const;
   // The error for a new local request that must not start: the session is
   // closed, or draining unless allowedWhileDraining, or got a GOAWAY.
   std::optional<RequestError> refuseNewLocalRequest(
@@ -1736,9 +1738,37 @@ class MoQSession : public Subscriber,
       RequestID requestID,
       std::shared_ptr<PublisherImpl> publisher);
 
+  // Maps each subscribed track to its request. Empty unless
+  // oneSubscriptionPerTrack().
+  class TrackSubscriptions {
+   public:
+    bool contains(const FullTrackName& ftn) const {
+      return requests_.contains(ftn);
+    }
+    void add(const FullTrackName& ftn, RequestID requestID) {
+      requests_.try_emplace(ftn, requestID);
+    }
+    void remove(const FullTrackName& ftn, RequestID requestID) {
+      auto it = requests_.find(ftn);
+      if (it != requests_.end() && it->second == requestID) {
+        requests_.erase(it);
+      }
+    }
+    void clear() {
+      requests_.clear();
+    }
+
+   private:
+    folly::F14FastMap<FullTrackName, RequestID, FullTrackName::hash> requests_;
+  };
+
   // Private session state
   folly::F14FastMap<RequestID, std::shared_ptr<PublisherImpl>, RequestID::hash>
       pubTracks_;
+  // SUBSCRIBEs this session serves and PUBLISHes it sends.
+  TrackSubscriptions publishedTracks_;
+  // SUBSCRIBEs this session sends and PUBLISHes it accepts.
+  TrackSubscriptions subscribedTracks_;
   folly::F14FastSet<FullTrackName, FullTrackName::hash> pendingPublishTracks_;
   folly::F14FastSet<FullTrackName, FullTrackName::hash> pendingSubscribeTracks_;
   // Datagrams that arrived before their track alias was known. handleDatagram

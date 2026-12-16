@@ -1813,21 +1813,13 @@ TEST_F(MoQProxyJoiningTest, FirstViewerKeepsTheUpstreamAnchor) {
   EXPECT_EQ(firstViewerLive_->received, live);
 }
 
-TEST_F(MoQProxyJoiningTest, SecondSubscriptionFromSameSessionIsRejected) {
+TEST_F(MoQProxyJoiningTest, SecondSubscriptionFromSameSessionIsServed) {
   establish();
 
-  auto duplicate = subscribe(firstViewer_, makeSubscribeRequest(RequestID(2)));
-  auto joinDuplicate =
-      fetch(firstViewer_, joiningFetch(RequestID(7), RequestID(2), 0));
+  auto second = subscribe(firstViewer_, makeSubscribeRequest(RequestID(2)));
 
-  ASSERT_TRUE(duplicate.hasError());
-  EXPECT_EQ(
-      duplicate.error().errorCode, SubscribeErrorCode::DUPLICATE_SUBSCRIPTION);
-  // The first subscription was not replaced by the second one.
-  ASSERT_TRUE(joinDuplicate.hasError());
-  EXPECT_EQ(
-      joinDuplicate.error().errorCode,
-      FetchErrorCode::INVALID_JOINING_REQUEST_ID);
+  ASSERT_TRUE(second.hasValue());
+  EXPECT_NE(second.value(), firstHandle_);
 }
 
 TEST_F(MoQProxyJoiningTest, CancellingLocalReplayStopsFurtherWrites) {

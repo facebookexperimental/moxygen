@@ -258,29 +258,23 @@ std::shared_ptr<MoQForwarder::Subscriber> MoQForwarder::addSubscriber(
   subscriber->priority = subReq.priority;
   subscriber->groupOrder = subReq.groupOrder;
   subscriber->params = subReq.params;
-  // If the session already has a subscriber (e.g. from a prior
-  // addSubscriber(sessionId, forward) call), emplace is a no-op. Return the
-  // existing in-map entry and only increment the forwarding count when a new
-  // entry was actually inserted.
-  auto [it, inserted] = subscribers_.emplace(sessionId, subscriber);
-  if (inserted && subReq.forward) {
-    addForwardingSubscriber();
+  if (!insertSubscriber(subscriber)) {
+    return nullptr;
   }
-  if (!inserted && replaceDuplicateSubscriptions_) {
-    replaceSubscriber(it, subscriber);
-    return subscriber;
+  if (replaceDuplicateSubscriptions_) {
+    removeOtherSessionSubscribers(*subscriber);
   }
-  return it->second;
+  return subscriber;
 }
 
-std::shared_ptr<MoQForwarder::Subscriber> MoQForwarder::addSubscriber(
+std::shared_ptr<MoQForwarder::Subscriber> MoQForwarder::makeSubscriber(
     SessionId sessionId,
     bool forward) {
   if (draining_) {
-    XLOG(ERR) << "addSubscriber called on draining track";
+    XLOG(ERR) << "makeSubscriber called on draining track";
     return nullptr;
   }
-  auto subscriber = std::make_shared<MoQForwarder::Subscriber>(
+  return std::make_shared<MoQForwarder::Subscriber>(
       *this,
       SubscribeOk{
           RequestID(0),
@@ -290,39 +284,61 @@ std::shared_ptr<MoQForwarder::Subscriber> MoQForwarder::addSubscriber(
           largest_,
           extensions_},
       sessionId,
-      RequestID(0),
+      kAutoRequestID,
       SubscribeRange{{0, 0}, kLocationMax},
       nullptr,
       forward);
-  auto [it, inserted] = subscribers_.emplace(sessionId, subscriber);
-  if (inserted && forward) {
+}
+
+bool MoQForwarder::addSubscriber(
+    const std::shared_ptr<Subscriber>& subscriber,
+    RequestID requestID,
+    std::shared_ptr<TrackConsumer> consumer) {
+  if (draining_) {
+    XLOG(ERR) << "addSubscriber called on draining track";
+    return false;
+  }
+  subscriber->requestID = requestID;
+  subscriber->trackConsumer = std::move(consumer);
+  return insertSubscriber(subscriber);
+}
+
+bool MoQForwarder::insertSubscriber(
+    const std::shared_ptr<Subscriber>& subscriber) {
+  if (!subscribers_
+           .emplace(
+               SubscriberKey{subscriber->sessionId, subscriber->requestID},
+               subscriber)
+           .second) {
+    XLOG(ERR) << "Duplicate requestID=" << subscriber->requestID
+              << " sess=" << subscriber->sessionId;
+    return false;
+  }
+  if (subscriber->shouldForward) {
     addForwardingSubscriber();
   }
-  return it->second;
+  return true;
+}
+
+bool MoQForwarder::hasSubscriber(SessionId sessionId) const {
+  return std::any_of(
+      subscribers_.begin(), subscribers_.end(), [&](const auto& entry) {
+        return entry.first.sessionId == sessionId;
+      });
 }
 
 folly::Expected<SubscribeRange, FetchError> MoQForwarder::resolveJoiningFetch(
     SessionId sessionId,
     const JoiningFetch& joining) const {
-  auto subIt = subscribers_.find(sessionId);
+  auto subIt = joining.joiningRequestID
+      ? subscribers_.find(SubscriberKey{sessionId, *joining.joiningRequestID})
+      : subscribers_.end();
   if (subIt == subscribers_.end()) {
-    XLOG(ERR) << "Session not found";
+    XLOG(ERR) << "Joining Fetch does not name a Subscribe for this track";
     return folly::makeUnexpected(
         FetchError{
             RequestID(0),
-            FetchErrorCode::DOES_NOT_EXIST,
-            "Session has no active subscribe"});
-  }
-  if (!joining.joiningRequestID.has_value() ||
-      subIt->second->requestID != *joining.joiningRequestID) {
-    XLOG(ERR) << (joining.joiningRequestID ? joining.joiningRequestID->value
-                                           : 0)
-              << " does not name a Subscribe "
-                 " for this track";
-    return folly::makeUnexpected(
-        FetchError{
-            RequestID(0),
-            FetchErrorCode::INTERNAL_ERROR,
+            FetchErrorCode::INVALID_JOINING_REQUEST_ID,
             "Incorrect RequestID for Track"});
   }
   if (!subIt->second->shouldForward) {
@@ -364,13 +380,16 @@ folly::Expected<SubscribeRange, FetchError> MoQForwarder::resolveJoiningFetch(
 
 void MoQForwarder::drainSubscriber(
     SessionId sessionId,
+    RequestID requestID,
     PublishDone pubDone,
     const std::string& callsite) {
-  XLOG(DBG1) << __func__ << " from " << callsite << " session=" << sessionId;
-  auto subIt = subscribers_.find(sessionId);
+  XLOG(DBG1) << __func__ << " from " << callsite << " session=" << sessionId
+             << " requestID=" << requestID;
+  const SubscriberKey key{sessionId, requestID};
+  auto subIt = subscribers_.find(key);
   if (subIt == subscribers_.end()) {
-    XLOG(WARNING) << "Session not found in drainSubscriber from " << callsite
-                  << " sess=" << sessionId;
+    XLOG(WARNING) << "Subscriber not found in drainSubscriber from " << callsite
+                  << " sess=" << sessionId << " requestID=" << requestID;
     return;
   }
 
@@ -383,7 +402,7 @@ void MoQForwarder::drainSubscriber(
   }
   // publishDone can re-enter and remove this subscriber, e.g. through a
   // subscription handle that unsubscribes when it is destroyed.
-  subIt = subscribers_.find(sessionId);
+  subIt = subscribers_.find(key);
   if (subIt == subscribers_.end() || subIt->second != subscriber) {
     return;
   }
@@ -403,16 +422,40 @@ void MoQForwarder::drainSubscriber(
 
 void MoQForwarder::removeSubscriber(
     SessionId sessionId,
+    RequestID requestID,
     std::optional<PublishDone> pubDone,
     const std::string& callsite) {
-  XLOG(DBG1) << __func__ << " from " << callsite << " session=" << sessionId;
-  auto subIt = subscribers_.find(sessionId);
+  XLOG(DBG1) << __func__ << " from " << callsite << " session=" << sessionId
+             << " requestID=" << requestID;
+  auto subIt = subscribers_.find(SubscriberKey{sessionId, requestID});
   if (subIt == subscribers_.end()) {
-    XLOG(WARNING) << "Session not found in removeSubscriber from " << callsite
-                  << " sess=" << sessionId;
+    XLOG(WARNING) << "Subscriber not found in removeSubscriber from "
+                  << callsite << " sess=" << sessionId
+                  << " requestID=" << requestID;
     return;
   }
   removeSubscriberIt(subIt, std::move(pubDone), callsite);
+}
+
+void MoQForwarder::removeSession(
+    SessionId sessionId,
+    std::optional<PublishDone> pubDone,
+    const std::string& callsite) {
+  OnEmptyGuard guard(this);
+  for (auto requestID : sessionRequestIDs(sessionId)) {
+    removeSubscriber(sessionId, requestID, pubDone, callsite);
+  }
+}
+
+std::vector<RequestID> MoQForwarder::sessionRequestIDs(
+    SessionId sessionId) const {
+  std::vector<RequestID> requestIDs;
+  for (const auto& [key, _] : subscribers_) {
+    if (key.sessionId == sessionId) {
+      requestIDs.push_back(key.requestID);
+    }
+  }
+  return requestIDs;
 }
 
 void MoQForwarder::checkAndFireOnEmpty() {
@@ -475,30 +518,23 @@ void MoQForwarder::removeSubscriberIt(
   checkAndFireOnEmpty();
 }
 
-void MoQForwarder::replaceSubscriber(
-    SubscriberMap::iterator subIt,
-    std::shared_ptr<Subscriber> subscriber) {
+void MoQForwarder::removeOtherSessionSubscribers(const Subscriber& subscriber) {
   OnEmptyGuard guard(this);
-  auto replaced = std::exchange(subIt->second, subscriber);
-  if (replaced->shouldForward && !subscriber->shouldForward) {
-    removeForwardingSubscriber();
-  } else if (!replaced->shouldForward && subscriber->shouldForward) {
-    addForwardingSubscriber();
-  }
-  replaced->detach();
-  XLOG(DBG1) << "Replacing subscriber=" << replaced.get()
-             << " requestID=" << replaced->requestID
-             << " with requestID=" << subscriber->requestID;
-  for (auto& subgroup : replaced->subgroups) {
-    subgroup.second->reset(ResetStreamErrorCode::CANCELLED);
-  }
-  if (replaced->trackConsumer) {
-    replaced->trackConsumer->publishDone(
+  for (auto requestID : sessionRequestIDs(subscriber.sessionId)) {
+    if (requestID == subscriber.requestID) {
+      continue;
+    }
+    XLOG(DBG1) << "Replacing subscriber requestID=" << requestID
+               << " with requestID=" << subscriber.requestID;
+    removeSubscriber(
+        subscriber.sessionId,
+        requestID,
         PublishDone{
-            replaced->requestID,
+            requestID,
             PublishDoneStatusCode::SUBSCRIPTION_ENDED,
             0,
-            "replaced by a newer subscription"});
+            "replaced by a newer subscription"},
+        "replaceDuplicateSubscriptions");
   }
 }
 
@@ -540,6 +576,7 @@ bool MoQForwarder::checkPastEnd(const Subscriber& sub) {
     XLOG(DBG4) << "removeSubscriber from checkPastEnd";
     removeSubscriber(
         sub.sessionId,
+        sub.requestID,
         PublishDone{
             sub.requestID,
             PublishDoneStatusCode::SUBSCRIPTION_ENDED,
@@ -559,6 +596,7 @@ void MoQForwarder::removeSubscriberOnError(
             << " err=" << err.what();
   removeSubscriber(
       sub.sessionId,
+      sub.requestID,
       PublishDone{
           sub.requestID,
           PublishDoneStatusCode::INTERNAL_ERROR,
@@ -586,7 +624,7 @@ void MoQForwarder::handleSubgroupError(
     // Nothing will close this subgroup now, so a draining subscriber waiting
     // only on it has to be retired here.
     if (sub.shouldRemove()) {
-      removeSubscriber(sub.sessionId, std::nullopt, callsite);
+      removeSubscriber(sub.sessionId, sub.requestID, std::nullopt, callsite);
     }
   } else {
     // Hard error - remove the entire subscription
@@ -650,7 +688,10 @@ folly::
         anyReset = true;
         if (sub->shouldRemove()) {
           removeSubscriber(
-              sub->sessionId, std::nullopt, "beginSubgroup duplicate");
+              sub->sessionId,
+              sub->requestID,
+              std::nullopt,
+              "beginSubgroup duplicate");
         }
       } else if (
           !sub->isDraining() &&
@@ -792,6 +833,7 @@ void MoQForwarder::drainSubscribers(const PublishDone& pubDone) {
   forEachSubscriber([&](const std::shared_ptr<Subscriber>& sub) {
     drainSubscriber(
         sub->sessionId,
+        sub->requestID,
         PublishDone{
             sub->requestID,
             pubDone.statusCode,
@@ -891,7 +933,7 @@ void MoQForwarder::Subscriber::setExtensions(Extensions extensions) {
 
 PublishRequest MoQForwarder::Subscriber::getPublishRequest() const {
   return PublishRequest{
-      RequestID(0),
+      kAutoRequestID,
       forwarder->fullTrackName(),
       TrackAlias(0),
       forwarder->groupOrder(),
@@ -933,9 +975,6 @@ void MoQForwarder::Subscriber::onPublishOk(const PublishOk& pubOk) {
   if (!forwarder) {
     return;
   }
-  // PUBLISH-served subscriptions carry the real id only after PUBLISH_OK; a
-  // later joining fetch matches against it in resolveJoiningFetch.
-  requestID = pubOk.requestID;
   if (!pubOk.params.isParamAllowed(TrackRequestParamKey::FORWARD)) {
     return;
   }
@@ -1038,7 +1077,7 @@ void MoQForwarder::Subscriber::unsubscribe(ResetStreamErrorCode /*code*/) {
   if (!forwarder) {
     return;
   }
-  auto it = forwarder->subscribers_.find(sessionId);
+  auto it = forwarder->subscribers_.find(SubscriberKey{sessionId, requestID});
   if (it != forwarder->subscribers_.end() && it->second.get() == this) {
     forwarder->removeSubscriberIt(it, std::nullopt, "unsubscribe");
   }
@@ -1123,7 +1162,8 @@ void MoQForwarder::SubgroupForwarder::closeSubgroupForSubscriber(
   sub->tombstonedSubgroups.erase(identifier_);
   // If this subscriber is draining and this was the last subgroup, remove it
   if (sub->shouldRemove()) {
-    forwarder_->removeSubscriber(sub->sessionId, std::nullopt, callsite);
+    forwarder_->removeSubscriber(
+        sub->sessionId, sub->requestID, std::nullopt, callsite);
   }
 }
 

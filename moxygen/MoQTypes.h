@@ -1015,8 +1015,8 @@ struct TrackAlias {
 std::ostream& operator<<(std::ostream& os, TrackAlias alias);
 
 struct RequestID {
-  /* implicit */ RequestID(uint64_t v) : value(v) {}
-  RequestID() = default;
+  /* implicit */ constexpr RequestID(uint64_t v) : value(v) {}
+  constexpr RequestID() = default;
   uint64_t value{0};
   bool operator==(const RequestID& s) const {
     return value == s.value;
@@ -1043,6 +1043,9 @@ struct RequestID {
   };
 };
 std::ostream& operator<<(std::ostream& os, RequestID id);
+
+// For a request whose ID is assigned when it is sent.
+inline constexpr RequestID kAutoRequestID{std::numeric_limits<uint64_t>::max()};
 
 // TrackIdentifier variant removed - ObjectHeader now uses TrackAlias directly
 

@@ -243,9 +243,29 @@ subscribeThrough(
 
 } // namespace
 
-CO_TEST_P_X(
-    MoQSessionTest,
-    DuplicateSubscribeThroughAForwarderClosesTheSessionByDefault) {
+CO_TEST_P_X(MoQSessionTest, DuplicateSubscribeIsRefusedBeforeDraft22) {
+  if (getDraftMajorVersion(getServerSelectedVersion()) >= 22) {
+    co_return;
+  }
+  co_await setupMoQSession();
+  auto forwarder = std::make_shared<MoQForwarder>(kTestTrackName);
+  EXPECT_CALL(*serverPublisher, subscribe(_, _))
+      .WillOnce(subscribeThrough(forwarder, serverSession_->sessionId()));
+
+  auto first = co_await clientSession_->subscribe(
+      getSubscribe(kTestTrackName), makeTrackConsumer());
+  auto second = co_await clientSession_->subscribe(
+      getSubscribe(kTestTrackName), makeTrackConsumer());
+
+  CO_ASSERT_TRUE(first.hasValue());
+  CO_ASSERT_TRUE(second.hasError());
+  EXPECT_EQ(
+      second.error().errorCode, SubscribeErrorCode::DUPLICATE_SUBSCRIPTION);
+  clientSession_->close(SessionCloseErrorCode::NO_ERROR);
+  co_await rescheduleN(4);
+}
+
+CO_TEST_P_X(Draft22Test, DuplicateSubscribeThroughAForwarderIsServed) {
   co_await setupMoQSession();
   auto forwarder = std::make_shared<MoQForwarder>(kTestTrackName);
   EXPECT_CALL(*serverPublisher, subscribe(_, _))
@@ -267,13 +287,16 @@ CO_TEST_P_X(
       clientSession_->subscribe(
           getSubscribe(kTestTrackName), makeTrackConsumer()));
 
-  EXPECT_TRUE(first.hasValue());
-  EXPECT_TRUE(second.hasError());
+  CO_ASSERT_TRUE(first.hasValue());
+  CO_ASSERT_TRUE(second.hasValue());
+  EXPECT_NE(
+      first.value()->subscribeOk().trackAlias,
+      second.value()->subscribeOk().trackAlias);
   co_await rescheduleN(4);
-  const std::vector<SessionCloseErrorCode> duplicateAlias{
-      SessionCloseErrorCode::DUPLICATE_TRACK_ALIAS};
-  EXPECT_EQ(closeCallback.errors, duplicateAlias);
+  EXPECT_TRUE(closeCallback.errors.empty());
   clientSession_->setSessionCloseCallback(nullptr);
+  clientSession_->close(SessionCloseErrorCode::NO_ERROR);
+  co_await rescheduleN(4);
 }
 
 CO_TEST_P_X(MoQSessionTest, ForwardersWhoseSourcesShareAnAliasKeepTracksApart) {
@@ -325,7 +348,7 @@ CO_TEST_P_X(MoQSessionTest, ForwardersWhoseSourcesShareAnAliasKeepTracksApart) {
   co_await rescheduleN(4);
 }
 
-CO_TEST_P_X(MoQSessionTest, ReplacingForwarderEndsTheFirstOfTwoLiveSubscribes) {
+CO_TEST_P_X(Draft22Test, ReplacingForwarderEndsTheFirstOfTwoLiveSubscribes) {
   co_await setupMoQSession();
   auto forwarder = std::make_shared<MoQForwarder>(kTestTrackName);
   forwarder->setReplaceDuplicateSubscriptions(true);
@@ -363,7 +386,7 @@ CO_TEST_P_X(MoQSessionTest, ReplacingForwarderEndsTheFirstOfTwoLiveSubscribes) {
 }
 
 CO_TEST_P_X(
-    MoQSessionTest,
+    Draft22Test,
     ReplacedSubscribeUnsubscribedAfterTheNewOkKeepsTheNew) {
   co_await setupMoQSession();
   auto forwarder = std::make_shared<MoQForwarder>(kTestTrackName);
@@ -405,7 +428,7 @@ CO_TEST_P_X(
 }
 
 CO_TEST_P_X(
-    MoQSessionTest,
+    Draft22Test,
     ReplacedSubscribeUnsubscribedBeforeTheNewOkKeepsTheNew) {
   co_await setupMoQSession();
   auto forwarder = std::make_shared<MoQForwarder>(kTestTrackName);
@@ -552,14 +575,18 @@ CO_TEST_P_X(PreDraft18Test, MaxRequestID) {
       .WillOnce(testing::Return(folly::unit));
 
   EXPECT_CALL(*clientSubscriberStatsCallback_, onSubscribeSuccess()).Times(2);
-  auto sub = getSubscribe(kTestTrackName);
-  res = co_await clientSession_->subscribe(sub, trackPublisher3);
-  res = co_await clientSession_->subscribe(sub, trackPublisher3);
+  auto subscribeTo = [&](std::string trackName) {
+    return clientSession_->subscribe(
+        getSubscribe({kTestTrackName.trackNamespace, std::move(trackName)}),
+        trackPublisher3);
+  };
+  res = co_await subscribeTo("track3");
+  res = co_await subscribeTo("track4");
   EXPECT_CALL(
       *clientSubscriberStatsCallback_,
       onSubscribeError(SubscribeErrorCode::INTERNAL_ERROR));
   EXPECT_CALL(*clientSubscriberStatsCallback_, recordSubscribeLatency(_));
-  res = co_await clientSession_->subscribe(sub, trackPublisher3);
+  res = co_await subscribeTo("track5");
   EXPECT_TRUE(res.hasError());
 }
 // Draft-18 mirror of MaxRequestID: each subscribe consumes a client-initiated
@@ -593,7 +620,10 @@ CO_TEST_P_X(Draft18Test, SubscribeOverBidiStreamLimit) {
 
   for (uint64_t i = 0; i < kLimit; ++i) {
     auto res = co_await clientSession_->subscribe(
-        getSubscribe(kTestTrackName), trackPublisher);
+        getSubscribe(
+            {kTestTrackName.trackNamespace,
+             kTestTrackName.trackName + std::to_string(i)}),
+        trackPublisher);
     EXPECT_FALSE(res.hasError()) << "subscribe " << i << " should succeed";
   }
 

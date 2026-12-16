@@ -626,14 +626,12 @@ folly::coro::Task<void> MoQRelay::publishToSession(
     bool includeProperties,
     std::optional<TrackRequestParameters> subscribeTracksSettings) {
   const auto fullTrackName = forwarder->fullTrackName();
-  auto subscriber = forwarder->addSubscriber(session->sessionId(), forward);
+  auto subscriber = forwarder->makeSubscriber(session->sessionId(), forward);
   if (!subscriber) {
-    XLOG(ERR) << "Subscribe failed: addSubscriber returned null for "
+    XLOG(ERR) << "Subscribe failed: makeSubscriber returned null for "
               << fullTrackName;
     co_return;
   }
-  XLOG(DBG4) << "added subscriber for ftn=" << fullTrackName;
-  auto guard = folly::makeGuard([subscriber] { subscriber->unsubscribe(); });
 
   auto publishRequest = subscriber->getPublishRequest();
   if (subscribeTracksSettings.has_value()) {
@@ -655,7 +653,17 @@ folly::coro::Task<void> MoQRelay::publishToSession(
     }
     co_return;
   }
-  subscriber->trackConsumer = std::move(pubInitial->consumer);
+  if (!forwarder->addSubscriber(
+          subscriber, pubInitial->requestID, pubInitial->consumer)) {
+    pubInitial->consumer->publishDone(
+        {pubInitial->requestID,
+         PublishDoneStatusCode::INTERNAL_ERROR,
+         0,
+         "failed to add subscriber"});
+    co_return;
+  }
+  XLOG(DBG4) << "added subscriber for ftn=" << fullTrackName;
+  auto guard = folly::makeGuard([subscriber] { subscriber->unsubscribe(); });
   auto pubResult = co_await co_awaitTry(std::move(pubInitial->reply));
   if (pubResult.hasException()) {
     XLOG(ERR) << "Publish failed err=" << pubResult.exception().what();
