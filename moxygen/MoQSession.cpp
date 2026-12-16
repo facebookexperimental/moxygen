@@ -1511,11 +1511,11 @@ folly::coro::Future<void> cancellableWait(
     folly::Executor* exec) {
   auto [promise, wait] = folly::coro::makePromiseContract<void>();
   std::move(future).via(exec).thenTry(
-      [promise = std::move(promise)](folly::Try<T>&& result) mutable {
+      [completionPromise = std::move(promise)](folly::Try<T>&& result) mutable {
         if (result.hasException()) {
-          promise.setException(std::move(result.exception()));
+          completionPromise.setException(std::move(result.exception()));
         } else {
-          promise.setValue();
+          completionPromise.setValue();
         }
       });
   return std::move(wait);
