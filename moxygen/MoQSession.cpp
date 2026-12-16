@@ -7931,7 +7931,8 @@ Subscriber::PublishResult MoQSession::publish(
   return Subscriber::PublishConsumerAndReplyTask{
       std::static_pointer_cast<TrackConsumer>(trackPublisher),
       awaitPublishReply(std::move(replyFuture), std::move(result)),
-      /*consumerReady=*/true};
+      /*consumerReady=*/true,
+      pub.requestID};
 }
 
 void MoQSession::publishOk(const PublishOk& pubOk, ReplyContext& replyContext) {
@@ -8876,7 +8877,7 @@ folly::coro::Task<MoQSession::JoinResult> MoQSession::join(
     std::shared_ptr<FetchConsumer> fetchCallback,
     FetchType fetchType) {
   Fetch fetchReq(
-      0,            // will be picked by fetch()
+      kAutoRequestID,
       std::nullopt, // resolved by FullTrackName match in resolveJoiningFetch
       joiningStart,
       fetchType,

@@ -689,6 +689,31 @@ CO_TEST_P_X(MoQSessionTest, PublishBasicSuccess) {
 
   clientSession_->close(SessionCloseErrorCode::NO_ERROR);
 }
+CO_TEST_P_X(MoQSessionTest, PublishResultCarriesRequestID) {
+  co_await setupMoQSessionForPublish(initialMaxRequestID_);
+  std::optional<RequestID> received;
+  EXPECT_CALL(*serverSubscriber, publish(_, _))
+      .WillOnce(
+          [&received](
+              const PublishRequest& actualPub,
+              std::shared_ptr<SubscriptionHandle>)
+              -> Subscriber::PublishResult {
+            received = actualPub.requestID;
+            return makePublishOkResult(actualPub);
+          });
+  PublishRequest pub;
+  pub.requestID = kAutoRequestID;
+  pub.fullTrackName = FullTrackName{TrackNamespace{{"test"}}, "test-track"};
+
+  auto result = clientSession_->publish(std::move(pub), makePublishHandle());
+  CO_ASSERT_TRUE(result.hasValue());
+  auto replyRes = co_await std::move(result->reply);
+
+  EXPECT_TRUE(replyRes.hasValue());
+  EXPECT_NE(result->requestID, kAutoRequestID);
+  EXPECT_EQ(received, result->requestID);
+  clientSession_->close(SessionCloseErrorCode::NO_ERROR);
+}
 CO_TEST_P_X(MoQSessionTest, PublishWithFilterParameters) {
   co_await setupMoQSessionForPublish(initialMaxRequestID_);
 

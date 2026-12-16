@@ -108,6 +108,7 @@ class Subscriber {
     folly::coro::Task<folly::Expected<PublishOk, PublishError>> reply;
     // True if consumer can be used before reply completes.
     bool consumerReady{false};
+    RequestID requestID{kAutoRequestID};
   };
 
   // Send/respond to a PUBLISH - synchronous API so that the publisher can

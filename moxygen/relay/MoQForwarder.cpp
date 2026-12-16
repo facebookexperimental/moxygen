@@ -891,7 +891,7 @@ void MoQForwarder::Subscriber::setExtensions(Extensions extensions) {
 
 PublishRequest MoQForwarder::Subscriber::getPublishRequest() const {
   return PublishRequest{
-      RequestID(0),
+      kAutoRequestID,
       forwarder->fullTrackName(),
       TrackAlias(0),
       forwarder->groupOrder(),
