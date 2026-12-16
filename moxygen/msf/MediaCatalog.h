@@ -43,6 +43,7 @@ struct CatalogTrack {
   std::optional<int32_t> height;      // 5.2.27
   std::optional<int32_t> samplerate;  // 5.2.28
   std::string channelConfig;          // 5.2.29
+  std::string lang;                   // "lang": BCP 47 language of the track
   // Demo-only (not part of MSF, not serialized): the fragmented-MP4 file
   // backing this track, resolved relative to the catalog file.
   std::string sourceFile;

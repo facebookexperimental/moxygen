@@ -99,6 +99,27 @@ TEST(MediaCatalogTest, SerializeAndParseRoundTrip) {
   EXPECT_EQ(parsed->initDataList.front().data, "AAAAIGZ0eXA=");
 }
 
+TEST(MediaCatalogTest, CaptionTrackLanguageRoundTrips) {
+  MediaCatalog catalog;
+  catalog.tracks.push_back(
+      CatalogTrack{
+          .name = "caption0",
+          .role = "caption",
+          .packaging = "cmaf",
+          .codec = "wvtt",
+          .mimeType = "application/mp4",
+          .lang = "en-US",
+      });
+
+  const auto serialized = serializeCatalog(catalog);
+  const auto parsed = parseCatalog(asByteRange(serialized));
+
+  EXPECT_EQ(folly::parseJson(serialized)["tracks"][0]["lang"], "en-US");
+  ASSERT_TRUE(parsed.has_value());
+  ASSERT_EQ(parsed->tracks.size(), 1);
+  EXPECT_EQ(parsed->tracks[0].lang, "en-US");
+}
+
 TEST(MediaCatalogTest, ParseAppliesDefaultsAndIgnoresUnknownFields) {
   const std::string json = R"JSON({
     "tracks": [{

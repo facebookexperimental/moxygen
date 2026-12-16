@@ -92,6 +92,7 @@ std::string serializeCatalog(const MediaCatalog& catalog) {
       obj["samplerate"] = *track.samplerate;
     }
     putIfSet(obj, "channelConfig", track.channelConfig);
+    putIfSet(obj, "lang", track.lang);
     tracks.push_back(std::move(obj));
   }
 
@@ -160,6 +161,7 @@ std::optional<MediaCatalog> parseCatalog(folly::ByteRange json) {
         info.samplerate = static_cast<int32_t>(s->asInt());
       }
       info.channelConfig = track.getDefault("channelConfig", "").asString();
+      info.lang = track.getDefault("lang", "").asString();
       info.sourceFile = track.getDefault("sourceFile", "").asString();
       catalog.tracks.push_back(std::move(info));
     }
