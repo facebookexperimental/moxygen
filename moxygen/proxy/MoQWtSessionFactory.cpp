@@ -50,7 +50,7 @@ proxygen::WebTransportHandler::Ptr MoQWtSessionFactory::makeHandler(
        negotiatedVersion,
        authority = std::move(authority),
        path = std::move(path),
-       sessionFactory](
+       sessionFactory = std::move(sessionFactory)](
           std::shared_ptr<proxygen::WebTransport> webTransport) mutable
           -> std::shared_ptr<proxygen::WebTransportHandler> {
         // The WebTransport owns this session through the handler until the

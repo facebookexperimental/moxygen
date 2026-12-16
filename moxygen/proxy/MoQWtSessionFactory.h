@@ -11,6 +11,7 @@
 #include <proxygen/lib/http/webtransport/WebTransport.h>
 
 #include <chrono>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -24,10 +25,10 @@ namespace moxygen {
 // sendWtReq returns.
 class MoQWtSessionFactory {
  public:
-  using SessionFactory = std::shared_ptr<MoQSession> (*)(
+  using SessionFactory = std::function<std::shared_ptr<MoQSession>(
       folly::MaybeManagedPtr<proxygen::WebTransport>,
       uint64_t,
-      std::shared_ptr<MoQExecutor>);
+      std::shared_ptr<MoQExecutor>)>;
 
   struct StatsCallbacks {
     std::shared_ptr<MoQPublisherStatsCallback> publisher;
