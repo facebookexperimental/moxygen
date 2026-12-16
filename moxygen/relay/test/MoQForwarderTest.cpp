@@ -131,6 +131,20 @@ class MoQForwarderTest : public ::testing::Test {
         session->sessionId(), sub, std::move(consumer));
   }
 
+  // Add a subscriber the way a PUBLISH does.
+  std::shared_ptr<MoQForwarder::Subscriber> addPublishSubscriber(
+      MoQForwarder& forwarder,
+      SessionId sessionId,
+      bool forward,
+      RequestID requestID = RequestID(0)) {
+    auto subscriber = forwarder.makeSubscriber(sessionId, forward);
+    if (!subscriber ||
+        !forwarder.addSubscriber(subscriber, requestID, nullptr)) {
+      return nullptr;
+    }
+    return subscriber;
+  }
+
   AssertionResult applyForwardUpdate(
       const std::shared_ptr<MoQForwarder::Subscriber>& subscriber,
       RequestID requestID,
@@ -691,6 +705,7 @@ TEST_F(MoQForwarderTest, DuplicateSubgroupIsNotReopenedForDrainingSubscriber) {
   EXPECT_TRUE(sg1->object(5, test::makeBuf(10)).hasValue());
   forwarder->drainSubscriber(
       session->sessionId(),
+      RequestID(1),
       PublishDone{
           RequestID(1),
           PublishDoneStatusCode::SUBSCRIPTION_ENDED,
@@ -725,9 +740,10 @@ TEST_F(MoQForwarderTest, RemoveSubscriberNotifiesBeforeOnEmpty) {
   }
 
   forwarder->removeSubscriber(
-      session->sessionId(), std::nullopt, "session closed");
+      session->sessionId(), RequestID(32), std::nullopt, "session closed");
 
-  EXPECT_EQ(forwarder->findSubscriber(session->sessionId()), nullptr);
+  EXPECT_EQ(
+      forwarder->findSubscriber(session->sessionId(), RequestID(32)), nullptr);
 }
 
 TEST_F(MoQForwarderTest, UnsubscribeNotifiesOnceWhileAnotherSubscriberRemains) {
@@ -751,8 +767,12 @@ TEST_F(MoQForwarderTest, UnsubscribeNotifiesOnceWhileAnotherSubscriberRemains) {
   first->unsubscribe();
   first->unsubscribe();
 
-  EXPECT_EQ(forwarder->findSubscriber(firstSession->sessionId()), nullptr);
-  EXPECT_EQ(forwarder->findSubscriber(secondSession->sessionId()), second);
+  EXPECT_EQ(
+      forwarder->findSubscriber(firstSession->sessionId(), RequestID(32)),
+      nullptr);
+  EXPECT_EQ(
+      forwarder->findSubscriber(secondSession->sessionId(), RequestID(36)),
+      second);
   EXPECT_EQ(first->forwarder, nullptr);
 }
 
@@ -2219,8 +2239,8 @@ TEST_F(MoQForwarderTest, ExtensionsIncludedInSubscribeOkForSubscribers) {
       subscriber2->subscribeOk().extensions.getIntExtension(0xDEAD'0000), 123);
 
   auto session3 = createMockSession();
-  auto subscriber3 =
-      forwarder->addSubscriber(session3->sessionId(), /*forward=*/false);
+  auto subscriber3 = addPublishSubscriber(
+      *forwarder, session3->sessionId(), /*forward=*/false);
   ASSERT_NE(subscriber3, nullptr);
 
   EXPECT_EQ(
@@ -2283,7 +2303,7 @@ TEST_F(MoQForwarderTest, PublishDoneWithForwardOnlySubscriber) {
   auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
 
   auto subscriber =
-      forwarder->addSubscriber(session->sessionId(), /*forward=*/true);
+      addPublishSubscriber(*forwarder, session->sessionId(), /*forward=*/true);
   ASSERT_NE(subscriber, nullptr);
   EXPECT_EQ(subscriber->trackConsumer, nullptr);
 
@@ -2306,12 +2326,13 @@ TEST_F(MoQForwarderTest, RemoveForwardOnlySubscriberWithPublishDone) {
   auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
 
   auto subscriber =
-      forwarder->addSubscriber(session->sessionId(), /*forward=*/true);
+      addPublishSubscriber(*forwarder, session->sessionId(), /*forward=*/true);
   ASSERT_NE(subscriber, nullptr);
   EXPECT_EQ(subscriber->trackConsumer, nullptr);
 
   forwarder->removeSubscriber(
       session->sessionId(),
+      RequestID(0),
       PublishDone{
           RequestID(0),
           PublishDoneStatusCode::SUBSCRIPTION_ENDED,
@@ -2405,8 +2426,8 @@ TEST_F(MoQForwarderTest, SubscriberOnPublishOkDoesNotStrandPartialObject) {
 TEST_F(MoQForwarderTest, Draft22PublishOkPreservesPublishState) {
   auto session = createMockSession(kVersionDraft22);
   auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
-  auto subscriber =
-      forwarder->addSubscriber(session->sessionId(), /*forward=*/false);
+  auto subscriber = addPublishSubscriber(
+      *forwarder, session->sessionId(), /*forward=*/false, RequestID(7));
   ASSERT_NE(subscriber, nullptr);
 
   PublishOk pubOk{
@@ -2428,7 +2449,7 @@ TEST_F(MoQForwarderTest, Draft18PublishOkAppliesDefaultForwardState) {
   auto session = createMockSession(kVersionDraft18);
   auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
   auto subscriber =
-      forwarder->addSubscriber(session->sessionId(), /*forward=*/false);
+      addPublishSubscriber(*forwarder, session->sessionId(), /*forward=*/false);
   ASSERT_NE(subscriber, nullptr);
 
   PublishOk pubOk;
@@ -2595,7 +2616,7 @@ TEST_F(MoQForwarderTest, JoiningFetchOnPublishUsesPublishedLargest) {
   auto session = createMockSession();
 
   auto subscriber =
-      forwarder->addSubscriber(session->sessionId(), /*forward=*/true);
+      addPublishSubscriber(*forwarder, session->sessionId(), /*forward=*/true);
   ASSERT_NE(subscriber, nullptr);
   EXPECT_EQ(subscriber->getPublishRequest().largest, (AbsoluteLocation{10, 5}));
 
@@ -2914,6 +2935,7 @@ TEST_F(MoQForwarderTest, PublishDoneMayReenterUnsubscribe) {
 
   forwarder->removeSubscriber(
       removedSession->sessionId(),
+      RequestID(2),
       PublishDone{
           RequestID(2), PublishDoneStatusCode::SUBSCRIPTION_ENDED, 0, "gone"},
       "test");
@@ -2945,6 +2967,7 @@ TEST_F(MoQForwarderTest, ReentrantRemovalOfLastOtherSubscriberOnlyEmpties) {
 
   forwarder->removeSubscriber(
       firstSession->sessionId(),
+      RequestID(1),
       PublishDone{
           RequestID(1), PublishDoneStatusCode::SUBSCRIPTION_ENDED, 0, "gone"},
       "test");
@@ -2976,7 +2999,8 @@ TEST_F(MoQForwarderTest, FillDoesNotWidenTheSubscriptionRange) {
   EXPECT_EQ(subscriber->range.start, (AbsoluteLocation{50, 1}));
   EXPECT_EQ(subscriber->range.end.group, 60);
 
-  forwarder->removeSubscriber(session->sessionId(), std::nullopt, "test");
+  forwarder->removeSubscriber(
+      session->sessionId(), RequestID(1), std::nullopt, "test");
 }
 
 // Pausing is subscription state and a fill is not, so an update carrying both
@@ -2999,7 +3023,8 @@ TEST_F(MoQForwarderTest, RequestUpdateWithFillStillAppliesForwardState) {
   ASSERT_TRUE(res.hasValue());
   EXPECT_FALSE(subscriber->checkShouldForward());
 
-  forwarder->removeSubscriber(session->sessionId(), std::nullopt, "test");
+  forwarder->removeSubscriber(
+      session->sessionId(), RequestID(1), std::nullopt, "test");
 }
 
 TEST_F(MoQForwarderTest, SubscribersGetTheirRequestIDAsAliasNotTheUpstreams) {
@@ -3021,13 +3046,13 @@ TEST_F(MoQForwarderTest, SubscribersGetTheirRequestIDAsAliasNotTheUpstreams) {
   ASSERT_NE(second, nullptr);
   EXPECT_EQ(first->subscribeOk().trackAlias, TrackAlias(32));
   EXPECT_EQ(second->subscribeOk().trackAlias, TrackAlias(36));
-  forwarder->removeSubscriber(firstSession->sessionId(), std::nullopt, "test");
-  forwarder->removeSubscriber(secondSession->sessionId(), std::nullopt, "test");
+  forwarder->removeSubscriber(
+      firstSession->sessionId(), RequestID(32), std::nullopt, "test");
+  forwarder->removeSubscriber(
+      secondSession->sessionId(), RequestID(36), std::nullopt, "test");
 }
 
-TEST_F(
-    MoQForwarderTest,
-    DuplicateSubscriptionSharesTheSessionSubscriberByDefault) {
+TEST_F(MoQForwarderTest, DuplicateSubscriptionIsASecondSubscriberByDefault) {
   auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
   auto session = createMockSession();
 
@@ -3036,9 +3061,38 @@ TEST_F(
   auto second =
       addSubscriber(*forwarder, session, createMockConsumer(), RequestID(36));
 
-  EXPECT_EQ(second, first);
-  EXPECT_EQ(second->subscribeOk().trackAlias, TrackAlias(32));
-  forwarder->removeSubscriber(session->sessionId(), std::nullopt, "test");
+  ASSERT_NE(first, nullptr);
+  ASSERT_NE(second, nullptr);
+  EXPECT_NE(second, first);
+  EXPECT_EQ(first->subscribeOk().trackAlias, TrackAlias(32));
+  EXPECT_EQ(second->subscribeOk().trackAlias, TrackAlias(36));
+  first->unsubscribe();
+  EXPECT_EQ(
+      forwarder->findSubscriber(session->sessionId(), RequestID(36)), second);
+  forwarder->removeSession(session->sessionId(), std::nullopt, "test");
+  EXPECT_TRUE(forwarder->empty());
+}
+
+TEST_F(MoQForwarderTest, JoiningFetchUsesTheSubscriptionItNames) {
+  auto forwarder = std::make_shared<MoQForwarder>(
+      kFwdTestTrackName, AbsoluteLocation{10, 5});
+  auto session = createMockSession();
+  addSubscriber(*forwarder, session, createMockConsumer(), RequestID(1));
+  forwarder->updateLargest(12, 0);
+  addSubscriber(*forwarder, session, createMockConsumer(), RequestID(2));
+
+  auto first = forwarder->resolveJoiningFetch(
+      session->sessionId(),
+      JoiningFetch(RequestID(1), 0, FetchType::RELATIVE_JOINING));
+  auto second = forwarder->resolveJoiningFetch(
+      session->sessionId(),
+      JoiningFetch(RequestID(2), 0, FetchType::RELATIVE_JOINING));
+
+  ASSERT_TRUE(first.hasValue());
+  ASSERT_TRUE(second.hasValue());
+  EXPECT_EQ(first->end, (AbsoluteLocation{10, 6}));
+  EXPECT_EQ(second->end, (AbsoluteLocation{12, 1}));
+  forwarder->removeSession(session->sessionId(), std::nullopt, "test");
 }
 
 TEST_F(MoQForwarderTest, DuplicateSubscriptionReplacesTheFirstWithItsOwnAlias) {
@@ -3064,8 +3118,12 @@ TEST_F(MoQForwarderTest, DuplicateSubscriptionReplacesTheFirstWithItsOwnAlias) {
   EXPECT_EQ(first->subscribeOk().trackAlias, TrackAlias(32));
   EXPECT_EQ(second->subscribeOk().trackAlias, TrackAlias(36));
   EXPECT_EQ(first->forwarder, nullptr);
-  EXPECT_EQ(forwarder->findSubscriber(session->sessionId()), second);
-  forwarder->removeSubscriber(session->sessionId(), std::nullopt, "test");
+  EXPECT_EQ(
+      forwarder->findSubscriber(session->sessionId(), RequestID(36)), second);
+  EXPECT_EQ(
+      forwarder->findSubscriber(session->sessionId(), RequestID(32)), nullptr);
+  forwarder->removeSubscriber(
+      session->sessionId(), RequestID(36), std::nullopt, "test");
 }
 
 TEST_F(
@@ -3095,7 +3153,8 @@ TEST_F(
   auto subgroup = forwarder->beginSubgroup(1, 0, 0);
   ASSERT_TRUE(subgroup.hasValue());
   EXPECT_TRUE((*subgroup)->object(0, test::makeBuf(10)).hasValue());
-  forwarder->removeSubscriber(session->sessionId(), std::nullopt, "test");
+  forwarder->removeSubscriber(
+      session->sessionId(), RequestID(36), std::nullopt, "test");
 }
 
 TEST_F(
@@ -3119,7 +3178,8 @@ TEST_F(
   EXPECT_EQ(callback->forwardChanges, startedThenStopped);
   EXPECT_EQ(forwarder->numForwardingSubscribers(), 0);
   EXPECT_EQ(callback->onEmptyCount, 0);
-  forwarder->removeSubscriber(session->sessionId(), std::nullopt, "test");
+  forwarder->removeSubscriber(
+      session->sessionId(), RequestID(40), std::nullopt, "test");
   EXPECT_EQ(callback->onEmptyCount, 1);
 }
 

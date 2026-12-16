@@ -397,10 +397,10 @@ folly::coro::Task<folly::coro::Task<void>> MoQTestPublisher::startPublishTrack(
   publishedTracks_.push_back(published);
 
   auto subscriber =
-      forwarder->addSubscriber(session->sessionId(), /*forward=*/false);
+      forwarder->makeSubscriber(session->sessionId(), /*forward=*/false);
   if (!subscriber) {
     co_yield folly::coro::co_error(
-        std::runtime_error("PUBLISH failed: addSubscriber returned null"));
+        std::runtime_error("PUBLISH failed: makeSubscriber returned null"));
   }
 
   auto publishResponse =
@@ -411,7 +411,13 @@ folly::coro::Task<folly::coro::Task<void>> MoQTestPublisher::startPublishTrack(
             folly::to<std::string>(
                 "PUBLISH failed: ", publishResponse.error().reasonPhrase)));
   }
-  subscriber->trackConsumer = std::move(publishResponse.value().consumer);
+  if (!forwarder->addSubscriber(
+          subscriber,
+          publishResponse->requestID,
+          std::move(publishResponse->consumer))) {
+    co_yield folly::coro::co_error(
+        std::runtime_error("PUBLISH failed: addSubscriber failed"));
+  }
 
   auto pubResult = co_await folly::coro::co_awaitTry(
       std::move(publishResponse.value().reply));

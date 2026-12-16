@@ -1504,15 +1504,6 @@ Publisher::SubscribeResult MoQProxyTrack::addSubscriber(
     const SubscribeRequest& subscribeRequest,
     std::shared_ptr<TrackConsumer> consumer,
     DownstreamPeer downstream) {
-  // The forwarder holds one subscription per session; a second one would
-  // alias the first handle.
-  if (forwarder_->findSubscriber(downstream.sessionId)) {
-    return folly::makeUnexpected(
-        SubscribeError{
-            subscribeRequest.requestID,
-            SubscribeErrorCode::DUPLICATE_SUBSCRIPTION,
-            "session already subscribes to this track"});
-  }
   auto subEndGroup = subscribeRequest.filter.legacyEndGroup();
   if (forwarder_->largest() && subEndGroup &&
       *subEndGroup < forwarder_->largest()->group) {
@@ -2974,9 +2965,11 @@ MoQProxyTrack::resolveJoiningFetch(
     SessionId downstreamSessionId,
     RequestID fetchRequestID,
     const JoiningFetch& joining) const {
-  auto subscriber = forwarder_->findSubscriber(downstreamSessionId);
-  if (!subscriber || !joining.joiningRequestID ||
-      subscriber->requestID != *joining.joiningRequestID) {
+  auto subscriber = joining.joiningRequestID
+      ? forwarder_->findSubscriber(
+            downstreamSessionId, *joining.joiningRequestID)
+      : nullptr;
+  if (!subscriber) {
     return folly::makeUnexpected(
         FetchError{
             fetchRequestID,

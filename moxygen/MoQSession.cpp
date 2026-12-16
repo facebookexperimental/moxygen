@@ -3643,6 +3643,7 @@ void MoQSession::cleanup() {
     endSubscriptionStat(*pubTrack);
     pubTrack->sessionClosed(ResetStreamErrorCode::SESSION_CLOSED);
   }
+  publishedTracks_.clear();
   // Fails requests that the resets above left behind.
   uniStreamQueue_.close();
   for (auto it = subTracks_.begin(); it != subTracks_.end();) {
@@ -3662,6 +3663,7 @@ void MoQSession::cleanup() {
     sub->cancel();
   }
   subTracks_.clear();
+  subscribedTracks_.clear();
   // We parse a publishDone after cleanup
   reqIdToTrackAlias_.clear();
   for (auto& [reqID, pendingState] : pendingRequests_) {
@@ -4846,6 +4848,7 @@ void MoQSession::cleanupUnansweredRequest(
     case PendingRequestState::Type::SUBSCRIBE_TRACK: {
       if (auto* trackPtr = pendingState.tryGetSubscribeTrack()) {
         pendingSubscribeTracks_.erase((*trackPtr)->fullTrackName());
+        subscribedTracks_.remove((*trackPtr)->fullTrackName(), requestID);
       }
       auto aliasIt = reqIdToTrackAlias_.find(requestID);
       if (aliasIt != reqIdToTrackAlias_.end()) {
@@ -4860,6 +4863,7 @@ void MoQSession::cleanupUnansweredRequest(
       auto pubIt = pubTracks_.find(requestID);
       if (pubIt != pubTracks_.end()) {
         pendingPublishTracks_.erase(pubIt->second->fullTrackName());
+        publishedTracks_.remove(pubIt->second->fullTrackName(), requestID);
         pubIt->second->setSession(nullptr);
         pubTracks_.erase(pubIt);
       }
@@ -5788,6 +5792,10 @@ void MoQSession::addPublisher(
   pubTracks_.emplace(requestID, std::move(publisher));
 }
 
+bool MoQSession::oneSubscriptionPerTrack() const {
+  return getDraftMajorVersion(negotiatedVersion_) < 22;
+}
+
 void MoQSession::onSubscribe(SubscribeRequest subscribeRequest) {
   onSubscribeImpl(std::move(subscribeRequest), controlStreamReplyContext());
 }
@@ -5820,11 +5828,6 @@ void MoQSession::onSubscribeImpl(
     return;
   }
 
-  // TODO: The publisher should maintain some state like
-  //   Subscribe ID -> Track Name, Locations [currently held in
-  //   MoQForwarder] Track Alias -> Track Name
-  // If ths session holds this state, it can check for duplicate
-  // subscriptions
   auto it = pubTracks_.find(subscribeRequest.requestID);
   if (it != pubTracks_.end()) {
     XLOG(ERR) << "Duplicate subscribe ID=" << subscribeRequest.requestID
@@ -5834,6 +5837,17 @@ void MoQSession::onSubscribeImpl(
         {subscribeRequest.requestID,
          SubscribeErrorCode::INTERNAL_ERROR,
          "dup sub ID"},
+        *replyContext);
+    return;
+  }
+  if (oneSubscriptionPerTrack() &&
+      publishedTracks_.contains(subscribeRequest.fullTrackName)) {
+    XLOG(DBG1) << "Duplicate subscription ftn="
+               << subscribeRequest.fullTrackName << " sess=" << this;
+    subscribeError(
+        {subscribeRequest.requestID,
+         SubscribeErrorCode::DUPLICATE_SUBSCRIPTION,
+         "duplicate subscription"},
         *replyContext);
     return;
   }
@@ -5876,6 +5890,9 @@ void MoQSession::onSubscribeImpl(
   }
 
   addPublisher(requestID, trackPublisher);
+  if (oneSubscriptionPerTrack()) {
+    publishedTracks_.add(subscribeRequest.fullTrackName, requestID);
+  }
 
   // TODO: there should be a timeout for the application to call
   // subscribeOK/Error
@@ -6660,6 +6677,19 @@ void MoQSession::onPublishImpl(
     return;
   }
 
+  if (oneSubscriptionPerTrack() &&
+      subscribedTracks_.contains(publish.fullTrackName)) {
+    XLOG(DBG1) << "Duplicate subscription ftn=" << publish.fullTrackName
+               << " sess=" << this;
+    publishError(
+        PublishError{
+            publish.requestID,
+            PublishErrorCode::DUPLICATE_SUBSCRIPTION,
+            "duplicate subscription"},
+        *replyContext);
+    return;
+  }
+
   // Check for duplicate subscription: if there's already a pending outgoing
   // SUBSCRIBE for the same track, reject the PUBLISH
   if (pendingSubscribeTracks_.count(publish.fullTrackName)) {
@@ -6719,6 +6749,9 @@ bool MoQSession::installPublishReceiveState(
     return false;
   }
   reqIdToTrackAlias_.emplace(requestID, alias);
+  if (oneSubscriptionPerTrack()) {
+    subscribedTracks_.add(fullTrackName, requestID);
+  }
   applyResolvedPublisherPriority(publisherPriority, trackReceiveState);
   consumer->setTrackAlias(alias);
   deliverBufferedData(alias);
@@ -6856,7 +6889,10 @@ void MoQSession::handlePublishDone(PublishDone publishDone, bool synthesized) {
 }
 
 void MoQSession::removeSubscriptionState(TrackAlias alias, RequestID id) {
-  subTracks_.erase(alias);
+  if (auto it = subTracks_.find(alias); it != subTracks_.end()) {
+    subscribedTracks_.remove(it->second->fullTrackName(), id);
+    subTracks_.erase(it);
+  }
   reqIdToTrackAlias_.erase(id);
   endUnopenedFill(id);
   checkForCloseOnDrain();
@@ -7917,6 +7953,9 @@ Subscriber::PublishResult MoQSession::publish(
 
   // Store the track publisher for later lookup
   addPublisher(pub.requestID, trackPublisher);
+  if (oneSubscriptionPerTrack()) {
+    publishedTracks_.add(pub.fullTrackName, pub.requestID);
+  }
   pendingPublishTracks_.insert(pub.fullTrackName);
 
   // Create the reply and place it in pending publishes
@@ -8132,6 +8171,9 @@ folly::coro::Task<Publisher::SubscribeResult> MoQSession::subscribe(
   }
   pendingRequests_.emplace(
       reqID, PendingRequestState::makeSubscribeTrack(trackReceiveState));
+  if (oneSubscriptionPerTrack()) {
+    subscribedTracks_.add(fullTrackName, reqID);
+  }
   pendingSubscribeTracks_.insert(fullTrackName);
   auto cancelGuard = cancelOnExit(reqID);
   std::shared_ptr<FetchConsumer> fillConsumer;
@@ -8301,6 +8343,8 @@ void MoQSession::unsubscribe(
     MOQ_SUBSCRIBER_STATS(subscriberStatsCallback_, onSubscriptionEnd);
   }
   trackIt->second->cancel();
+  subscribedTracks_.remove(
+      trackIt->second->fullTrackName(), unsubscribe.requestID);
   subTracks_.erase(trackIt);
   reqIdToTrackAlias_.erase(trackAliasIt);
   // Draft 18+: RESET the write half and cancel the read source on the bidi
@@ -8347,6 +8391,7 @@ void MoQSession::sendPublishDone(const PublishDone& pubDone) {
   // A failed write still ends the request. The publisher can outlive this call
   // draining its subgroups, and teardown must not answer the request again.
   pubTrack->markPublishDoneSent();
+  publishedTracks_.remove(pubTrack->fullTrackName(), pubTrack->requestID());
   auto* ctx = pubTrack->replyContext();
   // Subgroups opened before PUBLISH_DONE may still be draining. They keep
   // reporting through the session, so the write-side entry outlives the
@@ -8504,6 +8549,7 @@ void MoQSession::publisherDrained(RequestID requestID) {
     XLOG(DBG1) << __func__ << " id=" << requestID << " sess=" << this;
     auto pubTrack = std::move(it->second);
     pubTracks_.erase(it);
+    publishedTracks_.remove(pubTrack->fullTrackName(), requestID);
     pubTrack->setSession(nullptr);
   }
   checkForCloseOnDrain();
