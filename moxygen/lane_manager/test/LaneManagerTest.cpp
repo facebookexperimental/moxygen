@@ -1731,7 +1731,7 @@ class LaneManagerChurnTest : public LaneManagerTest {
   void emitExpected(size_t lane, uint64_t group, std::string init) {
     ASSERT_TRUE(ready_[lane]);
     publish(kChurnLanes[lane], group);
-    expected_.push_back({group, kChurnLanes[lane], std::move(init)});
+    expected_.emplace_back(group, kChurnLanes[lane], std::move(init));
     lastGroup_ = std::max(lastGroup_, group);
     EXPECT_EQ(sent_, expected_);
   }
@@ -3321,7 +3321,7 @@ TEST_F(LaneManagerChurnTest, RemovingAHeldTargetReplaysTheCurrentGroupOnce) {
   ready_[1] = false;
 
   ASSERT_TRUE(publishCatalogUpdate(7, kVideo0And2Catalog));
-  expected_.push_back({7, "video0", "v0"});
+  expected_.emplace_back(7, "video0", "v0");
   EXPECT_EQ(sent_, expected_);
   EXPECT_FALSE(pending_);
   EXPECT_EQ(outcomes_, (std::vector<Kind>{Kind::Prepared, Kind::Cancelled}));
@@ -3348,7 +3348,7 @@ TEST_F(LaneManagerChurnTest, FailedPendingTargetReleasesHeldGroupAndReplans) {
       .RetiresOnSaturation();
 
   pauseAndFail(1);
-  expected_.push_back({7, "video0", "v0"});
+  expected_.emplace_back(7, "video0", "v0");
   EXPECT_EQ(sent_, expected_);
   ASSERT_EQ(pending_, 2);
   emitDropped(2, 7);
