@@ -121,7 +121,8 @@ folly::coro::Task<void> MoQQmuxClientBase::setupOverTransport(
           proxygen::qmux::WtDir::Client,
           qmuxParamsFromTransportSettings(ts),
           std::move(transport),
-          qmuxConnectTimeout));
+          qmuxConnectTimeout,
+          qmuxSessionConfig_));
   qmuxSession_->start(qmuxSession_);
 
   transportConnectTime_ = std::chrono::duration_cast<std::chrono::milliseconds>(

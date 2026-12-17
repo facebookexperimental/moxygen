@@ -42,6 +42,11 @@ class MoQQmuxClientBase : public MoQClientBase {
  public:
   ~MoQQmuxClientBase() override;
 
+  // Call before setupMoQSession() to override the default QMUX settings.
+  void setQmuxSessionConfig(proxygen::qmux::QmuxSession::Config config) {
+    qmuxSessionConfig_ = config;
+  }
+
   // Returns the underlying byte-stream transport carrying the QMUX session, or
   // nullptr when the transport does not expose a folly::AsyncTransport.
   folly::AsyncTransport* getUnderlyingTransport() const;
@@ -81,6 +86,7 @@ class MoQQmuxClientBase : public MoQClientBase {
       const quic::TransportSettings& transportSettings) override;
 
  private:
+  proxygen::qmux::QmuxSession::Config qmuxSessionConfig_{};
   proxygen::qmux::QmuxSession::Ptr qmuxSession_;
 };
 

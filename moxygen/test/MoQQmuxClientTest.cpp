@@ -8,6 +8,7 @@
 
 #include <folly/CancellationToken.h>
 #include <folly/coro/Error.h>
+#include <folly/coro/Sleep.h>
 #include <folly/coro/WithCancellation.h>
 #include <folly/io/Cursor.h>
 #include <folly/io/IOBufQueue.h>
@@ -18,6 +19,7 @@
 #include <folly/portability/GTest.h>
 #include <folly/synchronization/SaturatingSemaphore.h>
 #include <proxygen/lib/transport/qmux/QmuxFramer.h>
+#include <proxygen/lib/transport/qmux/QmuxSession.h>
 #include <quic/QuicConstants.h>
 #include <quic/folly_utils/Utils.h>
 #include <moxygen/MoQFollyQmuxTransportFactory.h>
@@ -134,6 +136,76 @@ class StubQmuxTransport final : public proxygen::qmux::QmuxTransport {
 
  private:
   std::shared_ptr<folly::IOBufQueue> written_;
+};
+
+std::unique_ptr<folly::IOBuf> peerTransportParamsRecord() {
+  proxygen::qmux::QxTransportParams params;
+  params.initialMaxData = 1 << 20;
+  params.initialMaxStreamsBidi = 10;
+  params.initialMaxStreamsUni = 10;
+  params.initialMaxStreamDataBidiLocal = 1 << 16;
+  params.initialMaxStreamDataBidiRemote = 1 << 16;
+  params.initialMaxStreamDataUni = 1 << 16;
+  folly::IOBufQueue frames{folly::IOBufQueue::cacheChainLength()};
+  proxygen::qmux::writeTransportParams(frames, params);
+  folly::IOBufQueue record{folly::IOBufQueue::cacheChainLength()};
+  proxygen::qmux::writeRecord(record, frames.move());
+  return record.move();
+}
+
+class SilentPeerQmuxTransport final : public proxygen::qmux::QmuxTransport {
+ public:
+  folly::coro::Task<size_t> read(
+      folly::IOBufQueue& readBuf,
+      size_t /*minReadSize*/,
+      size_t /*newAllocationSize*/,
+      std::chrono::milliseconds /*timeout*/) override {
+    if (!sentTransportParams_) {
+      sentTransportParams_ = true;
+      auto record = peerTransportParamsRecord();
+      const auto length = record->computeChainDataLength();
+      readBuf.append(std::move(record));
+      co_return length;
+    }
+    co_await folly::coro::sleep(std::chrono::hours(1));
+    co_return 0;
+  }
+
+  folly::coro::Task<folly::Unit> write(
+      folly::IOBufQueue& writeBuf,
+      std::chrono::milliseconds /*timeout*/) override {
+    writeBuf.move();
+    co_return folly::unit;
+  }
+
+  folly::coro::Task<folly::Unit> write(
+      folly::IOBufQueue& writeBuf,
+      std::chrono::milliseconds timeout,
+      DeliveryCallback callback) override {
+    co_await write(writeBuf, timeout);
+    if (callback) {
+      callback(DeliveryResult::Acknowledged);
+    }
+    co_return folly::unit;
+  }
+
+  void shutdownWrite() override {}
+
+  [[nodiscard]] folly::SocketAddress getLocalAddress() const noexcept override {
+    return {};
+  }
+
+  [[nodiscard]] folly::SocketAddress getPeerAddress() const noexcept override {
+    return {};
+  }
+
+  [[nodiscard]] folly::AsyncTransport* getUnderlyingTransport()
+      const noexcept override {
+    return nullptr;
+  }
+
+ private:
+  bool sentTransportParams_{false};
 };
 
 class IdleTcpServer : public folly::AsyncServerSocket::AcceptCallback,
@@ -253,6 +325,73 @@ folly::coro::Task<void> connectQmuxAndSignal(
   }
   state->done.post();
 }
+
+folly::coro::Task<void> setupAndSignal(
+    std::shared_ptr<MoQQmuxClient> client,
+    std::shared_ptr<QmuxConnectState> state) {
+  auto result = co_await folly::coro::co_awaitTry(client->setupMoQSession(
+      5s,
+      0ms,
+      nullptr,
+      nullptr,
+      quic::TransportSettings{},
+      {"moqt-16-meta-00"}));
+  if (result.hasException()) {
+    state->exception = std::move(result.exception());
+  }
+  state->done.post();
+}
+
+class SilentPeerSetup {
+ public:
+  explicit SilentPeerSetup(
+      std::optional<proxygen::qmux::QmuxSession::Config> sessionConfig) {
+    client_->setQmuxTransport(
+        std::make_unique<SilentPeerQmuxTransport>(), "moqt-16-meta-00");
+    if (sessionConfig) {
+      client_->setQmuxSessionConfig(*sessionConfig);
+    }
+    folly::coro::co_withExecutor(
+        executor_.get(), setupAndSignal(client_, state_))
+        .start();
+  }
+
+  ~SilentPeerSetup() {
+    thread_.getEventBase()->runInEventBaseThreadAndWait([&] {
+      if (client_->moqSession_) {
+        client_->moqSession_->close(SessionCloseErrorCode::NO_ERROR);
+      }
+    });
+    state_->done.try_wait_for(5s);
+    thread_.getEventBase()->runInEventBaseThreadAndWait(
+        [&] { client_.reset(); });
+  }
+
+  bool setupEndedWithin(std::chrono::milliseconds timeout) {
+    return state_->done.try_wait_for(timeout);
+  }
+
+  std::optional<MoQSession::CloseResult> closeResult() {
+    std::optional<MoQSession::CloseResult> result;
+    thread_.getEventBase()->runInEventBaseThreadAndWait([&] {
+      if (client_->moqSession_) {
+        result = client_->moqSession_->getCloseResult();
+      }
+    });
+    return result;
+  }
+
+ private:
+  folly::ScopedEventBaseThread thread_{"qmux-client"};
+  std::shared_ptr<MoQFollyExecutorImpl> executor_{
+      std::make_shared<MoQFollyExecutorImpl>(thread_.getEventBase())};
+  std::shared_ptr<MoQQmuxClient> client_{std::make_shared<MoQQmuxClient>(
+      executor_,
+      proxygen::URL("moqt://example.com:4443/path"),
+      std::make_shared<TestQmuxTransportFactory>())};
+  std::shared_ptr<QmuxConnectState> state_{
+      std::make_shared<QmuxConnectState>()};
+};
 
 TEST(MoQQmuxClientTest, UsesInjectedTransportFactoryOnLibevExecutor) {
   auto executor =
@@ -497,6 +636,29 @@ TEST(MoQQmuxClientTest, CancellationDrainsParkedFizzHandshake) {
 
 TEST(MoQQmuxClientTest, OffThreadCancellationDrainsParkedFizzHandshake) {
   testCancellationDrainsParkedFizzHandshake(false);
+}
+
+TEST(MoQQmuxClientTest, SessionConfigLivenessClosesASilentPeer) {
+  proxygen::qmux::QmuxSession::Config sessionConfig;
+  sessionConfig.livenessPingAfter = 50ms;
+  sessionConfig.livenessTimeout = 100ms;
+  SilentPeerSetup setup(sessionConfig);
+
+  ASSERT_TRUE(setup.setupEndedWithin(5s));
+
+  const auto closeResult = setup.closeResult();
+  ASSERT_TRUE(closeResult.has_value());
+  EXPECT_EQ(
+      closeResult->wtError,
+      folly::Optional<uint32_t>(
+          proxygen::qmux::QmuxSession::kLivenessTimeoutError));
+}
+
+TEST(MoQQmuxClientTest, DefaultSessionConfigKeepsASilentPeer) {
+  SilentPeerSetup setup(std::nullopt);
+
+  EXPECT_FALSE(setup.setupEndedWithin(500ms));
+  EXPECT_FALSE(setup.closeResult().has_value());
 }
 
 }} // namespace moxygen
