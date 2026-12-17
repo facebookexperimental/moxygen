@@ -71,6 +71,7 @@ moxygen_add_library(moxygen_lane_manager_moq_lane_manager
     Folly::folly_coro_collect
     Folly::folly_coro_shared_promise
     Folly::folly_coro_timeout
+    Folly::folly_dynamic
     Folly::folly_function
     Folly::folly_futures_core
     Folly::folly_io_async_request_context

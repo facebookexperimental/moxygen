@@ -71,6 +71,11 @@ DEFINE_bool(
     lane_manager_catalog_init_only,
     false,
     "Client has compatible initial decoder setup from catalog");
+DEFINE_bool(
+    lane_manager_describe_lanes,
+    false,
+    "Name the lane on the virtual track's SUBSCRIBE_OK and on the first object "
+    "of every subgroup");
 DEFINE_string(
     lane_manager_wire_prefix,
     "file",
@@ -389,11 +394,14 @@ class ProxyServer : public MoQServer {
         bindConfiguredManager(clientSession);
         return;
       }
+      lane_manager::LaneManagerAbrOptions abr;
+      abr.describeLanes = FLAGS_lane_manager_describe_lanes;
       clientSession->setPublishHandler(
           std::make_shared<lane_manager::MoQLaneRouter>(
               proxy_,
               policies_,
-              std::chrono::milliseconds(FLAGS_lane_max_wait_ms)));
+              std::chrono::milliseconds(FLAGS_lane_max_wait_ms),
+              std::move(abr)));
     } else {
       clientSession->setPublishHandler(proxy_);
     }
@@ -516,6 +524,7 @@ class ProxyServer : public MoQServer {
     abr.initializationMode = FLAGS_lane_manager_catalog_init_only
         ? lane_manager::InitializationMode::PassThrough
         : lane_manager::InitializationMode::PrependCatalogInit;
+    abr.describeLanes = FLAGS_lane_manager_describe_lanes;
     abr.onOutcome =
         [id](const FullTrackName&, const lane_manager::SwitchOutcome& outcome) {
           XLOG(INFO) << "[LaneManager-PTM-Switch] session=" << id

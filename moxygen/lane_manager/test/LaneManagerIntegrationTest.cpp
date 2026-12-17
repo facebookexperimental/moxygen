@@ -12,6 +12,7 @@
 #include "moxygen/MoQVersions.h"
 #include "moxygen/ObjectReceiver.h"
 #include "moxygen/events/MoQFollyExecutorImpl.h"
+#include "moxygen/lane_manager/LaneProperties.h"
 #include "moxygen/lane_manager/ManagedSubscription.h"
 #include "moxygen/proxy/MoQProxy.h"
 #include "moxygen/samples/lane_manager/ScriptedPolicy.h"
@@ -237,6 +238,37 @@ class Recorder : public ObjectReceiverCallback {
   std::optional<PublishDoneStatusCode> end;
   bool reset{false};
   bool allDataReceived{false};
+};
+
+std::optional<std::string> laneNameOf(const Extensions& extensions) {
+  for (const auto& extension : extensions.getMutableExtensions()) {
+    if (extension.type == kLaneNameExtensionType && extension.arrayValue) {
+      return extension.arrayValue->to<std::string>();
+    }
+  }
+  return std::nullopt;
+}
+
+struct LaneReceived {
+  uint64_t group;
+  uint64_t object;
+  std::optional<std::string> lane;
+  bool operator==(const LaneReceived&) const = default;
+};
+
+class LaneRecorder : public Recorder {
+ public:
+  FlowControlState onObject(
+      std::optional<TrackAlias> /*trackAlias*/,
+      const ObjectHeader& header,
+      Payload payload) override {
+    lastPayload = payload ? payload->to<std::string>() : "";
+    received.push_back({header.group, header.id, lastPayload});
+    lanes.push_back({header.group, header.id, laneNameOf(header.extensions)});
+    return FlowControlState::UNBLOCKED;
+  }
+
+  std::vector<LaneReceived> lanes;
 };
 
 class TerminalRecorder : public Recorder {
@@ -702,6 +734,52 @@ TEST_F(LaneManagerIntegrationTest, SwitchesLanesAtAGroupBoundary) {
         recorder->received,
         (std::vector<Received>{
             {41, 0, "v0x"}, {42, 0, "v0x"}, {43, 0, "v1x"}}));
+  }));
+}
+
+TEST_F(LaneManagerIntegrationTest, DescribedLanesReachTheViewer) {
+  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+    co_await startProxy();
+    LaneManagerAbrOptions abr;
+    abr.describeLanes = true;
+    auto* viewer = co_await connectViewer(/*groupsPerLane=*/2, std::move(abr));
+    auto recorder = std::make_shared<LaneRecorder>();
+    auto result = co_await viewer->client->subscribe(
+        liveSubscribe("r--abr-video"),
+        std::make_shared<ObjectReceiver>(ObjectReceiver::SUBSCRIBE, recorder));
+    CO_ASSERT_TRUE(result.hasValue());
+    const auto properties = result.value()->subscribeOk().extensions;
+    handles_.push_back(std::move(result.value()));
+    CO_ASSERT_TRUE(
+        co_await waitUntil([&] { return origin_->tracks.contains("video1"); }));
+
+    publishGroup("video0", 41, 2);
+    CO_ASSERT_TRUE(
+        co_await waitUntil([&] { return recorder->lanes.size() == 2; }));
+    for (uint64_t group : {42, 43}) {
+      publishGroup("video0", group, 1);
+      publishGroup("video1", group, 1);
+    }
+    CO_ASSERT_TRUE(
+        co_await waitUntil([&] { return recorder->lanes.size() == 4; }));
+
+    EXPECT_EQ(laneNameOf(properties), "video0");
+    bool hasSwitchingSet = false;
+    for (const auto& property : properties.getMutableExtensions()) {
+      hasSwitchingSet |= property.type == kSwitchingSetExtensionType;
+    }
+    EXPECT_TRUE(hasSwitchingSet);
+    EXPECT_EQ(
+        recorder->received,
+        (std::vector<Received>{
+            {41, 0, "v0x"}, {41, 1, "x"}, {42, 0, "v0x"}, {43, 0, "v1x"}}));
+    EXPECT_EQ(
+        recorder->lanes,
+        (std::vector<LaneReceived>{
+            {41, 0, "video0"},
+            {41, 1, std::nullopt},
+            {42, 0, "video0"},
+            {43, 0, "video1"}}));
   }));
 }
 

@@ -48,6 +48,10 @@ struct LaneManagerAbrOptions {
   bool hardSwitching{false};
   // PassThrough leaves initialization to the upstream payload or the client.
   InitializationMode initializationMode{InitializationMode::PrependCatalogInit};
+  // Tell the client which lane it is playing (see LaneProperties.h): the
+  // SUBSCRIBE_OK names the starting lane and lists the switching set, and the
+  // first object of every forwarded subgroup names its lane.
+  bool describeLanes{false};
   // Maximum wait for an initial ready lane after acquiring the catalog.
   std::chrono::milliseconds initialLaneWait{std::chrono::seconds(5)};
   // Maximum wait for a replacement once a removed live lane stops serving.

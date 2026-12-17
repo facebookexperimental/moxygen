@@ -9,6 +9,7 @@
 #include "moxygen/MoQFilters.h"
 #include "moxygen/MoQSession.h"
 #include "moxygen/events/MoQExecutor.h"
+#include "moxygen/lane_manager/LaneProperties.h"
 #include "moxygen/lane_manager/ManagedSubscription.h"
 #include "moxygen/lane_manager/SwitchExecutor.h"
 
@@ -18,8 +19,10 @@
 #include <folly/coro/Collect.h>
 #include <folly/coro/SharedPromise.h>
 #include <folly/coro/Timeout.h>
+#include <folly/dynamic.h>
 #include <folly/futures/Future.h>
 #include <folly/io/async/Request.h>
+#include <folly/json.h>
 #include <folly/logging/xlog.h>
 
 #include <algorithm>
@@ -52,13 +55,128 @@ uint64_t prependInit(
 const folly::RequestToken kMoQSessionToken{"moq_session"};
 constexpr auto kJoiningFetchWait = std::chrono::seconds(5);
 
-// Puts the lane's init on the subgroup's first object.
+// A SUBSCRIBE_OK must fit a control message. Everything but its properties
+// stays well within kSubscribeOkFieldsBytes, and no varint takes more than
+// kMaxVarintBytes.
+constexpr size_t kMaxControlMessageBytes = (1 << 16) - 1;
+constexpr size_t kSubscribeOkFieldsBytes = 1024;
+constexpr size_t kMaxVarintBytes = 9;
+
+std::optional<Extension> makeLaneNameExtension(std::string_view name) {
+  if (name.size() > kMaxLanePropertyBytes) {
+    return std::nullopt;
+  }
+  return Extension{kLaneNameExtensionType, folly::IOBuf::copyBuffer(name)};
+}
+
+// The virtual track's lane extensions are the relay's own: values that came
+// from upstream are dropped. Immutable ones cannot be, so a lane value is
+// then not added.
+void stripLaneExtensions(Extensions& extensions) {
+  std::erase_if(extensions.getMutableExtensions(), [](const Extension& ext) {
+    return ext.type == kLaneNameExtensionType ||
+        ext.type == kSwitchingSetExtensionType;
+  });
+}
+
+bool hasImmutableExtension(const Extensions& extensions, uint64_t type) {
+  const auto& immutable = extensions.getImmutableExtensions();
+  return std::any_of(immutable.begin(), immutable.end(), [&](const auto& ext) {
+    return ext.type == type;
+  });
+}
+
+size_t encodedSizeBound(const Extension& extension) {
+  return 2 * kMaxVarintBytes +
+      (extension.arrayValue ? extension.arrayValue->computeChainDataLength()
+                            : 0);
+}
+
+// Includes the block's length and the immutable container's header.
+size_t encodedSizeBound(const Extensions& extensions) {
+  size_t bytes = 3 * kMaxVarintBytes;
+  for (const auto* entries :
+       {&extensions.getMutableExtensions(),
+        &extensions.getImmutableExtensions()}) {
+    for (const auto& extension : *entries) {
+      bytes += encodedSizeBound(extension);
+    }
+  }
+  return bytes;
+}
+
+void addLaneProperty(Extensions& properties, Extension property) {
+  if (hasImmutableExtension(properties, property.type)) {
+    XLOG(WARN) << "[lane_manager] upstream sent immutable lane property "
+               << property.type << "; not replaced";
+    return;
+  }
+  if (kSubscribeOkFieldsBytes + encodedSizeBound(properties) +
+          encodedSizeBound(property) >
+      kMaxControlMessageBytes) {
+    XLOG(WARN) << "[lane_manager] no room in SUBSCRIBE_OK for lane property "
+               << property.type;
+    return;
+  }
+  properties.insertMutableExtension(std::move(property));
+}
+
+std::string describeSwitchingSet(const SwitchingSet& lanes) {
+  auto described = folly::dynamic::array();
+  for (const auto& lane : lanes.lanes) {
+    folly::dynamic entry = folly::dynamic::object("name", lane.trackName);
+    if (!lane.codec.empty()) {
+      entry["codec"] = lane.codec;
+    }
+    const auto putIfSet = [&](const char* key, const auto& value) {
+      if (value) {
+        entry[key] = *value;
+      }
+    };
+    putIfSet("bitrate", lane.bitrateBps);
+    putIfSet("avgBitrate", lane.avgBitrateBps);
+    putIfSet("width", lane.width);
+    putIfSet("height", lane.height);
+    putIfSet("samplerate", lane.sampleRate);
+    described.push_back(std::move(entry));
+  }
+  folly::json::serialization_opts options;
+  options.sort_keys = true;
+  return folly::json::serialize(described, options);
+}
+
+void addLaneProperties(
+    Extensions& properties,
+    const SwitchingSet& lanes,
+    const LaneInfo& start) {
+  stripLaneExtensions(properties);
+  if (auto name = makeLaneNameExtension(start.trackName)) {
+    addLaneProperty(properties, std::move(*name));
+  }
+  auto described = describeSwitchingSet(lanes);
+  if (described.size() > kMaxLanePropertyBytes) {
+    XLOG(WARN) << "[lane_manager] switching set description is "
+               << described.size() << " bytes; not sent";
+    return;
+  }
+  addLaneProperty(
+      properties,
+      Extension{
+          kSwitchingSetExtensionType, folly::IOBuf::copyBuffer(described)});
+}
+
+// Puts the lane's init, and its name when `laneName` is set, on the
+// subgroup's first object.
 class InitSubgroupConsumer : public SubgroupConsumerFilter {
  public:
   InitSubgroupConsumer(
       std::shared_ptr<SubgroupConsumer> downstream,
-      std::shared_ptr<const folly::IOBuf> init)
-      : SubgroupConsumerFilter(std::move(downstream)), init_(std::move(init)) {}
+      std::shared_ptr<const folly::IOBuf> init,
+      const std::string* laneName)
+      : SubgroupConsumerFilter(std::move(downstream)),
+        init_(std::move(init)),
+        laneName_(laneName ? makeLaneNameExtension(*laneName) : std::nullopt),
+        describing_(laneName != nullptr) {}
 
   folly::Expected<folly::Unit, MoQPublishError> object(
       uint64_t objectID,
@@ -66,6 +184,7 @@ class InitSubgroupConsumer : public SubgroupConsumerFilter {
       Extensions extensions,
       bool finSubgroup) override {
     prependInit(payload, init_);
+    describeLane(extensions);
     return downstream_->object(
         objectID, std::move(payload), std::move(extensions), finSubgroup);
   }
@@ -82,6 +201,7 @@ class InitSubgroupConsumer : public SubgroupConsumerFilter {
               MoQPublishError::MALFORMED_TRACK,
               "object length overflows with init"});
     }
+    describeLane(extensions);
     return downstream_->beginObject(
         objectID,
         prefixedLength,
@@ -90,7 +210,21 @@ class InitSubgroupConsumer : public SubgroupConsumerFilter {
   }
 
  private:
+  void describeLane(Extensions& extensions) {
+    if (!describing_) {
+      return;
+    }
+    stripLaneExtensions(extensions);
+    auto laneName = std::exchange(laneName_, std::nullopt);
+    if (laneName &&
+        !hasImmutableExtension(extensions, kLaneNameExtensionType)) {
+      extensions.insertMutableExtension(std::move(*laneName));
+    }
+  }
+
   std::shared_ptr<const folly::IOBuf> init_;
+  std::optional<Extension> laneName_;
+  bool describing_;
 };
 
 class ForwardedSubgroup : public SubgroupConsumerFilter {
@@ -170,21 +304,26 @@ class ForwardedSubgroup : public SubgroupConsumerFilter {
   std::function<void()> completed_;
 };
 
-// Opens the subgroup on the client; `init`, if set, goes on its first object.
+// Opens the subgroup on the client; `init` and `laneName`, if set, go on its
+// first object.
 folly::Expected<std::shared_ptr<SubgroupConsumer>, MoQPublishError>
 openSubgroup(
     TrackConsumer& client,
     std::shared_ptr<const folly::IOBuf> init,
+    const std::string* laneName,
     uint64_t group,
     uint64_t subgroup,
     Priority priority,
     BeginSubgroupOptions options) {
+  if (laneName) {
+    options.includeExtensions = true;
+  }
   auto consumer = client.beginSubgroup(group, subgroup, priority, options);
-  if (consumer.hasError() || !init) {
+  if (consumer.hasError() || (!init && !laneName)) {
     return consumer;
   }
   return std::make_shared<InitSubgroupConsumer>(
-      std::move(consumer.value()), std::move(init));
+      std::move(consumer.value()), std::move(init), laneName);
 }
 
 // Keeps a subgroup's calls until release() sends them on or drops them. What
@@ -436,13 +575,17 @@ class Timer : public quic::QuicTimerCallback {
   folly::Function<void()> onExpired_;
 };
 
-// Puts the lane's init on the FETCH's first object.
+// Puts the lane's init on the FETCH's first object. Lane extensions from
+// upstream are dropped when `describeLanes` is set.
 class InitFetchConsumer : public FetchConsumer {
  public:
   InitFetchConsumer(
       std::shared_ptr<FetchConsumer> downstream,
-      std::shared_ptr<const folly::IOBuf> init)
-      : downstream_(std::move(downstream)), init_(std::move(init)) {}
+      std::shared_ptr<const folly::IOBuf> init,
+      bool describeLanes)
+      : downstream_(std::move(downstream)),
+        init_(std::move(init)),
+        describeLanes_(describeLanes) {}
 
   folly::Expected<folly::Unit, MoQPublishError> object(
       uint64_t groupID,
@@ -453,6 +596,9 @@ class InitFetchConsumer : public FetchConsumer {
       bool finFetch,
       bool forwardingPreferenceIsDatagram) override {
     prependInit(payload, init_);
+    if (describeLanes_) {
+      stripLaneExtensions(extensions);
+    }
     return downstream_->object(
         groupID,
         subgroupID,
@@ -478,6 +624,9 @@ class InitFetchConsumer : public FetchConsumer {
           MoQPublishError{
               MoQPublishError::MALFORMED_TRACK,
               "object length overflows with init"});
+    }
+    if (describeLanes_) {
+      stripLaneExtensions(extensions);
     }
     return downstream_->beginObject(
         groupID,
@@ -528,6 +677,7 @@ class InitFetchConsumer : public FetchConsumer {
  private:
   std::shared_ptr<FetchConsumer> downstream_;
   std::shared_ptr<const folly::IOBuf> init_;
+  bool describeLanes_;
 };
 
 } // namespace
@@ -1728,6 +1878,9 @@ folly::coro::Task<Publisher::SubscribeResult> MoQLaneManager::subscribe(
       ok.groupOrder = laneOk.groupOrder;
       ok.largest = laneOk.largest;
       ok.extensions = laneOk.extensions;
+      if (abr_.describeLanes) {
+        addLaneProperties(ok.extensions, candidates, *info);
+      }
       auto handle = std::make_shared<VirtualHandle>(self, set, std::move(ok));
       pending.commit(std::move(selected), info->init);
       if (abr_.onStarted) {
@@ -2138,7 +2291,13 @@ MoQLaneManager::forwardSubgroup(
     Priority priority,
     BeginSubgroupOptions options) {
   auto opened = openSubgroup(
-      *set.client, std::move(init), group, subgroup, priority, options);
+      *set.client,
+      std::move(init),
+      abr_.describeLanes ? &lane->name : nullptr,
+      group,
+      subgroup,
+      priority,
+      options);
   if (opened.hasError()) {
     return opened;
   }
@@ -2707,7 +2866,8 @@ folly::coro::Task<Publisher::FetchResult> MoQLaneManager::fetch(
   }
   co_return co_await lane->subscription->subscribeWithJoiningFetch(
       std::move(fetch),
-      std::make_shared<InitFetchConsumer>(std::move(client), set->initialInit));
+      std::make_shared<InitFetchConsumer>(
+          std::move(client), set->initialInit, abr_.describeLanes));
 }
 
 void MoQLaneManager::unsubscribe(const SubscriptionSet& set) {

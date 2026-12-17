@@ -4,11 +4,14 @@
  * LICENSE file in the root directory of this source tree.
  */
 
+#include "moxygen/lane_manager/LaneProperties.h"
 #include "moxygen/lane_manager/ManagedSubscription.h"
 #include "moxygen/lane_manager/MoQLaneManager.h"
 #include "moxygen/lane_manager/MoQLaneRouter.h"
 #include "moxygen/lane_manager/SubscriptionRetryBackoff.h"
 
+#include "moxygen/MoQFramer.h"
+#include "moxygen/MoQVersions.h"
 #include "moxygen/test/MockMoQSession.h"
 #include "moxygen/test/Mocks.h"
 
@@ -19,6 +22,7 @@
 #include <folly/coro/SharedPromise.h>
 #include <folly/coro/Timeout.h>
 #include <folly/io/async/EventBase.h>
+#include <folly/json.h>
 #include <folly/portability/GMock.h>
 #include <folly/portability/GTest.h>
 
@@ -113,6 +117,37 @@ struct Sent {
   bool operator==(const Sent&) const = default;
 };
 
+// The extensions of one object the client got, and whether its subgroup was
+// opened with extensions.
+struct SentExtensions {
+  uint64_t group;
+  bool includeExtensions;
+  Extensions extensions;
+  bool operator==(const SentExtensions&) const = default;
+};
+
+Extension laneName(std::string_view lane) {
+  return Extension{kLaneNameExtensionType, folly::IOBuf::copyBuffer(lane)};
+}
+
+std::optional<std::string> byteProperty(
+    const Extensions& properties,
+    uint64_t type) {
+  for (const auto& property : properties.getMutableExtensions()) {
+    if (property.type == type && property.arrayValue) {
+      return property.arrayValue->to<std::string>();
+    }
+  }
+  return std::nullopt;
+}
+
+size_t countMutable(const Extensions& properties, uint64_t type) {
+  const auto& entries = properties.getMutableExtensions();
+  return std::count_if(entries.begin(), entries.end(), [&](const auto& ext) {
+    return ext.type == type;
+  });
+}
+
 class LaneManagerTest : public testing::Test {
  protected:
   void SetUp() override {
@@ -159,7 +194,11 @@ class LaneManagerTest : public testing::Test {
     // The client keeps every object it gets in sent_.
     ON_CALL(*client_, beginSubgroup(_, _, _, _))
         .WillByDefault(
-            [this](uint64_t group, uint64_t, Priority, BeginSubgroupOptions)
+            [this](
+                uint64_t group,
+                uint64_t,
+                Priority,
+                BeginSubgroupOptions options)
                 -> folly::Expected<
                     std::shared_ptr<SubgroupConsumer>,
                     MoQPublishError> {
@@ -168,13 +207,17 @@ class LaneManagerTest : public testing::Test {
               ON_CALL(*subgroup, endOfSubgroup())
                   .WillByDefault(Return(folly::unit));
               ON_CALL(*subgroup, object(_, _, _, _))
-                  .WillByDefault(
-                      [this, group](
-                          uint64_t, Payload payload, const Extensions&, bool) {
-                        sent_.emplace_back(
-                            group, payload ? payload->to<std::string>() : "");
-                        return folly::unit;
-                      });
+                  .WillByDefault([this, group, options](
+                                     uint64_t,
+                                     Payload payload,
+                                     const Extensions& extensions,
+                                     bool) {
+                    sent_.emplace_back(
+                        group, payload ? payload->to<std::string>() : "");
+                    sentExtensions_.push_back(
+                        {group, options.includeExtensions, extensions});
+                    return folly::unit;
+                  });
               return subgroup;
             });
   }
@@ -210,6 +253,7 @@ class LaneManagerTest : public testing::Test {
     ok.requestID = request.requestID;
     ok.trackAlias = TrackAlias(99);
     ok.largest = AbsoluteLocation{5, 3};
+    ok.extensions = laneTrackProperties_;
     handles_[name] = std::make_shared<NiceMock<MockSubscriptionHandle>>(ok);
     if (name == endBeforeSubscribeOkLane_) {
       lanes_.at(name)->publishDone(
@@ -341,6 +385,8 @@ class LaneManagerTest : public testing::Test {
   std::optional<Fetch> laneFetch_;
   std::shared_ptr<FetchConsumer> laneFetchConsumer_;
   std::vector<Sent> sent_;
+  std::vector<SentExtensions> sentExtensions_;
+  Extensions laneTrackProperties_;
   std::vector<Kind> outcomes_;
   std::vector<FullTrackName> upstreamSubscriptions_;
   std::vector<FullTrackName> upstreamFetches_;
@@ -2097,6 +2143,347 @@ TEST_F(LaneManagerTest, SubscribeOkComesFromTheLaneUnderTheClientAlias) {
   EXPECT_EQ(ok.largest, (AbsoluteLocation{5, 3}));
   // Set first, so lane objects that beat the SUBSCRIBE_OK can be forwarded.
   EXPECT_EQ(aliasAtSubscribe_.at("video0"), TrackAlias(1));
+}
+
+const std::string kDescribedCatalog = R"({"tracks":[
+{"name":"video0","role":"video","altGroup":0,"codec":"avc1.42e01e","bitrate":400000,"avgBitrate":300000,"width":640,"height":360,"initRef":"v0"},
+{"name":"video1","role":"video","altGroup":0,"codec":"avc1.640028","bitrate":2500000,"avgBitrate":2000000,"width":1920,"height":1080,"initRef":"v1"},
+{"name":"audio0","role":"audio","codec":"mp4a.40.2","bitrate":128000,"samplerate":48000,"initRef":"a0"}],
+"initDataList":[{"id":"v0","type":"inline","data":"djA="},
+{"id":"v1","type":"inline","data":"djE="},{"id":"a0","type":"inline","data":"YTA="}]})";
+
+LaneManagerAbrOptions describingLanes() {
+  LaneManagerAbrOptions abr;
+  abr.describeLanes = true;
+  return abr;
+}
+
+TEST_F(LaneManagerTest, SubscribeOkKeepsTheLanesPropertiesWithoutDescribing) {
+  laneTrackProperties_.insertMutableExtension(
+      Extension{kDeliveryTimeoutExtensionType, uint64_t(500)});
+  auto video = subscribe(Role::Video);
+  ASSERT_TRUE(video.hasValue());
+
+  EXPECT_EQ(video.value()->subscribeOk().extensions, laneTrackProperties_);
+}
+
+TEST_F(LaneManagerTest, DescribedSubscribeOkNamesTheStartLaneAndItsSet) {
+  servedCatalog_ = kDescribedCatalog;
+  laneTrackProperties_.insertMutableExtension(
+      Extension{kDeliveryTimeoutExtensionType, uint64_t(500)});
+  manager_ = std::make_shared<MoQLaneManager>(
+      proxy_, kBroadcast, kMaxWait, describingLanes());
+  auto video = subscribe(Role::Video);
+  ASSERT_TRUE(video.hasValue());
+
+  const auto& properties = video.value()->subscribeOk().extensions;
+  EXPECT_EQ(properties.getIntExtension(kDeliveryTimeoutExtensionType), 500);
+  EXPECT_EQ(byteProperty(properties, kLaneNameExtensionType), "video0");
+  const auto described = byteProperty(properties, kSwitchingSetExtensionType);
+  ASSERT_TRUE(described);
+  EXPECT_EQ(folly::parseJson(*described), folly::parseJson(R"([
+{"name":"video0","codec":"avc1.42e01e","bitrate":400000,"avgBitrate":300000,"width":640,"height":360},
+{"name":"video1","codec":"avc1.640028","bitrate":2500000,"avgBitrate":2000000,"width":1920,"height":1080}])"));
+}
+
+TEST_F(LaneManagerTest, DescribedAudioSetCarriesTheSampleRate) {
+  servedCatalog_ = kDescribedCatalog;
+  manager_ = std::make_shared<MoQLaneManager>(
+      proxy_, kBroadcast, kMaxWait, describingLanes());
+  auto audio = subscribe(Role::Audio);
+  ASSERT_TRUE(audio.hasValue());
+
+  const auto& properties = audio.value()->subscribeOk().extensions;
+  EXPECT_EQ(byteProperty(properties, kLaneNameExtensionType), "audio0");
+  const auto described = byteProperty(properties, kSwitchingSetExtensionType);
+  ASSERT_TRUE(described);
+  EXPECT_EQ(
+      folly::parseJson(*described),
+      folly::parseJson(
+          R"([{"name":"audio0","codec":"mp4a.40.2","bitrate":128000,"samplerate":48000}])"));
+}
+
+TEST_F(LaneManagerTest, DescribedSetTooLongForAPropertyIsLeftOut) {
+  const std::string codec(100, 'c');
+  std::string tracks;
+  for (int lane = 0; lane < 10; ++lane) {
+    const auto name = "video" + std::to_string(lane);
+    tracks += std::string(lane ? "," : "") + R"({"name":")" + name +
+        R"(","role":"video","altGroup":0,"codec":")" + codec +
+        R"(","bitrate":)" + std::to_string((lane + 1) * 100000) +
+        R"(,"initRef":"v0"})";
+  }
+  servedCatalog_ = R"({"tracks":[)" + tracks +
+      R"(],"initDataList":[{"id":"v0","type":"inline","data":"djA="}]})";
+  laneTrackProperties_.insertMutableExtension(
+      Extension{kSwitchingSetExtensionType, folly::IOBuf::copyBuffer("[]")});
+  manager_ = std::make_shared<MoQLaneManager>(
+      proxy_, kBroadcast, kMaxWait, describingLanes());
+  auto video = subscribe(Role::Video);
+  ASSERT_TRUE(video.hasValue());
+
+  const auto& properties = video.value()->subscribeOk().extensions;
+  EXPECT_EQ(byteProperty(properties, kLaneNameExtensionType), "video0");
+  EXPECT_EQ(byteProperty(properties, kSwitchingSetExtensionType), std::nullopt);
+}
+
+TEST_F(LaneManagerTest, DescribedSubscribeOkReplacesUpstreamLaneProperties) {
+  servedCatalog_ = kDescribedCatalog;
+  laneTrackProperties_.insertMutableExtension(laneName("stale"));
+  laneTrackProperties_.insertMutableExtension(
+      Extension{kSwitchingSetExtensionType, folly::IOBuf::copyBuffer("[]")});
+  laneTrackProperties_.insertMutableExtension(
+      Extension{kDeliveryTimeoutExtensionType, uint64_t(500)});
+  manager_ = std::make_shared<MoQLaneManager>(
+      proxy_, kBroadcast, kMaxWait, describingLanes());
+  auto video = subscribe(Role::Video);
+  ASSERT_TRUE(video.hasValue());
+
+  const auto& properties = video.value()->subscribeOk().extensions;
+  EXPECT_EQ(properties.getIntExtension(kDeliveryTimeoutExtensionType), 500);
+  EXPECT_EQ(countMutable(properties, kLaneNameExtensionType), 1);
+  EXPECT_EQ(byteProperty(properties, kLaneNameExtensionType), "video0");
+  EXPECT_EQ(countMutable(properties, kSwitchingSetExtensionType), 1);
+  EXPECT_NE(byteProperty(properties, kSwitchingSetExtensionType), "[]");
+}
+
+TEST_F(LaneManagerTest, DescribedSubscribeOkKeepsAnImmutableUpstreamLaneName) {
+  servedCatalog_ = kDescribedCatalog;
+  laneTrackProperties_.insertImmutableExtension(laneName("upstream"));
+  manager_ = std::make_shared<MoQLaneManager>(
+      proxy_, kBroadcast, kMaxWait, describingLanes());
+  auto video = subscribe(Role::Video);
+  ASSERT_TRUE(video.hasValue());
+
+  const auto& properties = video.value()->subscribeOk().extensions;
+  EXPECT_EQ(
+      properties.getImmutableExtensions(),
+      laneTrackProperties_.getImmutableExtensions());
+  EXPECT_EQ(countMutable(properties, kLaneNameExtensionType), 0);
+  EXPECT_EQ(countMutable(properties, kSwitchingSetExtensionType), 1);
+}
+
+TEST_F(LaneManagerTest, DescribedSubscribeOkStaysWithinAControlMessage) {
+  servedCatalog_ = kDescribedCatalog;
+  for (uint64_t type = 0x41; type < 0x41 + 2 * 64; type += 2) {
+    laneTrackProperties_.insertMutableExtension(
+        Extension{type, folly::IOBuf::copyBuffer(std::string(1020, 'p'))});
+  }
+  manager_ = std::make_shared<MoQLaneManager>(
+      proxy_, kBroadcast, kMaxWait, describingLanes());
+  auto video = subscribe(Role::Video);
+  ASSERT_TRUE(video.hasValue());
+
+  const auto& ok = video.value()->subscribeOk();
+  EXPECT_EQ(ok.extensions, laneTrackProperties_);
+  const MoQFrameWriter writer(kVersionDraft18);
+  folly::IOBufQueue frame{folly::IOBufQueue::cacheChainLength()};
+  EXPECT_TRUE(writer.writeSubscribeOk(frame, ok).hasValue());
+  auto decorated = ok;
+  decorated.extensions.insertMutableExtension(
+      Extension{
+          kSwitchingSetExtensionType,
+          folly::IOBuf::copyBuffer(std::string(400, 'j'))});
+  EXPECT_FALSE(writer.writeSubscribeOk(frame, decorated).hasValue());
+}
+
+TEST_F(LaneManagerTest, DescribedLanesReplaceUpstreamLaneNamesOnObjects) {
+  manager_ = std::make_shared<MoQLaneManager>(
+      proxy_, kBroadcast, kMaxWait, describingLanes());
+  auto video = subscribe(Role::Video);
+  ASSERT_TRUE(video.hasValue());
+  Extensions staleFirst;
+  staleFirst.insertMutableExtension(Extension{2, uint64_t(9)});
+  staleFirst.insertMutableExtension(laneName("stale"));
+  Extensions staleLater;
+  staleLater.insertMutableExtension(laneName("stale"));
+  Extensions immutableFirst;
+  immutableFirst.insertImmutableExtension(laneName("upstream"));
+
+  auto live = lanes_.at("video0")->beginSubgroup(6, 0, kDefaultPriority, {});
+  ASSERT_TRUE(live.hasValue());
+  EXPECT_TRUE(live.value()
+                  ->object(0, folly::IOBuf::copyBuffer("a"), staleFirst, false)
+                  .hasValue());
+  EXPECT_TRUE(live.value()
+                  ->object(1, folly::IOBuf::copyBuffer("b"), staleLater, true)
+                  .hasValue());
+  auto next = lanes_.at("video0")->beginSubgroup(7, 0, kDefaultPriority, {});
+  ASSERT_TRUE(next.hasValue());
+  EXPECT_TRUE(
+      next.value()
+          ->object(0, folly::IOBuf::copyBuffer("c"), immutableFirst, true)
+          .hasValue());
+
+  Extensions upstreamAndVideo0;
+  upstreamAndVideo0.insertMutableExtension(Extension{2, uint64_t(9)});
+  upstreamAndVideo0.insertMutableExtension(laneName("video0"));
+  EXPECT_EQ(
+      sentExtensions_,
+      (std::vector<SentExtensions>{
+          {6, true, upstreamAndVideo0},
+          {6, true, noExtensions()},
+          {7, true, immutableFirst}}));
+}
+
+TEST_F(LaneManagerTest, DescribedJoiningFetchDropsUpstreamLaneNames) {
+  manager_ = std::make_shared<MoQLaneManager>(
+      proxy_, kBroadcast, kMaxWait, describingLanes());
+  auto video = subscribe(Role::Video);
+  ASSERT_TRUE(video.hasValue());
+  Fetch fetch(RequestID(3), RequestID(1), 1, FetchType::RELATIVE_JOINING);
+  fetch.fullTrackName = FullTrackName{kBroadcast, "r--abr"};
+  auto client = std::make_shared<NiceMock<MockFetchConsumer>>();
+  ASSERT_TRUE(
+      folly::coro::blockingWait(manager_->fetch(fetch, client, Role::Video))
+          .hasValue());
+  Extensions upstream;
+  upstream.insertMutableExtension(Extension{2, uint64_t(9)});
+  upstream.insertMutableExtension(laneName("stale"));
+  Extensions kept;
+  kept.insertMutableExtension(Extension{2, uint64_t(9)});
+
+  std::vector<Extensions> sent;
+  EXPECT_CALL(*client, beginObject(5, 0, 0, _, _, _))
+      .WillOnce([&](uint64_t,
+                    uint64_t,
+                    uint64_t,
+                    uint64_t,
+                    Payload,
+                    const Extensions& extensions) {
+        sent.push_back(extensions);
+        return folly::unit;
+      });
+  EXPECT_CALL(*client, object(_, _, _, _, _, _, _))
+      .WillOnce([&](uint64_t,
+                    uint64_t,
+                    uint64_t,
+                    Payload,
+                    const Extensions& extensions,
+                    bool,
+                    bool) {
+        sent.push_back(extensions);
+        return folly::unit;
+      });
+  EXPECT_TRUE(
+      laneFetchConsumer_
+          ->beginObject(5, 0, 0, 1, folly::IOBuf::copyBuffer("a"), upstream)
+          .hasValue());
+  EXPECT_TRUE(
+      laneFetchConsumer_
+          ->object(
+              5, 0, 1, folly::IOBuf::copyBuffer("b"), upstream, false, false)
+          .hasValue());
+
+  EXPECT_EQ(sent, (std::vector<Extensions>{kept, kept}));
+}
+
+TEST_F(LaneManagerTest, DescribedLanesAreNamedOnTheFirstObjectOfEachSubgroup) {
+  servedCatalog_ = kDescribedCatalog;
+  manager_ = std::make_shared<MoQLaneManager>(
+      proxy_, kBroadcast, kMaxWait, describingLanes());
+  auto video = subscribe(Role::Video);
+  ASSERT_TRUE(video.hasValue());
+  ON_CALL(*policy_, select(_, "video0", 6, _, CurrentLaneState::Available))
+      .WillByDefault(Return(planTo("video1", 10s)));
+  Extensions upstream;
+  upstream.insertMutableExtension(Extension{2, uint64_t(9)});
+
+  BeginSubgroupOptions withoutExtensions;
+  withoutExtensions.includeExtensions = false;
+  auto live = lanes_.at("video0")->beginSubgroup(
+      6, 0, kDefaultPriority, withoutExtensions);
+  ASSERT_TRUE(live.hasValue());
+  EXPECT_TRUE(
+      live.value()->object(0, folly::IOBuf::copyBuffer("a")).hasValue());
+  EXPECT_TRUE(
+      live.value()
+          ->object(1, folly::IOBuf::copyBuffer("b"), noExtensions(), true)
+          .hasValue());
+  publish("video0", 7); // held for video1's group 7
+  auto target = lanes_.at("video1")->beginSubgroup(7, 0, kDefaultPriority, {});
+  ASSERT_TRUE(target.hasValue());
+  EXPECT_TRUE(target.value()
+                  ->object(0, folly::IOBuf::copyBuffer("c"), upstream, false)
+                  .hasValue());
+  EXPECT_TRUE(
+      target.value()
+          ->object(1, folly::IOBuf::copyBuffer("d"), noExtensions(), true)
+          .hasValue());
+  publish("video1", 8);
+
+  EXPECT_EQ(outcomes_, (std::vector<Kind>{Kind::Prepared, Kind::Committed}));
+  EXPECT_EQ(
+      sent_,
+      (std::vector<Sent>{
+          {6, "a", "v0"},
+          {6, "b"},
+          {7, "c", "v1"},
+          {7, "d"},
+          {8, "video1", "v1"}}));
+  Extensions video0;
+  video0.insertMutableExtension(laneName("video0"));
+  Extensions video1;
+  video1.insertMutableExtension(laneName("video1"));
+  Extensions upstreamAndVideo1 = upstream;
+  upstreamAndVideo1.insertMutableExtension(laneName("video1"));
+  EXPECT_EQ(
+      sentExtensions_,
+      (std::vector<SentExtensions>{
+          {6, true, video0},
+          {6, true, noExtensions()},
+          {7, true, upstreamAndVideo1},
+          {7, true, noExtensions()},
+          {8, true, video1}}));
+}
+
+TEST_F(LaneManagerTest, LanesAreNotNamedWithoutDescribing) {
+  auto video = subscribe(Role::Video);
+  ASSERT_TRUE(video.hasValue());
+  BeginSubgroupOptions withoutExtensions;
+  withoutExtensions.includeExtensions = false;
+  auto live = lanes_.at("video0")->beginSubgroup(
+      6, 0, kDefaultPriority, withoutExtensions);
+  ASSERT_TRUE(live.hasValue());
+  EXPECT_TRUE(
+      live.value()
+          ->object(0, folly::IOBuf::copyBuffer("a"), noExtensions(), true)
+          .hasValue());
+
+  EXPECT_EQ(
+      sentExtensions_,
+      (std::vector<SentExtensions>{{6, false, noExtensions()}}));
+}
+
+TEST_F(LaneManagerTest, DescribedLanesCarryTheEncodingTheCatalogNamesThem) {
+  // Production ABR lanes are named after their encoding (`<app>-v`), the name
+  // DASH and OIL give the same encoding; the relay passes it on as is.
+  servedCatalog_ = R"({"tracks":[
+{"name":"live-ld-v","role":"video","altGroup":0,"codec":"avc1.4d401e","bitrate":400000,"width":640,"height":360,"initRef":"v0"},
+{"name":"live-hd-v","role":"video","altGroup":0,"codec":"avc1.4d401f","bitrate":1400000,"width":1280,"height":720,"initRef":"v1"}],
+"initDataList":[{"id":"v0","type":"inline","data":"djA="},{"id":"v1","type":"inline","data":"djE="}]})";
+  manager_ = std::make_shared<MoQLaneManager>(
+      proxy_, kBroadcast, kMaxWait, describingLanes());
+  auto video = subscribe(Role::Video);
+  ASSERT_TRUE(video.hasValue());
+
+  const auto& properties = video.value()->subscribeOk().extensions;
+  EXPECT_EQ(byteProperty(properties, kLaneNameExtensionType), "live-ld-v");
+  const auto described = byteProperty(properties, kSwitchingSetExtensionType);
+  ASSERT_TRUE(described);
+  EXPECT_EQ(folly::parseJson(*described), folly::parseJson(R"([
+{"name":"live-ld-v","codec":"avc1.4d401e","bitrate":400000,"width":640,"height":360},
+{"name":"live-hd-v","codec":"avc1.4d401f","bitrate":1400000,"width":1280,"height":720}])"));
+
+  auto live = lanes_.at("live-ld-v")->beginSubgroup(6, 0, kDefaultPriority, {});
+  ASSERT_TRUE(live.hasValue());
+  EXPECT_TRUE(
+      live.value()
+          ->object(0, folly::IOBuf::copyBuffer("a"), noExtensions(), true)
+          .hasValue());
+  Extensions named;
+  named.insertMutableExtension(laneName("live-ld-v"));
+  EXPECT_EQ(sentExtensions_, (std::vector<SentExtensions>{{6, true, named}}));
 }
 
 TEST_F(LaneManagerTest, ForwardsInitOnTheFirstObjectOfEverySubgroup) {
