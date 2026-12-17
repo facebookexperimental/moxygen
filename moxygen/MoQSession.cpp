@@ -20,6 +20,8 @@
 #include <moxygen/ReplyContext.h>
 #include <moxygen/events/MoQDeliveryTimeoutManager.h>
 
+#include <folly/logging/LogStreamProcessor.h>
+#include <folly/logging/LoggerDB.h>
 #include <folly/logging/xlog.h>
 
 #include <algorithm>
@@ -47,6 +49,27 @@ constexpr uint32_t kSubPriMask = (1 << kSubPriBits) - 1;     // 0x1F
 constexpr uint32_t kPubPriMask = (1 << kPubPriBits) - 1;     // 0xFF
 constexpr uint32_t kGroupMask = (1 << kGroupBits) - 1;       // 0x3FFF
 constexpr uint32_t kSubgroupMask = (1 << kSubgroupBits) - 1; // 0x1F
+
+void logSessionError(
+    const MoQSession* session,
+    const char* message,
+    unsigned int line,
+    const char* function) {
+  if (!XLOG_IS_ON(ERR)) {
+    return;
+  }
+  static const auto* const category = XLOG_GET_CATEGORY();
+  folly::LogStreamProcessor log(
+      category,
+      folly::LogLevel::ERR,
+      XLOG_FILENAME,
+      line,
+      function,
+      folly::LogStreamProcessor::APPEND);
+  log.stream() << message << " sess=" << session;
+}
+
+#define MOQ_SESSION_ERROR(msg) logSessionError(this, msg, __LINE__, __func__)
 
 uint32_t groupPriorityBits(GroupOrder groupOrder, uint64_t group) {
   // If the group order is oldest first, we want to give lower group
@@ -3817,7 +3840,7 @@ void MoQSession::onControlStreamLossTimeoutExpired() {
     exec_->scheduleTimeout(controlStreamLossTimeout_.get(), grace - waited);
     return;
   }
-  XLOG(ERR) << "Control stream lost sess=" << this;
+  MOQ_SESSION_ERROR("Control stream lost");
   close(SessionCloseErrorCode::PROTOCOL_VIOLATION);
 }
 
@@ -3838,7 +3861,7 @@ void MoQSession::start() {
     // control messages
     auto us = wt_->createUniStream();
     if (!us) {
-      XLOG(ERR) << "Failed to get uni control stream sess=" << this;
+      MOQ_SESSION_ERROR("Failed to get uni control stream");
       onControlStreamFailure();
       return;
     }
@@ -3848,7 +3871,7 @@ void MoQSession::start() {
   } else if (dir_ == MoQControlCodec::Direction::CLIENT) {
     auto cs = wt_->createBidiStream();
     if (!cs) {
-      XLOG(ERR) << "Failed to get control stream sess=" << this;
+      MOQ_SESSION_ERROR("Failed to get control stream");
       onControlStreamFailure();
       return;
     }
@@ -3921,7 +3944,7 @@ void MoQSession::goaway(Goaway goaway) {
     }
     auto res = moqFrameWriter_.writeGoaway(controlWriteBuf_, goaway);
     if (!res) {
-      XLOG(ERR) << "writeGoaway failed sess=" << this;
+      MOQ_SESSION_ERROR("writeGoaway failed");
       return;
     }
     if (draft18OrLater && goaway.timeout > 0) {
@@ -3940,7 +3963,7 @@ void MoQSession::requestStreamGoaway(
 
   // Request-stream GOAWAY (per-request migration) is a draft-18+ feature.
   if (getDraftMajorVersion(negotiatedVersion_) < 18) {
-    XLOG(ERR) << "request-stream GOAWAY on pre-draft-18 session sess=" << this;
+    MOQ_SESSION_ERROR("request-stream GOAWAY on pre-draft-18 session");
     return;
   }
 
@@ -3983,7 +4006,7 @@ void MoQSession::requestStreamGoaway(
   auto res =
       ctx->writer().writeGoaway(ctx->writeBuf(), g, /*onRequestStream=*/true);
   if (!res) {
-    XLOG(ERR) << "writeGoaway on request stream failed sess=" << this;
+    MOQ_SESSION_ERROR("writeGoaway on request stream failed");
     return;
   }
   ctx->flush(/*fin=*/false);
@@ -4292,7 +4315,7 @@ folly::Expected<folly::Unit, quic::TransportErrorCode> MoQSession::sendSetup(
   auto res = moqFrameWriter_.writeSetup(
       controlWriteBuf_, setup, setupSerializationVersion, isClient);
   if (res.hasError()) {
-    XLOG(ERR) << "writeSetup failed sess=" << this;
+    MOQ_SESSION_ERROR("writeSetup failed");
     return folly::makeUnexpected(res.error());
   }
   localSetupParams_ = setup.params;
@@ -4892,14 +4915,14 @@ MoQSession::SendRequestResult MoQSession::sendRequest(
     }
     auto bidiStream = wt_->createBidiStream();
     if (!bidiStream) {
-      XLOG(ERR) << "Failed to create bidi stream sess=" << this;
+      MOQ_SESSION_ERROR("Failed to create bidi stream");
       return folly::makeUnexpected(
           SendRequestError{bidiStream.error(), "Failed to create bidi stream"});
     }
     auto writer = makeStreamWriter(bidiStream->writeHandle->getID());
     folly::IOBufQueue writeBuf{folly::IOBufQueue::cacheChainLength()};
     if (!serialize(writer, writeBuf)) {
-      XLOG(ERR) << "Request serialization failed sess=" << this;
+      MOQ_SESSION_ERROR("Request serialization failed");
       bidiStream->writeHandle->resetStream(/*error=*/0);
       bidiStream->readHandle->stopSending(/*error=*/0);
       return folly::makeUnexpected(
@@ -4938,7 +4961,7 @@ MoQSession::SendRequestResult MoQSession::sendRequest(
   }
   folly::IOBufQueue writeBuf{folly::IOBufQueue::cacheChainLength()};
   if (!serialize(moqFrameWriter_, writeBuf)) {
-    XLOG(ERR) << "Request serialization failed sess=" << this;
+    MOQ_SESSION_ERROR("Request serialization failed");
     return folly::makeUnexpected(
         SendRequestError{std::nullopt, "local write failed"});
   }
@@ -7222,7 +7245,7 @@ folly::coro::Task<void> MoQSession::handleFetch(
     fetchPublisher->setFullTrackName(fetch.fullTrackName);
   }
   if (!fetchPublisher->getStreamPublisher() || !publishHandler_) {
-    XLOG(ERR) << "Fetch Publisher killed sess=" << this;
+    MOQ_SESSION_ERROR("Fetch Publisher killed");
     fetchError(
         {requestID, FetchErrorCode::INTERNAL_ERROR, "Fetch Failed"},
         *replyContext);
@@ -7442,7 +7465,7 @@ void MoQSession::trackStatusOk(
       replyContext.writeBuf(), trackStatusOk);
 
   if (!res) {
-    XLOG(ERR) << "trackStatusOk failed sess=" << this;
+    MOQ_SESSION_ERROR("trackStatusOk failed");
   } else {
     replyContext.flushFinal();
   }
@@ -7455,7 +7478,7 @@ void MoQSession::trackStatusError(
       replyContext.writeBuf(), trackStatusError);
 
   if (!res) {
-    XLOG(ERR) << "trackStatusError failed sess=" << this;
+    MOQ_SESSION_ERROR("trackStatusError failed");
   } else {
     replyContext.flushFinal();
   }
@@ -7672,20 +7695,20 @@ void MoQSession::onGoaway(Goaway goaway) {
   XLOG(DBG1) << __func__ << " sess=" << this;
 
   if (receivedGoaway_) {
-    XLOG(ERR) << "Received multiple GOAWAYs sess=" << this;
+    MOQ_SESSION_ERROR("Received multiple GOAWAYs");
     close(SessionCloseErrorCode::PROTOCOL_VIOLATION);
     return;
   }
   if (dir_ == MoQControlCodec::Direction::SERVER &&
       !goaway.newSessionUri.empty()) {
-    XLOG(ERR) << "Server received GOAWAY newSessionUri sess=" << this;
+    MOQ_SESSION_ERROR("Server received GOAWAY newSessionUri");
     close(SessionCloseErrorCode::PROTOCOL_VIOLATION);
     return;
   }
   const auto majorVersion = getDraftMajorVersion(negotiatedVersion_);
   if (majorVersion >= 22) {
     if (goaway.requestID.has_value()) {
-      XLOG(ERR) << "Received draft-22+ GOAWAY with requestID sess=" << this;
+      MOQ_SESSION_ERROR("Received draft-22+ GOAWAY with requestID");
       close(SessionCloseErrorCode::PROTOCOL_VIOLATION);
       return;
     }
@@ -7693,7 +7716,7 @@ void MoQSession::onGoaway(Goaway goaway) {
     // Wire input is rejected by parseGoaway(); keep this for synthesized
     // values.
     if (!goaway.requestID.has_value()) {
-      XLOG(ERR) << "Received GOAWAY without requestID sess=" << this;
+      MOQ_SESSION_ERROR("Received GOAWAY without requestID");
       close(SessionCloseErrorCode::PROTOCOL_VIOLATION);
       return;
     }
@@ -7728,7 +7751,7 @@ void MoQSession::onRequestStreamGoaway(RequestID requestID, Goaway goaway) {
 
   // Request-stream GOAWAY (per-request migration) is a draft-18+ feature.
   if (getDraftMajorVersion(negotiatedVersion_) < 18) {
-    XLOG(ERR) << "request-stream GOAWAY on pre-draft-18 session sess=" << this;
+    MOQ_SESSION_ERROR("request-stream GOAWAY on pre-draft-18 session");
     close(SessionCloseErrorCode::PROTOCOL_VIOLATION);
     return;
   }
@@ -7942,7 +7965,7 @@ void MoQSession::publishOk(const PublishOk& pubOk, ReplyContext& replyContext) {
   auto res =
       replyContext.writer().writePublishOk(replyContext.writeBuf(), pubOk);
   if (!res) {
-    XLOG(ERR) << "writePublishOk failed sess=" << this;
+    MOQ_SESSION_ERROR("writePublishOk failed");
     return;
   }
   replyContext.flush();
@@ -7958,7 +7981,7 @@ void MoQSession::publishError(
   auto res = replyContext.writer().writeRequestError(
       replyContext.writeBuf(), publishError, FrameType::PUBLISH_ERROR);
   if (!res) {
-    XLOG(ERR) << "writePublishError failed sess=" << this;
+    MOQ_SESSION_ERROR("writePublishError failed");
     return;
   }
   replyContext.flushFinal();
@@ -8220,7 +8243,7 @@ void MoQSession::sendSubscribeOk(const SubscribeOk& subOk, ReplyContext& ctx) {
   MOQ_PUBLISHER_STATS(publisherStatsCallback_, onSubscribeSuccess);
   auto res = ctx.writer().writeSubscribeOk(ctx.writeBuf(), subOk);
   if (!res) {
-    XLOG(ERR) << "writeSubscribeOk failed sess=" << this;
+    MOQ_SESSION_ERROR("writeSubscribeOk failed");
     return;
   }
 
@@ -8250,7 +8273,7 @@ void MoQSession::subscribeError(
       ctx.writeBuf(), subErr, FrameType::SUBSCRIBE_ERROR);
   retireRequestID(/*signalWriteLoop=*/false);
   if (!res) {
-    XLOG(ERR) << "writeSubscribeError failed sess=" << this;
+    MOQ_SESSION_ERROR("writeSubscribeError failed");
     return;
   }
 
@@ -8309,7 +8332,7 @@ void MoQSession::unsubscribe(
   } else {
     auto res = moqFrameWriter_.writeUnsubscribe(controlWriteBuf_, unsubscribe);
     if (!res) {
-      XLOG(ERR) << "writeUnsubscribe failed sess=" << this;
+      MOQ_SESSION_ERROR("writeUnsubscribe failed");
       return;
     }
     controlWriteEvent_.signal();
@@ -8364,7 +8387,7 @@ void MoQSession::sendPublishDone(const PublishDone& pubDone) {
   }
   auto res = ctx->writer().writePublishDone(ctx->writeBuf(), pubDone);
   if (!res) {
-    XLOG(ERR) << "writePublishDone failed sess=" << this;
+    MOQ_SESSION_ERROR("writePublishDone failed");
     return;
   }
 
@@ -8397,7 +8420,7 @@ void MoQSession::requestUpdateOk(
   auto res = ctx->writer().writeRequestOk(
       ctx->writeBuf(), requestOk, FrameType::REQUEST_OK);
   if (!res) {
-    XLOG(ERR) << "writeRequestOk for REQUEST_UPDATE failed sess=" << this;
+    MOQ_SESSION_ERROR("writeRequestOk for REQUEST_UPDATE failed");
     return;
   }
   ctx->flush();
@@ -8414,7 +8437,7 @@ void MoQSession::requestUpdateError(
     auto res = ctx->writer().writeRequestError(
         ctx->writeBuf(), requestError, FrameType::REQUEST_UPDATE);
     if (!res) {
-      XLOG(ERR) << "writeRequestError for REQUEST_UPDATE failed sess=" << this;
+      MOQ_SESSION_ERROR("writeRequestError for REQUEST_UPDATE failed");
     } else {
       ctx->flush();
     }
@@ -8471,7 +8494,7 @@ void MoQSession::sendMaxRequestID(bool signalWriteLoop) {
   auto res = moqFrameWriter_.writeMaxRequestID(
       controlWriteBuf_, {.requestID = maxRequestID_});
   if (!res) {
-    XLOG(ERR) << "writeMaxRequestID failed sess=" << this;
+    MOQ_SESSION_ERROR("writeMaxRequestID failed");
     return;
   }
 
@@ -8567,7 +8590,7 @@ bool MoQSession::requestUpdate(
   // The write handle is null after a local FIN or a peer STOP_SENDING.
   auto* wh = control ? control->writeHandle() : nullptr;
   if (control && (!wh || control->readLoopExited())) {
-    XLOG(ERR) << "Request stream closed, REQUEST_UPDATE not sent sess=" << this;
+    MOQ_SESSION_ERROR("Request stream closed, REQUEST_UPDATE not sent");
     return false;
   }
   const auto& writer = control ? control->writer() : moqFrameWriter_;
@@ -8575,7 +8598,7 @@ bool MoQSession::requestUpdate(
   auto res = writer.writeRequestUpdate(
       buf, encodedUpdate ? *encodedUpdate : reqUpdate);
   if (!res) {
-    XLOG(ERR) << "writeRequestUpdate failed sess=" << this;
+    MOQ_SESSION_ERROR("writeRequestUpdate failed");
     return false;
   }
 
@@ -8769,7 +8792,7 @@ void MoQSession::fetchOk(const FetchOk& fetchOk, ReplyContext& replyContext) {
   auto res =
       replyContext.writer().writeFetchOk(replyContext.writeBuf(), fetchOk);
   if (!res) {
-    XLOG(ERR) << "writeFetchOk failed sess=" << this;
+    MOQ_SESSION_ERROR("writeFetchOk failed");
     return;
   }
   // The request stream closes later; see maybeCloseRequestStream.
@@ -8788,7 +8811,7 @@ void MoQSession::fetchError(const FetchError& fetchErr, ReplyContext& ctx) {
   auto res = ctx.writer().writeRequestError(
       ctx.writeBuf(), fetchErr, FrameType::FETCH_ERROR);
   if (!res) {
-    XLOG(ERR) << "writeFetchError failed sess=" << this;
+    MOQ_SESSION_ERROR("writeFetchError failed");
     return;
   }
   ctx.flushFinal();
@@ -8859,7 +8882,7 @@ void MoQSession::fetchCancel(
   } else {
     auto res = moqFrameWriter_.writeFetchCancel(controlWriteBuf_, fetchCan);
     if (!res) {
-      XLOG(ERR) << "writeFetchCancel failed sess=" << this;
+      MOQ_SESSION_ERROR("writeFetchCancel failed");
       return;
     }
     controlWriteEvent_.signal();
@@ -8920,7 +8943,7 @@ void MoQSession::onNewUniStream(
           handlePreSetupUniStream(shared_from_this(), std::move(readHandle)));
       return;
     }
-    XLOG(ERR) << "Uni stream before setup complete sess=" << this;
+    MOQ_SESSION_ERROR("Uni stream before setup complete");
     close(SessionCloseErrorCode::PROTOCOL_VIOLATION);
     return;
   }
@@ -8985,7 +9008,7 @@ folly::coro::Task<void> MoQSession::handlePreSetupUniStream(
   if (*frameType == FrameType::SETUP) {
     // This is the peer's control stream
     if (peerControlStreamReceived_) {
-      XLOG(ERR) << "Duplicate control stream sess=" << this;
+      MOQ_SESSION_ERROR("Duplicate control stream");
       close(SessionCloseErrorCode::PROTOCOL_VIOLATION);
       co_return;
     }
@@ -9007,7 +9030,7 @@ folly::coro::Task<void> MoQSession::handlePreSetupUniStream(
     // Data stream arrived before setup - buffer it
     static constexpr size_t kMaxBufferedPreSetupUniStreams = 100;
     if (bufferedPreSetupUniStreams_.size() >= kMaxBufferedPreSetupUniStreams) {
-      XLOG(ERR) << "Too many pre-setup uni streams sess=" << this;
+      MOQ_SESSION_ERROR("Too many pre-setup uni streams");
       close(SessionCloseErrorCode::PROTOCOL_VIOLATION);
       co_return;
     }
@@ -9022,7 +9045,7 @@ void MoQSession::handleClientSetup(
     proxygen::WebTransport::StreamData initialData) noexcept {
   // TODO: prevent second control stream?
   if (dir_ == MoQControlCodec::Direction::CLIENT) {
-    XLOG(ERR) << "Received bidi stream on client, kill it sess=" << this;
+    MOQ_SESSION_ERROR("Received bidi stream on client, kill it");
     writeHandle->resetStream(/*error=*/0);
     readHandle.stopSending(/*error=*/0);
   } else {
@@ -9229,7 +9252,7 @@ void MoQSession::onDatagrams(
     std::vector<std::unique_ptr<folly::IOBuf>> datagrams) noexcept {
   XLOG(DBG1) << __func__ << " sess=" << this;
   if (!setupComplete_) {
-    XLOG(ERR) << "Datagram before setup complete sess=" << this;
+    MOQ_SESSION_ERROR("Datagram before setup complete");
     close(SessionCloseErrorCode::PROTOCOL_VIOLATION);
     return;
   }
@@ -9737,7 +9760,7 @@ void MoQSession::publishNamespaceError(
       publishNamespaceError,
       FrameType::PUBLISH_NAMESPACE_ERROR);
   if (!res) {
-    XLOG(ERR) << "writePublishNamespaceError failed sess=" << this;
+    MOQ_SESSION_ERROR("writePublishNamespaceError failed");
     return;
   }
   replyContext.flushFinal();
@@ -9757,7 +9780,7 @@ void MoQSession::subscribeNamespaceError(
       subscribeNamespaceError,
       FrameType::SUBSCRIBE_NAMESPACE_ERROR);
   if (!res) {
-    XLOG(ERR) << "writeSubscribeNamespaceError failed sess=" << this;
+    MOQ_SESSION_ERROR("writeSubscribeNamespaceError failed");
   }
   replyContext.flushFinal();
 }
@@ -9797,7 +9820,7 @@ void MoQSession::subscribeTracksError(
   auto res = replyContext.writer().writeRequestError(
       replyContext.writeBuf(), subscribeTracksError, FrameType::REQUEST_ERROR);
   if (!res) {
-    XLOG(ERR) << "writeSubscribeTracksError failed sess=" << this;
+    MOQ_SESSION_ERROR("writeSubscribeTracksError failed");
   }
   replyContext.flushFinal();
 }
@@ -9925,3 +9948,5 @@ std::shared_ptr<ReplyContext> MoQSession::controlStreamReplyContext() {
 }
 
 } // namespace moxygen
+
+#undef MOQ_SESSION_ERROR
