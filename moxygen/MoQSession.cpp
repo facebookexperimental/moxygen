@@ -25,7 +25,6 @@
 #include <folly/logging/xlog.h>
 
 #include <algorithm>
-#include <map>
 #include <utility>
 
 namespace {
@@ -2143,8 +2142,8 @@ class MoQSession::TrackPublisherImpl : public MoQSession::PublisherImpl,
   // Largest object published so far; advances as objects are written and is
   // reported in REQUEST_UPDATE acks. Seeded from the SUBSCRIBE_OK largest.
   std::optional<AbsoluteLocation> largest_;
-  std::map<uint64_t, uint64_t> groupRanks_;
-  quic::CircularDeque<uint64_t> groupRankOrder_;
+  // (group, rank) pairs, oldest first, at most kGroupRankWindow.
+  std::vector<std::pair<uint64_t, uint64_t>> groupRanks_;
 };
 
 class MoQSession::FetchPublisherImpl : public MoQSession::PublisherImpl {
@@ -2596,24 +2595,33 @@ MoQSession::TrackPublisherImpl::beginSubgroup(
 }
 
 std::optional<uint64_t> MoQSession::TrackPublisherImpl::groupRank(
-    uint64_t groupID) {
+    const uint64_t groupID) {
   if (!session_->getMoqSettings().rankOldestFirstGroups ||
       getGroupOrder() != GroupOrder::OldestFirst) {
     return std::nullopt;
   }
-  auto it = groupRanks_.lower_bound(groupID);
-  if (it != groupRanks_.end() && it->first == groupID) {
-    return it->second;
+  // Nearest newer and nearest older group in the window.
+  const std::pair<uint64_t, uint64_t>* above = nullptr;
+  const std::pair<uint64_t, uint64_t>* below = nullptr;
+  for (const auto& entry : groupRanks_) {
+    if (entry.first == groupID) {
+      return entry.second;
+    }
+    if (entry.first > groupID) {
+      if (!above || entry.first < above->first) {
+        above = &entry;
+      }
+    } else if (!below || entry.first > below->first) {
+      below = &entry;
+    }
   }
-  uint64_t rank = it == groupRanks_.end() ? session_->nextGroupRank_++
-      : it == groupRanks_.begin()         ? it->second
-                                          : std::prev(it)->second;
-  groupRanks_.emplace_hint(it, groupID, rank);
-  groupRankOrder_.push_back(groupID);
-  if (groupRankOrder_.size() > kGroupRankWindow) {
-    groupRanks_.erase(groupRankOrder_.front());
-    groupRankOrder_.pop_front();
+  uint64_t rank = !above ? session_->nextGroupRank_++
+      : !below           ? above->second
+                         : below->second;
+  if (groupRanks_.size() == kGroupRankWindow) {
+    groupRanks_.erase(groupRanks_.begin());
   }
+  groupRanks_.emplace_back(groupID, rank);
   return rank;
 }
 
