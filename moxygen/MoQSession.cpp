@@ -7010,9 +7010,9 @@ MoQSession::deferJoiningFetch(
       std::make_unique<JoiningDependencyTimeout>(weak_from_this(), dependency);
   exec_->scheduleTimeout(
       dependency->unseenTimer.get(), moqSettings_.joiningDependencyTimeout);
-  joiningDependencies_.push_back(dependency);
+  joiningDependencies_.push_back(std::move(dependency));
   numJoiningDependencies_++;
-  return dependency;
+  return joiningDependencies_.back();
 }
 
 void MoQSession::removeJoiningDependency(
