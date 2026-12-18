@@ -475,6 +475,13 @@ class MoQFrameParser {
       TrackRequestParameters& params,
       std::vector<Parameter>& requestSpecificParams) const noexcept;
 
+  // Reads the Number of Parameters first.
+  folly::Expected<folly::Unit, ErrorCode> parseTrackRequestParams(
+      folly::io::Cursor& cursor,
+      size_t& length,
+      TrackRequestParameters& params,
+      std::vector<Parameter>& requestSpecificParams) const noexcept;
+
   folly::Expected<std::optional<AuthToken>, ErrorCode> parseToken(
       folly::io::Cursor& cursor,
       size_t length) const noexcept;
@@ -576,37 +583,44 @@ class MoQFrameParser {
       folly::io::Cursor& cursor,
       size_t& length) const noexcept;
 
+  // The value parsers below fill a default-constructed out-param (a Parameter
+  // with its key already set, or an AuthToken) and return whether to keep it.
+  // false means the value was consumed but is not exported: an auth token
+  // DELETE_ALIAS.
+
   // CLIENT_SETUP is the only context that rejects DELETE_ALIAS/USE_ALIAS and
   // downgrades an over-limit REGISTER to USE_VALUE, hence the bool.
-  folly::Expected<std::optional<AuthToken>, ErrorCode> parseAuthToken(
+  folly::Expected<bool, ErrorCode> parseAuthToken(
       folly::io::Cursor& cursor,
       size_t length,
-      bool isClientSetup) const noexcept;
+      bool isClientSetup,
+      AuthToken& token) const noexcept;
 
   // A length-prefixed AUTHORIZATION_TOKEN value, deducted from `length`.
-  folly::Expected<std::optional<AuthToken>, ErrorCode> parseAuthTokenValue(
+  folly::Expected<bool, ErrorCode> parseAuthTokenValue(
       folly::io::Cursor& cursor,
       size_t& length,
-      bool isClientSetup) const noexcept;
+      bool isClientSetup,
+      AuthToken& token) const noexcept;
 
-  folly::Expected<std::optional<Parameter>, ErrorCode> parseVariableParam(
+  folly::Expected<bool, ErrorCode> parseVariableParam(
       folly::io::Cursor& cursor,
       size_t& length,
       uint64_t version,
-      uint64_t key) const noexcept;
+      Parameter& param) const noexcept;
 
-  folly::Expected<std::optional<Parameter>, ErrorCode> parseIntParam(
+  folly::Expected<bool, ErrorCode> parseIntParam(
       folly::io::Cursor& cursor,
       size_t& length,
       uint64_t version,
-      uint64_t key) const noexcept;
+      Parameter& param) const noexcept;
 
-  folly::Expected<std::optional<Parameter>, ErrorCode> parseV18ParamValue(
+  folly::Expected<bool, ErrorCode> parseV18ParamValue(
       folly::io::Cursor& cursor,
       size_t& length,
       uint64_t version,
-      uint64_t key,
-      ParameterValueEncoding encoding) const noexcept;
+      ParameterValueEncoding encoding,
+      Parameter& param) const noexcept;
 
   folly::Expected<uint64_t, ErrorCode> parseParamKey(
       folly::io::Cursor& cursor,

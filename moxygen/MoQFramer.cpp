@@ -755,14 +755,12 @@ folly::Expected<std::string, ErrorCode> MoQFrameParser::parseFixedString(
   return res;
 }
 
-folly::Expected<std::optional<AuthToken>, ErrorCode>
-MoQFrameParser::parseAuthToken(
+folly::Expected<bool, ErrorCode> MoQFrameParser::parseAuthToken(
     folly::io::Cursor& cursor,
     size_t length,
-    bool isClientSetup) const noexcept {
+    bool isClientSetup,
+    AuthToken& token) const noexcept {
   auto& tokenCache = getTokenCache();
-  std::optional<AuthToken> token;
-  token.emplace(); // plan for success
   auto aliasType = readVarint(cursor, length);
   if (!aliasType) {
     XLOG(DBG4) << "parseToken: UNDERFLOW on aliasType";
@@ -786,26 +784,25 @@ MoQFrameParser::parseAuthToken(
         XLOG(DBG4) << "parseToken: UNDERFLOW on tokenAlias (DELETE/USE_ALIAS)";
         return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
       }
-      token->alias = *tokenAlias;
+      token.alias = *tokenAlias;
 
       if (aliasTypeVal == AliasType::DELETE_ALIAS) {
-        auto deleteRes = tokenCache.deleteToken(*token->alias);
+        auto deleteRes = tokenCache.deleteToken(*token.alias);
         if (!deleteRes) {
           XLOG(ERR) << "Unknown Auth Token Alias for delete, alias="
-                    << *token->alias << ", isClientSetup=" << isClientSetup;
+                    << *token.alias << ", isClientSetup=" << isClientSetup;
           return folly::makeUnexpected(ErrorCode::UNKNOWN_AUTH_TOKEN_ALIAS);
         }
-        token.reset();
       } else {
-        auto lookupRes = tokenCache.getTokenForAlias(*token->alias);
+        auto lookupRes = tokenCache.getTokenForAlias(*token.alias);
         auto* cached = lookupRes.get_pointer();
         if (!cached) {
           XLOG(ERR) << "Unknown Auth Token Alias for use_alias, alias="
-                    << *token->alias << ", isClientSetup=" << isClientSetup;
+                    << *token.alias << ", isClientSetup=" << isClientSetup;
           return folly::makeUnexpected(ErrorCode::UNKNOWN_AUTH_TOKEN_ALIAS);
         }
-        token->tokenType = cached->tokenType;
-        token->tokenValue = std::move(cached->tokenValue);
+        token.tokenType = cached->tokenType;
+        token.tokenValue = std::move(cached->tokenValue);
       }
     } break;
     case AliasType::REGISTER: {
@@ -814,28 +811,28 @@ MoQFrameParser::parseAuthToken(
         XLOG(DBG4) << "parseToken: UNDERFLOW on tokenAlias (REGISTER)";
         return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
       }
-      token->alias = *tokenAlias;
+      token.alias = *tokenAlias;
 
       auto tokenType = readVarint(cursor, length);
       if (!tokenType) {
         XLOG(DBG4) << "parseToken: UNDERFLOW on tokenType (REGISTER)";
         return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
       }
-      token->tokenType = *tokenType;
+      token.tokenType = *tokenType;
 
-      token->tokenValue = cursor.readFixedString(length);
-      length -= token->tokenValue.size();
+      token.tokenValue = cursor.readFixedString(length);
+      length -= token.tokenValue.size();
       // ClientSetup is allowed to send REGISTERs that exceed the server's
       // limit, which are treated as USE_VALUE
       if (!isClientSetup ||
-          tokenCache.canRegister(token->tokenType, token->tokenValue)) {
+          tokenCache.canRegister(token.tokenType, token.tokenValue)) {
         auto registerRes = tokenCache.registerToken(
-            *token->alias, token->tokenType, token->tokenValue);
+            *token.alias, token.tokenType, token.tokenValue);
         if (!registerRes) {
           if (registerRes.error() ==
               MoQTokenCache::ErrorCode::DUPLICATE_ALIAS) {
             XLOG(ERR) << "Duplicate token alias registered alias="
-                      << *token->alias;
+                      << *token.alias;
             return folly::makeUnexpected(ErrorCode::DUPLICATE_AUTH_TOKEN_ALIAS);
           } else if (
               registerRes.error() == MoQTokenCache::ErrorCode::LIMIT_EXCEEDED) {
@@ -850,7 +847,7 @@ MoQFrameParser::parseAuthToken(
       } else {
         XLOG(WARN)
             << "Converting too-large CLIENT_SETUP register to USE_VALUE alias="
-            << *token->alias;
+            << *token.alias;
       }
     } break;
     case AliasType::USE_VALUE: {
@@ -859,9 +856,9 @@ MoQFrameParser::parseAuthToken(
         XLOG(DBG4) << "parseToken: UNDERFLOW on tokenType (USE_VALUE)";
         return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
       }
-      token->tokenType = *tokenType;
-      token->tokenValue = cursor.readFixedString(length);
-      length -= token->tokenValue.size();
+      token.tokenType = *tokenType;
+      token.tokenValue = cursor.readFixedString(length);
+      length -= token.tokenValue.size();
     } break;
     default:
       XLOG(ERR) << "Unknown Auth Token op code=" << *aliasType;
@@ -873,14 +870,14 @@ MoQFrameParser::parseAuthToken(
     return folly::makeUnexpected(ErrorCode::PROTOCOL_VIOLATION);
   }
 
-  return token;
+  return aliasTypeVal != AliasType::DELETE_ALIAS;
 }
 
-folly::Expected<std::optional<AuthToken>, ErrorCode>
-MoQFrameParser::parseAuthTokenValue(
+folly::Expected<bool, ErrorCode> MoQFrameParser::parseAuthTokenValue(
     folly::io::Cursor& cursor,
     size_t& length,
-    bool isClientSetup) const noexcept {
+    bool isClientSetup,
+    AuthToken& token) const noexcept {
   auto tokenLength = readVarint(cursor, length);
   if (!tokenLength) {
     XLOG(DBG4) << "parseAuthTokenValue: UNDERFLOW on auth token length";
@@ -890,9 +887,9 @@ MoQFrameParser::parseAuthTokenValue(
     XLOG(DBG4) << "parseAuthTokenValue: UNDERFLOW on auth token data";
     return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
   }
-  auto token = parseAuthToken(cursor, *tokenLength, isClientSetup);
+  auto keep = parseAuthToken(cursor, *tokenLength, isClientSetup, token);
   length -= *tokenLength;
-  return token;
+  return keep;
 }
 
 folly::Expected<AbsoluteLocation, ErrorCode>
@@ -1042,24 +1039,24 @@ folly::Expected<FillParameters, ErrorCode> MoQFrameParser::parseFillParameters(
       fill.locationFilter = *filter;
       continue;
     }
+    Parameter param;
+    param.key = *key;
+    // isFillParameterAllowed rejected AUTHORIZATION_TOKEN, the only key whose
+    // value can be consumed without being kept.
     auto res = parseV18ParamValue(
-        cursor, length, version_, *key, paramEncodingV18(*key));
-    auto* param = res.get_pointer();
-    if (!param) {
+        cursor, length, version_, paramEncodingV18(*key), param);
+    if (res.hasError()) {
       return folly::makeUnexpected(res.error());
-    }
-    if (!param->has_value()) {
-      continue;
     }
     switch (static_cast<TrackRequestParamKey>(*key)) {
       case TrackRequestParamKey::FILL_TIMEOUT:
-        fill.fillTimeout = std::chrono::milliseconds((*param)->asUint64);
+        fill.fillTimeout = std::chrono::milliseconds(param.asUint64);
         break;
       case TrackRequestParamKey::SUBSCRIBER_PRIORITY:
-        fill.subscriberPriority = static_cast<uint8_t>((*param)->asUint64);
+        fill.subscriberPriority = static_cast<uint8_t>(param.asUint64);
         break;
       case TrackRequestParamKey::GROUP_ORDER:
-        fill.groupOrder = toGroupOrder((*param)->asUint64);
+        fill.groupOrder = toGroupOrder(param.asUint64);
         break;
       default:
         break;
@@ -1073,38 +1070,28 @@ folly::Expected<FillParameters, ErrorCode> MoQFrameParser::parseFillParameters(
   return fill;
 }
 
-folly::Expected<std::optional<Parameter>, ErrorCode>
-MoQFrameParser::parseVariableParam(
+folly::Expected<bool, ErrorCode> MoQFrameParser::parseVariableParam(
     folly::io::Cursor& cursor,
     size_t& length,
     uint64_t version,
-    uint64_t key) const noexcept {
-  Parameter p;
-  p.key = key;
+    Parameter& param) const noexcept {
+  const auto key = param.key;
   const auto authKey =
       folly::to_underlying(TrackRequestParamKey::AUTHORIZATION_TOKEN);
   const auto subscriptionFilterKey =
       folly::to_underlying(TrackRequestParamKey::SUBSCRIPTION_FILTER);
   if (key == authKey) {
-    auto tokenRes =
-        parseAuthTokenValue(cursor, length, /*isClientSetup=*/false);
-    auto* token = tokenRes.get_pointer();
-    if (!token) {
-      return folly::makeUnexpected(tokenRes.error());
-    }
-    if (!token->has_value()) {
-      // it was delete, don't export
-      return std::nullopt;
-    }
-    p.asAuthToken = std::move(**token);
-  } else if (key == subscriptionFilterKey && useLocationFilter(version)) {
+    return parseAuthTokenValue(
+        cursor, length, /*isClientSetup=*/false, param.asAuthToken);
+  }
+  if (key == subscriptionFilterKey && useLocationFilter(version)) {
     // The Location Filter Type, not a length, decides how many fields follow.
     auto res = parseLocationFilter(cursor, length);
     auto* filter = res.get_pointer();
     if (!filter) {
       return folly::makeUnexpected(res.error());
     }
-    p.asLocationFilter = *filter;
+    param.asLocationFilter = *filter;
   } else if (
       key ==
           folly::to_underlying(TrackRequestParamKey::TRACK_NAMESPACE_PREFIX) &&
@@ -1117,7 +1104,7 @@ MoQFrameParser::parseVariableParam(
     if (!tuple) {
       return folly::makeUnexpected(tuple.error());
     }
-    p.asString = tupleStart.readFixedString(lengthBefore - length);
+    param.asString = tupleStart.readFixedString(lengthBefore - length);
   } else if (
       key == subscriptionFilterKey ||
       (key == folly::to_underlying(TrackRequestParamKey::FILL_PARAMETERS) &&
@@ -1141,7 +1128,7 @@ MoQFrameParser::parseVariableParam(
       if (!fill) {
         return folly::makeUnexpected(res.error());
       }
-      p.asFillParameters = *fill;
+      param.asFillParameters = *fill;
     } else {
       auto res = parseSubscriptionFilter(cursor, valueSize);
       auto* filter = res.get_pointer();
@@ -1153,7 +1140,7 @@ MoQFrameParser::parseVariableParam(
                    << " all declared bytes, remaining=" << valueSize;
         return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
       }
-      p.asLocationFilter = fromSubscriptionFilter(*filter);
+      param.asLocationFilter = fromSubscriptionFilter(*filter);
     }
   }
 
@@ -1164,72 +1151,72 @@ MoQFrameParser::parseVariableParam(
       XLOG(DBG4) << "parseVariableParam: UNDERFLOW on parseFixedString";
       return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
     }
-    p.asString = std::move(*str);
+    param.asString = std::move(*str);
   }
-  return p;
+  return true;
 }
 
-folly::Expected<std::optional<Parameter>, ErrorCode>
-MoQFrameParser::parseIntParam(
+folly::Expected<bool, ErrorCode> MoQFrameParser::parseIntParam(
     folly::io::Cursor& cursor,
     size_t& length,
     uint64_t version,
-    uint64_t key) const noexcept {
-  Parameter p;
-  p.key = key;
+    Parameter& param) const noexcept {
   auto res = readVarint(cursor, length);
   if (!res) {
     XLOG(DBG4) << "parseIntParam: UNDERFLOW on integer decode";
     return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
   }
-  p.asUint64 = *res;
+  param.asUint64 = *res;
 
-  if (!isIntParamValid(version, p.key, p.asUint64)) {
+  if (!isIntParamValid(version, param.key, param.asUint64)) {
     return folly::makeUnexpected(ErrorCode::PROTOCOL_VIOLATION);
   }
 
   if (getDraftMajorVersion(version) <= 16 &&
-      key == folly::to_underlying(TrackRequestParamKey::DELIVERY_TIMEOUT) &&
-      p.asUint64 == 0) {
+      param.key ==
+          folly::to_underlying(TrackRequestParamKey::DELIVERY_TIMEOUT) &&
+      param.asUint64 == 0) {
     return folly::makeUnexpected(ErrorCode::PROTOCOL_VIOLATION);
   }
-  return p;
+  return true;
 }
 
-folly::Expected<std::optional<Parameter>, ErrorCode>
-MoQFrameParser::parseV18ParamValue(
+folly::Expected<bool, ErrorCode> MoQFrameParser::parseV18ParamValue(
     folly::io::Cursor& cursor,
     size_t& length,
     uint64_t version,
-    uint64_t key,
-    ParameterValueEncoding encoding) const noexcept {
+    ParameterValueEncoding encoding,
+    Parameter& param) const noexcept {
   switch (encoding) {
     case ParameterValueEncoding::Uint8: {
       if (length < 1 || !cursor.canAdvance(1)) {
-        XLOG(DBG4) << "parseV18ParamValue: UNDERFLOW on uint8, key=" << key;
+        XLOG(DBG4) << "parseV18ParamValue: UNDERFLOW on uint8, key="
+                   << param.key;
         return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
       }
       uint8_t value = cursor.read<uint8_t>();
       length -= 1;
-      if (!isIntParamValid(version, key, value)) {
+      if (!isIntParamValid(version, param.key, value)) {
         return folly::makeUnexpected(ErrorCode::PROTOCOL_VIOLATION);
       }
-      return Parameter(key, static_cast<uint64_t>(value));
+      param.asUint64 = value;
+      return true;
     }
     case ParameterValueEncoding::Varint:
-      return parseIntParam(cursor, length, version, key);
+      return parseIntParam(cursor, length, version, param);
     case ParameterValueEncoding::Location: {
       auto res = parseAbsoluteLocation(cursor, length);
       auto* loc = res.get_pointer();
       if (!loc) {
         return folly::makeUnexpected(res.error());
       }
-      return Parameter(key, std::optional<AbsoluteLocation>(*loc));
+      param.largestObject = *loc;
+      return true;
     }
     case ParameterValueEncoding::LengthPrefixed:
-      return parseVariableParam(cursor, length, version, key);
+      return parseVariableParam(cursor, length, version, param);
   }
-  XLOG(DFATAL) << "parseV18ParamValue: unreachable, key=" << key;
+  XLOG(DFATAL) << "parseV18ParamValue: unreachable, key=" << param.key;
   return folly::makeUnexpected(ErrorCode::PROTOCOL_VIOLATION);
 }
 
@@ -1271,18 +1258,19 @@ folly::Expected<folly::Unit, ErrorCode> MoQFrameParser::parseSetupParams(
       return folly::makeUnexpected(keyRes.error());
     }
 
-    std::optional<Parameter> param;
+    Parameter param;
+    param.key = *key;
     if (*key == authKey) {
-      auto tokenRes = parseAuthTokenValue(cursor, length, isClientSetup);
-      auto* token = tokenRes.get_pointer();
-      if (!token) {
+      auto tokenRes =
+          parseAuthTokenValue(cursor, length, isClientSetup, param.asAuthToken);
+      auto* keep = tokenRes.get_pointer();
+      if (!keep) {
         return folly::makeUnexpected(tokenRes.error());
       }
-      if (!token->has_value()) {
+      if (!*keep) {
         // DELETE_ALIAS: the option is consumed but not exported.
         continue;
       }
-      param.emplace(*key, **token);
     } else if ((*key & 0x01) == 0) {
       auto value = readVarint(cursor, length);
       if (!value) {
@@ -1290,7 +1278,7 @@ folly::Expected<folly::Unit, ErrorCode> MoQFrameParser::parseSetupParams(
                    << *key;
         return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
       }
-      param.emplace(*key, *value);
+      param.asUint64 = *value;
     } else {
       auto res = parseFixedString(cursor, length);
       auto* value = res.get_pointer();
@@ -1299,10 +1287,10 @@ folly::Expected<folly::Unit, ErrorCode> MoQFrameParser::parseSetupParams(
                    << *key;
         return folly::makeUnexpected(res.error());
       }
-      param.emplace(*key, *value);
+      param.asString = std::move(*value);
     }
 
-    if (params.insertParam(std::move(*param)).hasError()) {
+    if (params.insertParam(std::move(param)).hasError()) {
       XLOG(ERR) << "parseSetupParams: rejected setup option at index=" << i
                 << ", key=" << *key;
     }
@@ -1934,17 +1922,19 @@ folly::Expected<folly::Unit, ErrorCode> MoQFrameParser::parseTrackRequestParams(
       return folly::makeUnexpected(ErrorCode::PROTOCOL_VIOLATION);
     }
 
-    folly::Expected<std::optional<Parameter>, ErrorCode> res;
+    Parameter param;
+    param.key = key;
+    folly::Expected<bool, ErrorCode> res;
 
     if (getDraftMajorVersion(version_) >= 18) {
       res = parseV18ParamValue(
           cursor,
           length,
           version_,
-          key,
-          extension ? extension->encoding : paramEncodingV18(key));
+          extension ? extension->encoding : paramEncodingV18(key),
+          param);
     } else if ((key & 0x01) == 0) {
-      res = parseIntParam(cursor, length, version_, key);
+      res = parseIntParam(cursor, length, version_, param);
     } else if (
         key == folly::to_underlying(TrackRequestParamKey::LARGEST_OBJECT)) {
       // Read length prefix (odd key = length-prefixed)
@@ -1974,19 +1964,20 @@ folly::Expected<folly::Unit, ErrorCode> MoQFrameParser::parseTrackRequestParams(
         return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
       }
       length -= *lenRes;
-      res = Parameter(key, *largestLocation);
+      param.largestObject = *largestLocation;
+      res = true;
     } else {
-      res = parseVariableParam(cursor, length, version_, key);
+      res = parseVariableParam(cursor, length, version_, param);
     }
-    auto* maybeParam = res.get_pointer();
-    if (!maybeParam) {
+    auto* keep = res.get_pointer();
+    if (!keep) {
       XLOG(DBG4) << "parseTrackRequestParams: returning error from"
                  << " parseVariableParam/parseIntParam at param index=" << i
                  << ", key=" << key << ", version=" << version_
                  << ", length=" << length;
       return folly::makeUnexpected(res.error());
     }
-    if (maybeParam->has_value()) {
+    if (*keep) {
       auto trackRequestParamKey = (TrackRequestParamKey)key;
       auto frameType = params.getFrameType();
       const bool retainSubscriptionParam =
@@ -2005,9 +1996,9 @@ folly::Expected<folly::Unit, ErrorCode> MoQFrameParser::parseTrackRequestParams(
                     << ", key=" << key;
           return folly::makeUnexpected(ErrorCode::PROTOCOL_VIOLATION);
         }
-        requestSpecificParams.push_back(std::move(**maybeParam));
+        requestSpecificParams.push_back(std::move(param));
       } else {
-        auto insertResult = params.insertParam(std::move(**maybeParam));
+        auto insertResult = params.insertParam(std::move(param));
         if (insertResult.hasError()) {
           // In draft 18+, receiving parameters in a message in which it isn't
           // allowed is a protocol violation.
@@ -2035,6 +2026,20 @@ folly::Expected<folly::Unit, ErrorCode> MoQFrameParser::parseTrackRequestParams(
   }
   XLOG(DBG4) << "parseTrackRequestParams: returning success";
   return folly::unit;
+}
+
+folly::Expected<folly::Unit, ErrorCode> MoQFrameParser::parseTrackRequestParams(
+    folly::io::Cursor& cursor,
+    size_t& length,
+    TrackRequestParameters& params,
+    std::vector<Parameter>& requestSpecificParams) const noexcept {
+  auto numParams = readVarint(cursor, length);
+  if (!numParams) {
+    XLOG(DBG4) << "parseTrackRequestParams: UNDERFLOW on numParams";
+    return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
+  }
+  return parseTrackRequestParams(
+      cursor, length, *numParams, params, requestSpecificParams);
 }
 
 std::optional<FillParameters> MoQFrameParser::extractFillParameters(
@@ -2090,18 +2095,9 @@ MoQFrameParser::parseSubscribeRequest(
   // Default forward; overridden in handleRequestSpecificParams if present.
   subscribeRequest.forward = true;
 
-  auto numParams = readVarint(cursor, length);
-  if (!numParams) {
-    XLOG(DBG4) << "parseSubscribeRequest: UNDERFLOW on numParams";
-    return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
-  }
   std::vector<Parameter> requestSpecificParams;
   auto res2 = parseTrackRequestParams(
-      cursor,
-      length,
-      *numParams,
-      subscribeRequest.params,
-      requestSpecificParams);
+      cursor, length, subscribeRequest.params, requestSpecificParams);
   if (!res2) {
     XLOG(ERR) << "parseSubscribeRequest: error in parseTrackRequestParams: "
               << folly::to_underlying(res2.error());
@@ -2173,15 +2169,9 @@ folly::Expected<RequestUpdate, ErrorCode> MoQFrameParser::parseRequestUpdate(
   // Priority and forward stay unset unless their params are present, so an
   // omitted param means "unchanged".
 
-  auto numParams = readVarint(cursor, length);
-  if (!numParams) {
-    XLOG(DBG4) << "parseRequestUpdate: UNDERFLOW on numParams";
-    return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
-  }
-
   std::vector<Parameter> requestSpecificParams;
   auto res2 = parseTrackRequestParams(
-      cursor, length, *numParams, requestUpdate.params, requestSpecificParams);
+      cursor, length, requestUpdate.params, requestSpecificParams);
   if (!res2) {
     return folly::makeUnexpected(res2.error());
   }
@@ -2264,14 +2254,9 @@ folly::Expected<SubscribeOk, ErrorCode> MoQFrameParser::parseSubscribeOk(
   }
   subscribeOk.trackAlias = *trackAlias;
 
-  auto numParams = readVarint(cursor, length);
-  if (!numParams) {
-    XLOG(DBG4) << "parseSubscribeOk: UNDERFLOW on numParams";
-    return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
-  }
   std::vector<Parameter> requestSpecificParams;
   auto res2 = parseTrackRequestParams(
-      cursor, length, *numParams, subscribeOk.params, requestSpecificParams);
+      cursor, length, subscribeOk.params, requestSpecificParams);
   if (!res2) {
     XLOG(DBG4) << "parseSubscribeOk: parseTrackRequestParams failed";
     return folly::makeUnexpected(res2.error());
@@ -2408,14 +2393,9 @@ folly::Expected<PublishRequest, ErrorCode> MoQFrameParser::parsePublish(
   // Default forward; overridden in handleRequestSpecificParams if present.
   publish.forward = true;
 
-  auto numParams = readVarint(cursor, length);
-  if (!numParams) {
-    XLOG(DBG4) << "parsePublish: UNDERFLOW on numParams";
-    return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
-  }
   std::vector<Parameter> requestSpecificParams;
   auto paramRes = parseTrackRequestParams(
-      cursor, length, *numParams, publish.params, requestSpecificParams);
+      cursor, length, publish.params, requestSpecificParams);
   if (!paramRes) {
     return folly::makeUnexpected(paramRes.error());
   }
@@ -2491,14 +2471,9 @@ folly::Expected<PublishOk, ErrorCode> MoQFrameParser::parsePublishOk(
   publishOk.forward = true;
   publishOk.subscriberPriority = kDefaultPriority;
 
-  auto numParams = readVarint(cursor, length);
-  if (!numParams) {
-    XLOG(DBG4) << "parsePublishOk: UNDERFLOW on numParams";
-    return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
-  }
   std::vector<Parameter> requestSpecificParams;
   auto paramRes = parseTrackRequestParams(
-      cursor, length, *numParams, publishOk.params, requestSpecificParams);
+      cursor, length, publishOk.params, requestSpecificParams);
   if (!paramRes) {
     return folly::makeUnexpected(paramRes.error());
   }
@@ -2588,18 +2563,9 @@ MoQFrameParser::parsePublishNamespace(folly::io::Cursor& cursor, size_t length)
     return folly::makeUnexpected(res.error());
   }
   publishNamespace.trackNamespace = TrackNamespace(std::move(*tuple));
-  auto numParams = readVarint(cursor, length);
-  if (!numParams) {
-    XLOG(DBG4) << "parsePublishNamespace: UNDERFLOW on numParams";
-    return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
-  }
   std::vector<Parameter> requestSpecificParams;
   auto res2 = parseTrackRequestParams(
-      cursor,
-      length,
-      *numParams,
-      publishNamespace.params,
-      requestSpecificParams);
+      cursor, length, publishNamespace.params, requestSpecificParams);
   if (!res2) {
     return folly::makeUnexpected(res2.error());
   }
@@ -2879,14 +2845,9 @@ folly::Expected<Fetch, ErrorCode> MoQFrameParser::parseFetchParams(
     folly::io::Cursor& cursor,
     size_t length,
     Fetch fetch) const noexcept {
-  auto numParams = readVarint(cursor, length);
-  if (!numParams) {
-    XLOG(DBG4) << "parseFetch: UNDERFLOW on numParams";
-    return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
-  }
   std::vector<Parameter> requestSpecificParams;
   auto res = parseTrackRequestParams(
-      cursor, length, *numParams, fetch.params, requestSpecificParams);
+      cursor, length, fetch.params, requestSpecificParams);
   if (!res) {
     return folly::makeUnexpected(res.error());
   }
@@ -2980,14 +2941,9 @@ folly::Expected<FetchOk, ErrorCode> MoQFrameParser::parseFetchOk(
       ? end->next().value_or(kLocationMax)
       : *end;
 
-  auto numParams = readVarint(cursor, length);
-  if (!numParams) {
-    XLOG(DBG4) << "parseFetchOk: UNDERFLOW on numParams";
-    return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
-  }
   std::vector<Parameter> requestSpecificParams;
   auto res3 = parseTrackRequestParams(
-      cursor, length, *numParams, fetchOk.params, requestSpecificParams);
+      cursor, length, fetchOk.params, requestSpecificParams);
   if (!res3) {
     return folly::makeUnexpected(res3.error());
   }
@@ -3049,18 +3005,9 @@ MoQFrameParser::parseSubscribeNamespace(
   }
 
   // Parse Parameters
-  auto numParams = readVarint(cursor, length);
-  if (!numParams) {
-    XLOG(DBG4) << "parseSubscribeNamespace: UNDERFLOW on numParams";
-    return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
-  }
   std::vector<Parameter> requestSpecificParams;
   auto res2 = parseTrackRequestParams(
-      cursor,
-      length,
-      *numParams,
-      subscribeNamespace.params,
-      requestSpecificParams);
+      cursor, length, subscribeNamespace.params, requestSpecificParams);
   if (!res2) {
     return folly::makeUnexpected(res2.error());
   }
@@ -3096,18 +3043,9 @@ MoQFrameParser::parseSubscribeTracks(folly::io::Cursor& cursor, size_t length)
   }
   subscribeTracks.trackNamespacePrefix = TrackNamespace(std::move(*tuple));
 
-  auto numParams = readVarint(cursor, length);
-  if (!numParams) {
-    XLOG(DBG4) << "parseSubscribeTracks: UNDERFLOW on numParams";
-    return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
-  }
   std::vector<Parameter> requestSpecificParams;
   auto res2 = parseTrackRequestParams(
-      cursor,
-      length,
-      *numParams,
-      subscribeTracks.params,
-      requestSpecificParams);
+      cursor, length, subscribeTracks.params, requestSpecificParams);
   if (!res2) {
     return folly::makeUnexpected(res2.error());
   }
@@ -3256,14 +3194,9 @@ folly::Expected<Namespace, ErrorCode> MoQFrameParser::parseNamespace(
 
   if (namespaceCarriesParams(
           messageParameterExtensions_, getDraftMajorVersion(version_))) {
-    auto numParams = readVarint(cursor, length);
-    if (!numParams) {
-      XLOG(DBG4) << "parseNamespace: UNDERFLOW on numParams";
-      return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
-    }
     std::vector<Parameter> requestSpecificParams;
     auto paramsRes = parseTrackRequestParams(
-        cursor, length, *numParams, ns.params, requestSpecificParams);
+        cursor, length, ns.params, requestSpecificParams);
     if (!paramsRes) {
       return folly::makeUnexpected(paramsRes.error());
     }
