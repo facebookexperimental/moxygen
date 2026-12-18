@@ -5,6 +5,7 @@
  */
 
 #include "moxygen/MoQCodec.h"
+#include "moxygen/MoQCheck.h"
 
 #include <folly/logging/xlog.h>
 
@@ -432,7 +433,7 @@ MoQCodec::ParseResult MoQObjectStreamCodec::onIngress(
         trimStart();
 
         std::unique_ptr<folly::IOBuf> payload;
-        XCHECK(curObjectHeader_.length);
+        MOQ_CHECK(curObjectHeader_.length);
         XLOG(DBG2) << "Parsing object with length, need="
                    << *curObjectHeader_.length;
         auto chunkLen = availableForObject(*curObjectHeader_.length);

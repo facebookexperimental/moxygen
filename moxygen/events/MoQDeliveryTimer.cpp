@@ -4,6 +4,7 @@
  * LICENSE file in the root directory of this source tree.
  */
 
+#include <moxygen/MoQCheck.h>
 #include <moxygen/events/MoQDeliveryTimer.h>
 
 #include <folly/logging/xlog.h>
@@ -28,7 +29,7 @@ void MoQDeliveryTimer::setDeliveryTimeout(std::chrono::milliseconds timeout) {
 void MoQDeliveryTimer::startTimer(
     uint64_t objId,
     std::chrono::microseconds srtt) {
-  XCHECK(exec_) << "MoQDeliveryTimer::startTimer: exec_ is not set";
+  MOQ_CHECK(exec_) << "MoQDeliveryTimer::startTimer: exec_ is not set";
 
   auto callback = std::make_unique<ObjectTimerCallback>(objId, *this);
   auto* callbackPtr = callback.get();

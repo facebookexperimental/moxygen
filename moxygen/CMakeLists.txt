@@ -13,10 +13,16 @@ moxygen_add_library(moxygen_moq_versions
     Folly::folly_string
 )
 
+moxygen_add_library(moxygen_moq_check
+  EXPORTED_DEPS
+    Folly::folly_logging_logging
+)
+
 moxygen_add_library(moxygen_moq_types
   SRCS
     MoQTypes.cpp
   DEPS
+    moxygen_moq_check
     moxygen_moq_versions
     Folly::folly_conv
     Folly::folly_range
@@ -55,6 +61,7 @@ moxygen_add_library(moxygen_moq_framer
   SRCS
     MoQFramer.cpp
   DEPS
+    moxygen_moq_check
     Folly::folly_lang_bits
   EXPORTED_DEPS
     moxygen_moq_token_cache
@@ -74,6 +81,7 @@ moxygen_add_library(moxygen_moq_codec
   SRCS
     MoQCodec.cpp
   DEPS
+    moxygen_moq_check
     Folly::folly_logging_logging
   EXPORTED_DEPS
     moxygen_moq_framer
@@ -96,6 +104,7 @@ moxygen_add_library(moxygen_moq
     UniStreamQueue.cpp
   DEPS
     moxygen_events_moq_delivery_timeout_manager
+    moxygen_moq_check
     moxygen_moq_location
     Folly::folly_chrono
     Folly::folly_concurrency_process_local_unique_id
@@ -137,6 +146,7 @@ moxygen_add_library(moxygen_moq_relay_session
   SRCS
     MoQRelaySession.cpp
   DEPS
+    moxygen_moq_check
     Folly::folly_coro_collect
     Folly::folly_coro_future_util
     Folly::folly_cpp_attributes
@@ -354,6 +364,7 @@ moxygen_add_library(moxygen_moq_token_cache
   SRCS
     MoQTokenCache.cpp
   DEPS
+    moxygen_moq_check
     Folly::folly_logging_logging
   EXPORTED_DEPS
     Folly::folly_expected

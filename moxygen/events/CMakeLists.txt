@@ -12,6 +12,8 @@ moxygen_add_library(moxygen_events_moq_executor
 moxygen_add_library(moxygen_events_moq_delivery_timer
   SRCS
     MoQDeliveryTimer.cpp
+  DEPS
+    moxygen_moq_check
   EXPORTED_DEPS
     moxygen_events_moq_executor
     moxygen_moq_framer

@@ -7,6 +7,7 @@
 #include "moxygen/MoQFramer.h"
 #include <folly/lang/Bits.h>
 #include <folly/logging/xlog.h>
+#include "moxygen/MoQCheck.h"
 #include "moxygen/MoQTrackProperties.h"
 
 #include <algorithm>
@@ -3137,7 +3138,7 @@ folly::Expected<RequestError, ErrorCode> MoQFrameParser::parseRequestError(
     size_t length,
     FrameType frameType) const noexcept {
   RequestError requestError;
-  XCHECK(isRequestErrorFrameType(frameType))
+  MOQ_CHECK(isRequestErrorFrameType(frameType))
       << "Invalid frameType passed to parseRequestError: "
       << static_cast<int>(frameType);
 
@@ -3520,7 +3521,7 @@ MoQFrameParser::findTrackNamespacePrefixParam(
   size_t size = 0;
   bool error = false;
   writer.writeTrackNamespace(buf, trackNamespacePrefix, size, error);
-  XCHECK(!error)
+  MOQ_CHECK(!error)
       << "encodeTrackNamespacePrefixParam: failed to encode namespace";
   auto tuple = buf.move();
   std::string value =
@@ -3780,7 +3781,7 @@ std::string MoQFrameWriter::encodeAuthToken(
     writeVarint(writeBuf, field, size, error);
   }
   writeBuf.append(tokenValue);
-  XCHECK(!error) << "Error encoding auth token";
+  MOQ_CHECK(!error) << "Error encoding auth token";
   return writeBuf.move()->moveToFbString().toStdString();
 }
 
@@ -4383,7 +4384,7 @@ void MoQFrameWriter::writeParamValue(
           folly::to_underlying(TrackRequestParamKey::DELIVERY_TIMEOUT) ||
       param.key ==
           folly::to_underlying(TrackRequestParamKey::MAX_CACHE_DURATION)) {
-    XCHECK(
+    MOQ_CHECK(
         param.key !=
             folly::to_underlying(TrackRequestParamKey::DELIVERY_TIMEOUT) ||
         param.asUint64 != 0 || getDraftMajorVersion(version_) >= 17)
@@ -4504,10 +4505,10 @@ WriteResult MoQFrameWriter::writeDatagramObject(
 
   bool isObjectIdZero = (objectHeader.id == 0);
 
-  XCHECK(!hasLength || objectHeader.status == ObjectStatus::NORMAL)
+  MOQ_CHECK(!hasLength || objectHeader.status == ObjectStatus::NORMAL)
       << "non-zero length objects require NORMAL status";
   if (objectHeader.status != ObjectStatus::NORMAL || !hasLength) {
-    XCHECK(!objectPayload || objectPayload->computeChainDataLength() == 0)
+    MOQ_CHECK(!objectPayload || objectPayload->computeChainDataLength() == 0)
         << "non-empty objectPayload with no header length";
     writeVarint(
         writeBuf,
@@ -4776,14 +4777,14 @@ WriteResult MoQFrameWriter::writeStreamObject(
     writeExtensions(writeBuf, objectHeader.extensions, size, error);
   }
   bool hasLength = objectHeader.length && *objectHeader.length > 0;
-  XCHECK(!hasLength || objectHeader.status == ObjectStatus::NORMAL)
+  MOQ_CHECK(!hasLength || objectHeader.status == ObjectStatus::NORMAL)
       << "non-zero length objects require NORMAL status";
   if (hasLength) {
     writeVarint(writeBuf, *objectHeader.length, size, error);
     writeBuf.append(std::move(objectPayload));
     // TODO: adjust size?
   } else {
-    XCHECK(!objectPayload || objectPayload->computeChainDataLength() == 0)
+    MOQ_CHECK(!objectPayload || objectPayload->computeChainDataLength() == 0)
         << "non-empty objectPayload with no header length";
     writeVarint(writeBuf, 0, size, error);
     if (!fetchOmitsStatus) {
@@ -5277,7 +5278,7 @@ WriteResult MoQFrameWriter::writePublishNamespaceDone(
   auto sizePtr =
       writeFrameHeader(writeBuf, FrameType::PUBLISH_NAMESPACE_DONE, error);
 
-  XCHECK(publishNamespaceDone.requestID.has_value())
+  MOQ_CHECK(publishNamespaceDone.requestID.has_value())
       << "RequestID required for PublishNamespaceDone";
   writeVarint(writeBuf, publishNamespaceDone.requestID->value, size, error);
 
@@ -5297,7 +5298,7 @@ WriteResult MoQFrameWriter::writePublishNamespaceCancel(
   auto sizePtr =
       writeFrameHeader(writeBuf, FrameType::PUBLISH_NAMESPACE_CANCEL, error);
 
-  XCHECK(publishNamespaceCancel.requestID.has_value())
+  MOQ_CHECK(publishNamespaceCancel.requestID.has_value())
       << "RequestID required for PublishNamespaceCancel";
   writeVarint(writeBuf, publishNamespaceCancel.requestID->value, size, error);
 
@@ -5365,7 +5366,7 @@ WriteResult MoQFrameWriter::writeGoaway(
     // Drafts 18-21 carry Request ID on the control stream. Request-stream
     // GOAWAY and draft 22+ session GOAWAY omit it.
     const bool writeRequestID = !onRequestStream && majorVersion < 22;
-    XCHECK(!writeRequestID || goaway.requestID.has_value())
+    MOQ_CHECK(!writeRequestID || goaway.requestID.has_value())
         << "RequestID required for draft-18 through draft-21 control-stream "
            "GOAWAY";
     if (writeRequestID) {
@@ -5553,12 +5554,12 @@ WriteResult MoQFrameWriter::writeFetch(
       writeVarint(writeBuf, standalone->end.object, size, error);
     }
   } else {
-    XCHECK(joining);
-    XCHECK(writeFetchType) << "draft 22 has no Joining FETCH";
+    MOQ_CHECK(joining);
+    MOQ_CHECK(writeFetchType) << "draft 22 has no Joining FETCH";
 
     writeVarint(
         writeBuf, folly::to_underlying(joining->fetchType), size, error);
-    XCHECK(joining->joiningRequestID.has_value())
+    MOQ_CHECK(joining->joiningRequestID.has_value())
         << "joiningRequestID must be resolved before serialization";
     writeVarint(writeBuf, joining->joiningRequestID->value, size, error);
     writeVarint(writeBuf, joining->joiningStart, size, error);
@@ -5653,7 +5654,7 @@ WriteResult MoQFrameWriter::writeRequestError(
     folly::IOBufQueue& writeBuf,
     const RequestError& requestError,
     FrameType frameType) const noexcept {
-  XCHECK(
+  MOQ_CHECK(
       isRequestErrorFrameType(frameType) ||
       frameType == FrameType::SUBSCRIBE_UPDATE)
       << "Invalid frameType passed to writeRequestError: "

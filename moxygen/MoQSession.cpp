@@ -15,6 +15,7 @@
 #include <quic/common/CircularDeque.h>
 #include <quic/priority/HTTPPriorityQueue.h>
 #include <moxygen/BidiStreamControl.h>
+#include <moxygen/MoQCheck.h>
 #include <moxygen/MoQTrackProperties.h>
 #include <moxygen/ReplyContext.h>
 #include <moxygen/events/MoQDeliveryTimeoutManager.h>
@@ -728,10 +729,10 @@ StreamPublisherImpl::StreamPublisherImpl(
 
 void StreamPublisherImpl::setWriteHandle(
     proxygen::WebTransport::StreamWriteHandle* writeHandle) {
-  XCHECK(publisher_);
-  XCHECK(!streamComplete_);
-  XCHECK(!writeHandle_);
-  XCHECK(writeHandle);
+  MOQ_CHECK(publisher_);
+  MOQ_CHECK(!streamComplete_);
+  MOQ_CHECK(!writeHandle_);
+  MOQ_CHECK(writeHandle);
   writeHandle_ = writeHandle;
   moqFrameWriter_.bindStream(writeHandle_->getID());
 
@@ -756,7 +757,7 @@ void StreamPublisherImpl::setWriteHandle(
 
 void StreamPublisherImpl::onStreamComplete(
     std::optional<ResetStreamErrorCode> resetError) {
-  XCHECK_EQ(writeHandle_, nullptr);
+  MOQ_CHECK(!writeHandle_);
   streamComplete_ = true;
 
   if (publisher_) {
@@ -1241,7 +1242,7 @@ StreamPublisherImpl::ensureWriteHandle() {
     return folly::makeUnexpected(MoQPublishError(
         MoQPublishError::API_ERROR, "Write after stream complete or reset"));
   }
-  XCHECK(publisher_) << "publisher_ has not been set";
+  MOQ_CHECK(publisher_) << "publisher_ has not been set";
   auto wt = publisher_->getWebTransport();
   if (!wt) {
     XLOG(ERR) << "Trying to publish after fetchCancel";
@@ -1280,8 +1281,8 @@ StreamPublisherImpl::ensureWriteHandle() {
 
 void StreamPublisherImpl::requestStream(
     quic::PriorityQueue::Priority priority) {
-  XCHECK(!writeHandle_);
-  XCHECK(!streamRequest_);
+  MOQ_CHECK(!writeHandle_);
+  MOQ_CHECK(!streamRequest_);
   // The owner keeps this alive while it waits. The destructor cancels.
   auto id = publisher_->requestUniStream(
       priority,
@@ -1321,7 +1322,7 @@ void StreamPublisherImpl::onStreamGranted(
     proxygen::WebTransport::StreamWriteHandle* writeHandle,
     quic::PriorityQueue::Priority priority) {
   auto request = std::exchange(streamRequest_, std::nullopt);
-  XCHECK(request);
+  MOQ_CHECK(request);
   if (!writeHandle) {
     if (request->readiness.valid()) {
       request->readiness.setException(std::runtime_error("No uni stream"));
@@ -1997,7 +1998,7 @@ class MoQSession::TrackPublisherImpl : public MoQSession::PublisherImpl,
       return;
     }
     if (!subscriptionHandle_) {
-      XCHECK(replyContext_);
+      MOQ_CHECK(replyContext_);
       session->subscribeError(
           {pubDone.requestID, SubscribeErrorCode::INTERNAL_ERROR, "terminate"},
           *replyContext_);
@@ -2681,7 +2682,7 @@ MoQSession::TrackPublisherImpl::objectStream(
   if (priorityValidation.hasError()) {
     return folly::makeUnexpected(std::move(priorityValidation.error()));
   }
-  XCHECK(objHeader.status == ObjectStatus::NORMAL || !payload);
+  MOQ_CHECK(objHeader.status == ObjectStatus::NORMAL || !payload);
   Extensions extensions = objHeader.extensions;
   TrackConsumer::BeginSubgroupOptions options;
   options.containsLastInGroup = lastInGroup;
@@ -3099,7 +3100,7 @@ class MoQSession::SubscribeTrackReceiveState
   }
 
   void streamCountTimeoutExpired() {
-    XCHECK(pendingPublishDone_) << "Why is there no pendingPublishDone_";
+    MOQ_CHECK(pendingPublishDone_) << "Why is there no pendingPublishDone_";
     XLOG(DBG0) << "Delivering PUBLISH_DONE after timeout, have=" << streamCount_
                << " expected=" << pendingPublishDone_->streamCount;
     deliverPublishDoneAndRemove();
@@ -4399,7 +4400,7 @@ folly::coro::Task<Setup> MoQSession::awaitPeerSetup() {
 }
 
 void MoQSession::onServerSetup(Setup serverSetup) {
-  XCHECK(dir_ == MoQControlCodec::Direction::CLIENT);
+  MOQ_CHECK(dir_ == MoQControlCodec::Direction::CLIENT);
   XLOG(DBG1) << __func__ << " sess=" << this;
 
   // Validate that server MUST NOT send AUTHORITY parameter
@@ -4433,7 +4434,7 @@ void MoQSession::onServerSetup(Setup serverSetup) {
 }
 
 void MoQSession::onClientSetup(Setup clientSetup) {
-  XCHECK(dir_ == MoQControlCodec::Direction::SERVER);
+  MOQ_CHECK(dir_ == MoQControlCodec::Direction::SERVER);
   XLOG(DBG1) << __func__ << " sess=" << this;
 
   auto moqtImplementation = getMoQTImplementationIfPresent(clientSetup.params);
@@ -8729,7 +8730,7 @@ folly::coro::Task<Publisher::FetchResult> MoQSession::fetch(
       fullTrackName, reqID, std::move(consumer), fetch.groupOrder);
   trackReceiveState->setBidiControl(control);
   auto fetchTrack = fetches_.try_emplace(reqID, trackReceiveState);
-  XCHECK(fetchTrack.second)
+  MOQ_CHECK(fetchTrack.second)
       << "RequestID already in use id=" << reqID << " sess=" << this;
   pendingRequests_.emplace(
       reqID, PendingRequestState::makeFetch(trackReceiveState));
@@ -9810,10 +9811,10 @@ void MoQSession::subscribeTracksError(
 std::shared_ptr<MoQSession> MoQSession::getRequestSession() {
   auto reqData =
       folly::RequestContext::get()->getContextData(sessionRequestToken());
-  XCHECK(reqData);
+  MOQ_CHECK(reqData);
   auto sessionData = dynamic_cast<MoQSessionRequestData*>(reqData);
-  XCHECK(sessionData);
-  XCHECK(sessionData->session);
+  MOQ_CHECK(sessionData);
+  MOQ_CHECK(sessionData->session);
   return sessionData->session;
 }
 
@@ -9862,14 +9863,14 @@ void MoQSession::setMoqSettings(MoQSettings settings) {
 }
 
 void MoQSession::addExtension(std::shared_ptr<MoQExtension> extension) {
-  XCHECK(!localSetupParams_) << "addExtension after sendSetup sess=" << this;
+  MOQ_CHECK(!localSetupParams_) << "addExtension after sendSetup sess=" << this;
   extensions_.push_back(std::move(extension));
 }
 
 void SessionScoped::bind(const std::shared_ptr<MoQSession>& session) {
-  XCHECK(session);
+  MOQ_CHECK(session);
   if (bound_) {
-    XCHECK(sessionId_ == session->sessionId())
+    MOQ_CHECK(sessionId_ == session->sessionId())
         << "SessionScoped handler registered on more than one session";
     return;
   }
@@ -9879,7 +9880,7 @@ void SessionScoped::bind(const std::shared_ptr<MoQSession>& session) {
 }
 
 std::shared_ptr<MoQSession> SessionScoped::getSession() const {
-  XCHECK(bound_) << "SessionScoped handler used before it was registered";
+  MOQ_CHECK(bound_) << "SessionScoped handler used before it was registered";
   return session_.lock();
 }
 
@@ -9901,7 +9902,7 @@ void MoQSession::setSubscribeHandler(
 std::shared_ptr<ReplyContext> MoQSession::makeReplyContext(
     std::shared_ptr<BidiStreamControl> control) {
   if (control) {
-    XCHECK(control->writeHandle())
+    MOQ_CHECK(control->writeHandle())
         << "BidiStreamControl handed to makeReplyContext must have a live "
            "write handle";
     return makeBidiReplyContext(std::move(control));

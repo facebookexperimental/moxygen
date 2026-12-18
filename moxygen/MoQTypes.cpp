@@ -4,6 +4,7 @@
  * LICENSE file in the root directory of this source tree.
  */
 
+#include <moxygen/MoQCheck.h>
 #include <moxygen/MoQTypes.h>
 #include <moxygen/MoQVersions.h>
 
@@ -866,7 +867,7 @@ JoiningFetch::JoiningFetch(
     : joiningRequestID(jsid),
       joiningStart(joiningStartIn),
       fetchType(fetchTypeIn) {
-  XCHECK(
+  MOQ_CHECK(
       fetchType == FetchType::RELATIVE_JOINING ||
       fetchType == FetchType::ABSOLUTE_JOINING);
 }
@@ -904,7 +905,7 @@ Fetch::Fetch(
       priority(p),
       groupOrder(g),
       args(JoiningFetch(jsid, joiningStart, fetchType)) {
-  XCHECK(
+  MOQ_CHECK(
       fetchType == FetchType::RELATIVE_JOINING ||
       fetchType == FetchType::ABSOLUTE_JOINING);
   for (const auto& param : pa) {

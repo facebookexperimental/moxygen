@@ -9,6 +9,7 @@
 #include <folly/coro/FutureUtil.h>
 #include <folly/logging/xlog.h>
 #include <moxygen/BidiStreamControl.h>
+#include <moxygen/MoQCheck.h>
 #include <moxygen/MoQRelaySession.h>
 #include <moxygen/ReplyContext.h>
 
@@ -953,7 +954,7 @@ void MoQRelaySession::onRequestOk(RequestOk requestOk, FrameType frameType) {
 
 void MoQRelaySession::onPublishNamespaceCancel(
     PublishNamespaceCancel publishNamespaceCancel) {
-  XCHECK(publishNamespaceCancel.requestID.has_value());
+  MOQ_CHECK(publishNamespaceCancel.requestID.has_value());
   endPublishNamespace(
       *publishNamespaceCancel.requestID, ResetStreamErrorCode::CANCELLED);
 }
@@ -1014,7 +1015,7 @@ void MoQRelaySession::publishNamespaceDone(
   };
 
   bool found = false;
-  XCHECK(pubNsDone.requestID.has_value());
+  MOQ_CHECK(pubNsDone.requestID.has_value());
   XLOG(DBG1) << __func__ << " requestID=" << *pubNsDone.requestID
              << " sess=" << this;
   RequestID reqId = *pubNsDone.requestID;
@@ -1204,7 +1205,7 @@ void MoQRelaySession::onPublishNamespaceDone(PublishNamespaceDone pubNsDone) {
 
   std::shared_ptr<Subscriber::PublishNamespaceHandle> handle;
 
-  XCHECK(pubNsDone.requestID.has_value());
+  MOQ_CHECK(pubNsDone.requestID.has_value());
   XLOG(DBG1) << __func__ << " requestID=" << *pubNsDone.requestID
              << " sess=" << this;
   RequestID reqId = *pubNsDone.requestID;
