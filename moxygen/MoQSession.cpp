@@ -1481,38 +1481,29 @@ class RequestUpdateSequencer {
   bool dispatchScheduled_{false};
 };
 
-// Runs a handle's requestUpdate on the session executor. An exception becomes
-// INTERNAL_ERROR with exceptionPhrase, or the exception text if that is empty.
-void startRequestUpdate(
-    MoQSession& session,
+// Awaits a handle's requestUpdate task and passes its result to done. An
+// exception becomes INTERNAL_ERROR with exceptionPhrase, or the exception text
+// if that is empty.
+folly::coro::Task<void> runRequestUpdate(
     // The task may outlive the publisher's reference to the handle.
     std::shared_ptr<void> handle,
     folly::coro::Task<RequestUpdateSequencer::Result> task,
     RequestID requestID,
     std::string exceptionPhrase,
     folly::Function<void(RequestUpdateSequencer::Result)> done) {
-  folly::coro::co_withExecutor(
-      session.getExecutor(),
-      folly::coro::co_withCancellation(
-          session.getCancelToken(), std::move(task)))
-      .start([requestID,
-              handle = std::move(handle),
-              exceptionPhrase = std::move(exceptionPhrase),
-              done = std::move(done)](
-                 folly::Try<RequestUpdateSequencer::Result>&& result) mutable {
-        if (result.hasException()) {
-          auto what = result.exception().what().toStdString();
-          XLOG(ERR) << "Exception in requestUpdate ex=" << what;
-          done(
-              folly::makeUnexpected(
-                  RequestError{
-                      requestID,
-                      RequestErrorCode::INTERNAL_ERROR,
-                      exceptionPhrase.empty() ? what : exceptionPhrase}));
-          return;
-        }
-        done(std::move(*result));
-      });
+  auto result = co_await folly::coro::co_awaitTry(std::move(task));
+  if (result.hasException()) {
+    auto what = result.exception().what().toStdString();
+    XLOG(ERR) << "Exception in requestUpdate ex=" << what;
+    done(
+        folly::makeUnexpected(
+            RequestError{
+                requestID,
+                RequestErrorCode::INTERNAL_ERROR,
+                exceptionPhrase.empty() ? what : exceptionPhrase}));
+    co_return;
+  }
+  done(std::move(*result));
 }
 
 bool hasLargestObject(const std::vector<Parameter>& params) {
@@ -1825,20 +1816,21 @@ class MoQSession::TrackPublisherImpl : public MoQSession::PublisherImpl,
     auto handle = subscriptionHandle_;
     auto updateID = requestUpdate.requestID;
     auto task = handle->requestUpdate(std::move(requestUpdate));
-    startRequestUpdate(
-        session,
-        std::move(handle),
-        std::move(task),
-        updateID,
-        "",
-        [weakSelf = std::weak_ptr<PublisherImpl>(shared_from_this()),
-         batch,
-         pausing](RequestUpdateSequencer::Result result) mutable {
-          if (auto self = weakSelf.lock()) {
-            std::static_pointer_cast<TrackPublisherImpl>(self)
-                ->onRequestUpdateDone(batch, std::move(result), pausing);
-          }
-        });
+    session.startDetached(
+        session.getCancelToken(),
+        runRequestUpdate(
+            std::move(handle),
+            std::move(task),
+            updateID,
+            "",
+            [weakSelf = std::weak_ptr<PublisherImpl>(shared_from_this()),
+             batch,
+             pausing](RequestUpdateSequencer::Result result) mutable {
+              if (auto self = weakSelf.lock()) {
+                std::static_pointer_cast<TrackPublisherImpl>(self)
+                    ->onRequestUpdateDone(batch, std::move(result), pausing);
+              }
+            }));
   }
 
   void onRequestUpdateDone(
@@ -2365,19 +2357,20 @@ class MoQSession::FetchPublisherImpl : public MoQSession::PublisherImpl {
       auto handle = handle_;
       auto updateID = batch->update.requestID;
       auto task = handle->requestUpdate(std::move(batch->update));
-      startRequestUpdate(
-          session,
-          std::move(handle),
-          std::move(task),
-          updateID,
-          "Exception in requestUpdate",
-          [weakSelf = std::weak_ptr<PublisherImpl>(shared_from_this()),
-           batch](RequestUpdateSequencer::Result result) mutable {
-            if (auto self = weakSelf.lock()) {
-              std::static_pointer_cast<FetchPublisherImpl>(self)
-                  ->onRequestUpdateDone(batch, std::move(result));
-            }
-          });
+      session.startDetached(
+          session.getCancelToken(),
+          runRequestUpdate(
+              std::move(handle),
+              std::move(task),
+              updateID,
+              "Exception in requestUpdate",
+              [weakSelf = std::weak_ptr<PublisherImpl>(shared_from_this()),
+               batch](RequestUpdateSequencer::Result result) mutable {
+                if (auto self = weakSelf.lock()) {
+                  std::static_pointer_cast<FetchPublisherImpl>(self)
+                      ->onRequestUpdateDone(batch, std::move(result));
+                }
+              }));
     }
   }
 
