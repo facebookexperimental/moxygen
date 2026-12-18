@@ -370,6 +370,17 @@ bool isPublishOkRequestSpecificParam(
   }
 }
 
+// Appends a default-valued param for `key` for the caller to set one value
+// field. The append can reallocate the vector, so the assigned value must not
+// refer into it.
+moxygen::Parameter& appendRequestSpecificParam(
+    std::vector<moxygen::Parameter>& requestSpecificParams,
+    moxygen::TrackRequestParamKey key) {
+  requestSpecificParams.push_back(
+      moxygen::Parameter(folly::to_underlying(key), uint64_t{0}));
+  return requestSpecificParams.back();
+}
+
 void appendIntRequestSpecificParam(
     std::vector<moxygen::Parameter>& requestSpecificParams,
     moxygen::TrackRequestParamKey key,
@@ -377,7 +388,7 @@ void appendIntRequestSpecificParam(
   if (!value.has_value()) {
     return;
   }
-  requestSpecificParams.emplace_back(folly::to_underlying(key), *value);
+  appendRequestSpecificParam(requestSpecificParams, key).asUint64 = *value;
 }
 
 void appendIncludePropertiesParam(
@@ -433,9 +444,9 @@ std::vector<moxygen::Parameter> getPublishOkRequestSpecificParams(
     return requestSpecificParams;
   }
 
-  requestSpecificParams.emplace_back(
-      folly::to_underlying(moxygen::TrackRequestParamKey::LOCATION_FILTER),
-      publishOk.filter);
+  appendRequestSpecificParam(
+      requestSpecificParams, moxygen::TrackRequestParamKey::LOCATION_FILTER)
+      .asLocationFilter = publishOk.filter;
 
   if (publishOk.subscriberPriority != moxygen::kDefaultPriority) {
     appendIntRequestSpecificParam(
@@ -3561,9 +3572,9 @@ RequestOk RequestOk::fromTrackStatusOk(const TrackStatusOk& trackStatusOk) {
 
   // Add the LARGEST_OBJECT param if present
   if (trackStatusOk.largest) {
-    requestOk.requestSpecificParams.emplace_back(
-        folly::to_underlying(TrackRequestParamKey::LARGEST_OBJECT),
-        trackStatusOk.largest);
+    appendRequestSpecificParam(
+        requestOk.requestSpecificParams, TrackRequestParamKey::LARGEST_OBJECT)
+        .largestObject = trackStatusOk.largest;
   }
   return requestOk;
 }
@@ -4735,14 +4746,14 @@ WriteResult MoQFrameWriter::writeSubscribeRequestHelper(
 
   std::vector<Parameter> requestSpecificParams;
   if (semanticFrameType != FrameType::TRACK_STATUS) {
-    requestSpecificParams.emplace_back(
-        folly::to_underlying(TrackRequestParamKey::LOCATION_FILTER),
-        subscribeRequest.filter);
+    appendRequestSpecificParam(
+        requestSpecificParams, TrackRequestParamKey::LOCATION_FILTER)
+        .asLocationFilter = subscribeRequest.filter;
 
     if (subscribeRequest.fill && useFillFetch(version_)) {
-      requestSpecificParams.emplace_back(
-          folly::to_underlying(TrackRequestParamKey::FILL_PARAMETERS),
-          *subscribeRequest.fill);
+      appendRequestSpecificParam(
+          requestSpecificParams, TrackRequestParamKey::FILL_PARAMETERS)
+          .asFillParameters = *subscribeRequest.fill;
     }
 
     if (subscribeRequest.priority != kDefaultPriority) {
@@ -4801,14 +4812,15 @@ WriteResult MoQFrameWriter::writeRequestUpdate(
       filter = endGroup ? LocationFilter::range(start, *endGroup)
                         : LocationFilter::absoluteStart(start);
     }
-    requestSpecificParams.emplace_back(
-        folly::to_underlying(TrackRequestParamKey::LOCATION_FILTER), filter);
+    appendRequestSpecificParam(
+        requestSpecificParams, TrackRequestParamKey::LOCATION_FILTER)
+        .asLocationFilter = filter;
   }
 
   if (update.fill && useFillFetch(version_)) {
-    requestSpecificParams.emplace_back(
-        folly::to_underlying(TrackRequestParamKey::FILL_PARAMETERS),
-        *update.fill);
+    appendRequestSpecificParam(
+        requestSpecificParams, TrackRequestParamKey::FILL_PARAMETERS)
+        .asFillParameters = *update.fill;
   }
 
   // Emit SUBSCRIBER_PRIORITY whenever the update carries a priority,
@@ -4880,9 +4892,9 @@ WriteResult MoQFrameWriter::writeSubscribeOkHelper(
 
   // Add LARGEST_OBJECT parameter (replaces fixed contentExists)
   if (subscribeOk.largest.has_value()) {
-    requestSpecificParams.emplace_back(
-        folly::to_underlying(TrackRequestParamKey::LARGEST_OBJECT),
-        subscribeOk.largest);
+    appendRequestSpecificParam(
+        requestSpecificParams, TrackRequestParamKey::LARGEST_OBJECT)
+        .largestObject = subscribeOk.largest;
   }
   writeTrackRequestParams(
       writeBuf, subscribeOk.params, requestSpecificParams, size, error);
@@ -4992,9 +5004,9 @@ WriteResult MoQFrameWriter::writePublish(
   }
 
   if (publish.largest.has_value()) {
-    requestSpecificParams.emplace_back(
-        folly::to_underlying(TrackRequestParamKey::LARGEST_OBJECT),
-        publish.largest);
+    appendRequestSpecificParam(
+        requestSpecificParams, TrackRequestParamKey::LARGEST_OBJECT)
+        .largestObject = publish.largest;
   }
 
   auto params = publish.params;
@@ -5414,10 +5426,11 @@ WriteResult MoQFrameWriter::writeFetch(
   if (standalone && useLocationFilter(version_)) {
     // A locally built Fetch carries its range in args; a parsed one already
     // has the filter the peer sent, which a relay forwards as-is.
-    requestSpecificParams.emplace_back(
-        folly::to_underlying(TrackRequestParamKey::LOCATION_FILTER),
-        fetch.filter == LocationFilter::none() ? toLocationFilter(*standalone)
-                                               : fetch.filter);
+    auto& filterParam = appendRequestSpecificParam(
+        requestSpecificParams, TrackRequestParamKey::LOCATION_FILTER);
+    filterParam.asLocationFilter = fetch.filter == LocationFilter::none()
+        ? toLocationFilter(*standalone)
+        : fetch.filter;
   }
   if (fetch.priority != kDefaultPriority) {
     appendIntRequestSpecificParam(
