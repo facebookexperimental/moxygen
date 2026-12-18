@@ -33,6 +33,7 @@ class Subscriber;
 
 class MoQClientBase {
  public:
+  // An empty factory creates a plain MoQSession.
   using SessionFactory = std::function<std::shared_ptr<MoQSession>(
       folly::MaybeManagedPtr<proxygen::WebTransport>,
       uint64_t /* negotiatedVersion */,
@@ -44,7 +45,6 @@ class MoQClientBase {
       std::shared_ptr<fizz::CertificateVerifier> verifier = nullptr)
       : exec_(std::move(exec)),
         url_(std::move(url)),
-        sessionFactory_(defaultSessionFactory()),
         verifier_(std::move(verifier)) {}
 
   MoQClientBase(
@@ -203,8 +203,6 @@ class MoQClientBase {
 
   // Points the transport made by wrapQuicTransport() at the new session.
   virtual void setWebTransportHandler(proxygen::WebTransportHandler* handler);
-
-  static SessionFactory defaultSessionFactory();
 
   void completeSetupMoQSession(
       folly::MaybeManagedPtr<proxygen::WebTransport> wt,

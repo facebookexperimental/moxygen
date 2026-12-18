@@ -211,21 +211,13 @@ void MoQClientBase::setLogger(const std::shared_ptr<MLogger>& logger) {
   }
 }
 
-MoQClientBase::SessionFactory MoQClientBase::defaultSessionFactory() {
-  static SessionFactory factory =
-      [](folly::MaybeManagedPtr<proxygen::WebTransport> wt,
-         uint64_t negotiatedVersion,
-         std::shared_ptr<MoQExecutor> exec) {
-        return std::make_shared<MoQSession>(
-            std::move(wt), negotiatedVersion, std::move(exec));
-      };
-  return factory;
-}
-
 std::shared_ptr<MoQSession> MoQClientBase::createSession(
     folly::MaybeManagedPtr<proxygen::WebTransport> wt,
     uint64_t negotiatedVersion) {
-  return sessionFactory_(std::move(wt), negotiatedVersion, exec_);
+  if (sessionFactory_) {
+    return sessionFactory_(std::move(wt), negotiatedVersion, exec_);
+  }
+  return std::make_shared<MoQSession>(std::move(wt), negotiatedVersion, exec_);
 }
 
 folly::MaybeManagedPtr<proxygen::WebTransport> MoQClientBase::wrapQuicTransport(

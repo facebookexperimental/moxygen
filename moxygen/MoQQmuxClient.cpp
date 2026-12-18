@@ -148,7 +148,6 @@ MoQQmuxClientBase::connectQuic(
     const std::vector<std::string>& /*alpns*/,
     const quic::TransportSettings& /*transportSettings*/) {
   LOG(FATAL) << "QMUX clients do not use QUIC transport";
-  co_return nullptr;
 }
 
 MoQAdoptedQmuxClient::MoQAdoptedQmuxClient(
