@@ -427,6 +427,11 @@ class MoQFrameParser {
     return tokenCache_ ? *tokenCache_ : fallbackTokenCache_;
   }
 
+  // Decodes a varint from at most `length` bytes and deducts its size from
+  // `length`; empty on underflow.
+  std::optional<uint64_t> readVarint(folly::io::Cursor& cursor, size_t& length)
+      const noexcept;
+
   // FETCH object parser with Serialization Flags
   folly::Expected<FetchObjectParseResult, ErrorCode> parseFetchObjectHeaderImpl(
       folly::io::Cursor& cursor,

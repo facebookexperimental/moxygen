@@ -704,21 +704,31 @@ folly::Expected<std::string, ErrorCode> parseFixedString(
   return res;
 }
 
+std::optional<uint64_t> MoQFrameParser::readVarint(
+    folly::io::Cursor& cursor,
+    size_t& length) const noexcept {
+  auto res = decodeVarint(cursor, length);
+  if (!res) {
+    return std::nullopt;
+  }
+  length -= res->second;
+  return res->first;
+}
+
 folly::Expected<std::string, ErrorCode> MoQFrameParser::parseFixedString(
     folly::io::Cursor& cursor,
     size_t& length) const noexcept {
-  auto strLength = decodeVarint(cursor, length);
+  auto strLength = readVarint(cursor, length);
   if (!strLength) {
     XLOG(DBG4) << "parseFixedString: UNDERFLOW on strLength";
     return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
   }
-  length -= strLength->second;
-  if (strLength->first > length) {
+  if (*strLength > length) {
     XLOG(DBG4) << "parseFixedString: UNDERFLOW on length check";
     return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
   }
-  auto res = cursor.readFixedString(strLength->first);
-  length -= strLength->first;
+  auto res = cursor.readFixedString(*strLength);
+  length -= *strLength;
   return res;
 }
 
@@ -730,17 +740,16 @@ MoQFrameParser::parseAuthToken(
   auto& tokenCache = getTokenCache();
   std::optional<AuthToken> token;
   token.emplace(); // plan for success
-  auto aliasType = decodeVarint(cursor, length);
+  auto aliasType = readVarint(cursor, length);
   if (!aliasType) {
     XLOG(DBG4) << "parseToken: UNDERFLOW on aliasType";
     return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
   }
-  if (aliasType->first > folly::to_underlying(AliasType::USE_VALUE)) {
-    XLOG(ERR) << "aliasType > USE_VALUE =" << aliasType->first;
+  if (*aliasType > folly::to_underlying(AliasType::USE_VALUE)) {
+    XLOG(ERR) << "aliasType > USE_VALUE =" << *aliasType;
     return folly::makeUnexpected(ErrorCode::PROTOCOL_VIOLATION);
   }
-  auto aliasTypeVal = static_cast<AliasType>(aliasType->first);
-  length -= aliasType->second;
+  auto aliasTypeVal = static_cast<AliasType>(*aliasType);
 
   switch (aliasTypeVal) {
     case AliasType::DELETE_ALIAS:
@@ -749,13 +758,12 @@ MoQFrameParser::parseAuthToken(
         XLOG(ERR) << "Can't delete/use-alias in client setup";
         return folly::makeUnexpected(ErrorCode::PROTOCOL_VIOLATION);
       }
-      auto tokenAlias = decodeVarint(cursor, length);
+      auto tokenAlias = readVarint(cursor, length);
       if (!tokenAlias) {
         XLOG(DBG4) << "parseToken: UNDERFLOW on tokenAlias (DELETE/USE_ALIAS)";
         return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
       }
-      length -= tokenAlias->second;
-      token->alias = tokenAlias->first;
+      token->alias = *tokenAlias;
 
       if (aliasTypeVal == AliasType::DELETE_ALIAS) {
         auto deleteRes = tokenCache.deleteToken(*token->alias);
@@ -777,21 +785,19 @@ MoQFrameParser::parseAuthToken(
       }
     } break;
     case AliasType::REGISTER: {
-      auto tokenAlias = decodeVarint(cursor, length);
+      auto tokenAlias = readVarint(cursor, length);
       if (!tokenAlias) {
         XLOG(DBG4) << "parseToken: UNDERFLOW on tokenAlias (REGISTER)";
         return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
       }
-      length -= tokenAlias->second;
-      token->alias = tokenAlias->first;
+      token->alias = *tokenAlias;
 
-      auto tokenType = decodeVarint(cursor, length);
+      auto tokenType = readVarint(cursor, length);
       if (!tokenType) {
         XLOG(DBG4) << "parseToken: UNDERFLOW on tokenType (REGISTER)";
         return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
       }
-      length -= tokenType->second;
-      token->tokenType = tokenType->first;
+      token->tokenType = *tokenType;
 
       token->tokenValue = cursor.readFixedString(length);
       length -= token->tokenValue.size();
@@ -824,18 +830,17 @@ MoQFrameParser::parseAuthToken(
       }
     } break;
     case AliasType::USE_VALUE: {
-      auto tokenType = decodeVarint(cursor, length);
+      auto tokenType = readVarint(cursor, length);
       if (!tokenType) {
         XLOG(DBG4) << "parseToken: UNDERFLOW on tokenType (USE_VALUE)";
         return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
       }
-      length -= tokenType->second;
-      token->tokenType = tokenType->first;
+      token->tokenType = *tokenType;
       token->tokenValue = cursor.readFixedString(length);
       length -= token->tokenValue.size();
     } break;
     default:
-      XLOG(ERR) << "Unknown Auth Token op code=" << aliasType->first;
+      XLOG(ERR) << "Unknown Auth Token op code=" << *aliasType;
       return folly::makeUnexpected(ErrorCode::PROTOCOL_VIOLATION);
   }
 
@@ -851,21 +856,19 @@ folly::Expected<AbsoluteLocation, ErrorCode>
 MoQFrameParser::parseAbsoluteLocation(folly::io::Cursor& cursor, size_t& length)
     const noexcept {
   AbsoluteLocation location;
-  auto group = decodeVarint(cursor, length);
+  auto group = readVarint(cursor, length);
   if (!group) {
     XLOG(DBG4) << "parseAbsoluteLocation: UNDERFLOW on group";
     return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
   }
-  location.group = group->first;
-  length -= group->second;
+  location.group = *group;
 
-  auto object = decodeVarint(cursor, length);
+  auto object = readVarint(cursor, length);
   if (!object) {
     XLOG(DBG4) << "parseAbsoluteLocation: UNDERFLOW on object";
     return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
   }
-  location.object = object->first;
-  length -= object->second;
+  location.object = *object;
 
   return location;
 }
@@ -877,15 +880,14 @@ MoQFrameParser::parseSubscriptionFilter(
   SubscriptionFilter filter;
 
   // Parse filter type
-  auto filterType = decodeVarint(cursor, length);
+  auto filterType = readVarint(cursor, length);
   if (!filterType) {
     XLOG(DBG4) << "parseSubscriptionFilter: UNDERFLOW on filterType";
     return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
   }
-  length -= filterType->second;
 
   // Validate filter type
-  switch (filterType->first) {
+  switch (*filterType) {
     case folly::to_underlying(LocationType::NextGroupStart):
     case folly::to_underlying(LocationType::LargestObject):
     case folly::to_underlying(LocationType::AbsoluteStart):
@@ -894,11 +896,11 @@ MoQFrameParser::parseSubscriptionFilter(
       break;
     default:
       XLOG(ERR) << "Invalid filter type in parseSubscriptionFilter, type="
-                << filterType->first;
+                << *filterType;
       return folly::makeUnexpected(ErrorCode::PROTOCOL_VIOLATION);
   }
 
-  filter.filterType = LocationType(filterType->first);
+  filter.filterType = LocationType(*filterType);
 
   // Parse start location if present (for AbsoluteStart and AbsoluteRange)
   if (filter.filterType == LocationType::AbsoluteStart ||
@@ -912,7 +914,7 @@ MoQFrameParser::parseSubscriptionFilter(
 
   // Parse end group if present (only for AbsoluteRange)
   if (filter.filterType == LocationType::AbsoluteRange) {
-    auto endGroup = decodeVarint(cursor, length);
+    auto endGroup = readVarint(cursor, length);
     if (!endGroup) {
       XLOG(DBG4) << "parseSubscriptionFilter: UNDERFLOW on endGroup";
       return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
@@ -920,17 +922,16 @@ MoQFrameParser::parseSubscriptionFilter(
     // In draft-18+, EndGroup is encoded as a delta from StartLocation.group.
     // In draft-17 and earlier, EndGroup is an absolute group number.
     if (getDraftMajorVersion(version_) >= 18) {
-      if (endGroup->first > kEightByteLimit - filter.location->group) {
+      if (*endGroup > kEightByteLimit - filter.location->group) {
         XLOG(ERR) << "parseSubscriptionFilter: EndGroup delta wraps "
                   << "(start.group=" << filter.location->group
-                  << " + delta=" << endGroup->first << " > kEightByteLimit)";
+                  << " + delta=" << *endGroup << " > kEightByteLimit)";
         return folly::makeUnexpected(ErrorCode::PROTOCOL_VIOLATION);
       }
-      filter.endGroup = endGroup->first + filter.location->group;
+      filter.endGroup = *endGroup + filter.location->group;
     } else {
-      filter.endGroup = endGroup->first;
+      filter.endGroup = *endGroup;
     }
-    length -= endGroup->second;
   }
 
   return filter;
@@ -939,28 +940,26 @@ MoQFrameParser::parseSubscriptionFilter(
 folly::Expected<LocationFilter, ErrorCode> MoQFrameParser::parseLocationFilter(
     folly::io::Cursor& cursor,
     size_t& length) const noexcept {
-  auto type = decodeVarint(cursor, length);
+  auto type = readVarint(cursor, length);
   if (!type) {
     XLOG(DBG4) << "parseLocationFilter: UNDERFLOW on type";
     return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
   }
-  length -= type->second;
-  const auto count = LocationFilter::fieldCountForType(type->first);
+  const auto count = LocationFilter::fieldCountForType(*type);
   if (!count) {
-    XLOG(ERR) << "parseLocationFilter: undefined type " << type->first;
+    XLOG(ERR) << "parseLocationFilter: undefined type " << *type;
     return folly::makeUnexpected(ErrorCode::PROTOCOL_VIOLATION);
   }
   std::array<uint64_t, LocationFilter::kMaxFields> fields{};
   for (uint8_t i = 0; i < *count; i++) {
-    auto field = decodeVarint(cursor, length);
+    auto field = readVarint(cursor, length);
     if (!field) {
       XLOG(DBG4) << "parseLocationFilter: UNDERFLOW on field " << int(i);
       return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
     }
-    fields[i] = field->first;
-    length -= field->second;
+    fields[i] = *field;
   }
-  return LocationFilter::fromWire(type->first, fields);
+  return LocationFilter::fromWire(*type, fields);
 }
 
 folly::Expected<FillParameters, ErrorCode> MoQFrameParser::parseFillParameters(
@@ -968,15 +967,14 @@ folly::Expected<FillParameters, ErrorCode> MoQFrameParser::parseFillParameters(
     size_t& length) const noexcept {
   FillParameters fill;
   // Draft 22: a parameter count inside the length-prefixed value.
-  auto numParams = decodeVarint(cursor, length);
+  auto numParams = readVarint(cursor, length);
   if (!numParams) {
     XLOG(DBG4) << "parseFillParameters: UNDERFLOW on numParams";
     return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
   }
-  length -= numParams->second;
   // Its own duplicate scope, so a type may appear here and in the message.
   uint64_t previousKey = 0;
-  for (uint64_t i = 0; i < numParams->first; i++) {
+  for (uint64_t i = 0; i < *numParams; i++) {
     if (length == 0) {
       XLOG(DBG4) << "parseFillParameters: UNDERFLOW on param " << i;
       return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
@@ -1022,7 +1020,7 @@ folly::Expected<FillParameters, ErrorCode> MoQFrameParser::parseFillParameters(
   }
   if (length > 0) {
     XLOG(ERR) << "parseFillParameters: " << length << " bytes left after "
-              << numParams->first << " params";
+              << *numParams << " params";
     return folly::makeUnexpected(ErrorCode::PROTOCOL_VIOLATION);
   }
   return fill;
@@ -1041,21 +1039,20 @@ MoQFrameParser::parseVariableParam(
   const auto subscriptionFilterKey =
       folly::to_underlying(TrackRequestParamKey::SUBSCRIPTION_FILTER);
   if (key == authKey) {
-    auto res = decodeVarint(cursor, length);
+    auto res = readVarint(cursor, length);
     if (!res) {
       XLOG(DBG4) << "parseVariableParam: UNDERFLOW on authKey length";
       return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
     }
-    length -= res->second;
-    if (res->first > length || !cursor.canAdvance(res->first)) {
+    if (*res > length || !cursor.canAdvance(*res)) {
       XLOG(DBG4) << "parseVariableParam: UNDERFLOW on authKey data";
       return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
     }
-    auto tokenRes = parseAuthToken(cursor, res->first, /*isClientSetup=*/false);
+    auto tokenRes = parseAuthToken(cursor, *res, /*isClientSetup=*/false);
     if (!tokenRes) {
       return folly::makeUnexpected(tokenRes.error());
     }
-    length -= res->first;
+    length -= *res;
     if (!tokenRes.value().has_value()) {
       // it was delete, don't export
       return std::nullopt;
@@ -1086,13 +1083,12 @@ MoQFrameParser::parseVariableParam(
       (key == folly::to_underlying(TrackRequestParamKey::FILL_PARAMETERS) &&
        useFillFetch(version))) {
     // Read length prefix (odd key = length-prefixed)
-    auto lenRes = decodeVarint(cursor, length);
+    auto lenRes = readVarint(cursor, length);
     if (!lenRes) {
       XLOG(DBG4) << "parseVariableParam: UNDERFLOW on filter length";
       return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
     }
-    length -= lenRes->second;
-    auto valueLen = lenRes->first;
+    auto valueLen = *lenRes;
     if (valueLen > length || !cursor.canAdvance(valueLen)) {
       XLOG(DBG4) << "parseVariableParam: UNDERFLOW on filter data";
       return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
@@ -1138,13 +1134,12 @@ MoQFrameParser::parseIntParam(
     uint64_t key) const noexcept {
   Parameter p;
   p.key = key;
-  auto res = decodeVarint(cursor, length);
+  auto res = readVarint(cursor, length);
   if (!res) {
     XLOG(DBG4) << "parseIntParam: UNDERFLOW on integer decode";
     return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
   }
-  length -= res->second;
-  p.asUint64 = res->first;
+  p.asUint64 = *res;
 
   if (!isIntParamValid(version, p.key, p.asUint64)) {
     return folly::makeUnexpected(ErrorCode::PROTOCOL_VIOLATION);
@@ -1199,14 +1194,13 @@ folly::Expected<uint64_t, ErrorCode> MoQFrameParser::parseParamKey(
     size_t& length,
     uint64_t /*version*/,
     uint64_t& previousKey) const noexcept {
-  auto keyOrDelta = decodeVarint(cursor, length);
+  auto keyOrDelta = readVarint(cursor, length);
   if (!keyOrDelta) {
     XLOG(DBG4) << "parseParamKey: UNDERFLOW on key";
     return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
   }
-  length -= keyOrDelta->second;
 
-  auto decoded = decodeDelta(previousKey, keyOrDelta->first);
+  auto decoded = decodeDelta(previousKey, *keyOrDelta);
   if (decoded.hasError()) {
     return folly::makeUnexpected(decoded.error());
   }
@@ -1233,35 +1227,33 @@ folly::Expected<folly::Unit, ErrorCode> MoQFrameParser::parseSetupParams(
 
     std::optional<Parameter> param;
     if (*key == authKey) {
-      auto tokenLen = decodeVarint(cursor, length);
+      auto tokenLen = readVarint(cursor, length);
       if (!tokenLen) {
         XLOG(DBG4) << "parseSetupParams: UNDERFLOW on auth token length";
         return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
       }
-      length -= tokenLen->second;
-      if (tokenLen->first > length || !cursor.canAdvance(tokenLen->first)) {
+      if (*tokenLen > length || !cursor.canAdvance(*tokenLen)) {
         XLOG(DBG4) << "parseSetupParams: UNDERFLOW on auth token data";
         return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
       }
-      auto token = parseAuthToken(cursor, tokenLen->first, isClientSetup);
+      auto token = parseAuthToken(cursor, *tokenLen, isClientSetup);
       if (!token) {
         return folly::makeUnexpected(token.error());
       }
-      length -= tokenLen->first;
+      length -= *tokenLen;
       if (!token->has_value()) {
         // DELETE_ALIAS: the option is consumed but not exported.
         continue;
       }
       param.emplace(*key, **token);
     } else if ((*key & 0x01) == 0) {
-      auto value = decodeVarint(cursor, length);
+      auto value = readVarint(cursor, length);
       if (!value) {
         XLOG(DBG4) << "parseSetupParams: UNDERFLOW on integer value, key="
                    << *key;
         return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
       }
-      length -= value->second;
-      param.emplace(*key, value->first);
+      param.emplace(*key, *value);
     } else {
       auto value = parseFixedString(cursor, length);
       if (!value) {
@@ -1292,13 +1284,12 @@ folly::Expected<Setup, ErrorCode> MoQFrameParser::parseSetup(
   // the message length. Older drafts still carry an explicit count.
   std::optional<size_t> numParams;
   if (getDraftMajorVersion(serializationVersion) < 17) {
-    auto decoded = decodeVarint(cursor, length);
+    auto decoded = readVarint(cursor, length);
     if (!decoded) {
       XLOG(DBG4) << "parseSetup: UNDERFLOW on numParams";
       return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
     }
-    length -= decoded->second;
-    numParams = decoded->first;
+    numParams = *decoded;
   }
   auto res = parseSetupParams(
       cursor,
@@ -1379,29 +1370,26 @@ MoQFrameParser::parseDatagramObjectHeader(
     DatagramType datagramType,
     size_t& length) const noexcept {
   ObjectHeader objectHeader;
-  auto trackAlias = decodeVarint(cursor, length);
+  auto trackAlias = readVarint(cursor, length);
   if (!trackAlias) {
     XLOG(DBG4) << "parseDatagramObjectHeader: UNDERFLOW on trackAlias";
     return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
   }
-  length -= trackAlias->second;
 
-  auto group = decodeVarint(cursor, length);
+  auto group = readVarint(cursor, length);
   if (!group) {
     XLOG(DBG4) << "parseDatagramObjectHeader: UNDERFLOW on group";
     return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
   }
-  length -= group->second;
-  objectHeader.group = group->first;
+  objectHeader.group = *group;
 
   if (!datagramObjectIdZero(version_, datagramType)) {
-    auto id = decodeVarint(cursor, length);
+    auto id = readVarint(cursor, length);
     if (!id) {
       XLOG(DBG4) << "parseDatagramObjectHeader: UNDERFLOW on id";
       return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
     }
-    length -= id->second;
-    objectHeader.id = id->first;
+    objectHeader.id = *id;
   } else {
     // objectID=0 is not on the wire
     objectHeader.id = 0;
@@ -1428,17 +1416,16 @@ MoQFrameParser::parseDatagramObjectHeader(
   }
 
   if (datagramTypeIsStatus(version_, datagramType)) {
-    auto status = decodeVarint(cursor, length);
+    auto status = readVarint(cursor, length);
     if (!status) {
       XLOG(DBG4) << "parseDatagramObjectHeader: UNDERFLOW on status";
       return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
     }
-    length -= status->second;
-    if (status->first > folly::to_underlying(ObjectStatus::END_OF_TRACK)) {
-      XLOG(ERR) << "status > END_OF_TRACK =" << status->first;
+    if (*status > folly::to_underlying(ObjectStatus::END_OF_TRACK)) {
+      XLOG(ERR) << "status > END_OF_TRACK =" << *status;
       return folly::makeUnexpected(ErrorCode::PROTOCOL_VIOLATION);
     }
-    objectHeader.status = ObjectStatus(status->first);
+    objectHeader.status = ObjectStatus(*status);
     objectHeader.length = 0;
     if (length != 0) {
       // MUST consume entire datagram
@@ -1454,7 +1441,7 @@ MoQFrameParser::parseDatagramObjectHeader(
   }
   objectHeader.forwardingPreferenceIsDatagram = true;
   return DatagramObjectHeader(
-      TrackAlias(trackAlias->first),
+      TrackAlias(*trackAlias),
       std::move(objectHeader),
       datagramTypeEndOfGroup(version_, datagramType));
 }
@@ -1472,31 +1459,28 @@ MoQFrameParser::parseSubgroupHeader(
   objectHeader.group = std::numeric_limits<uint64_t>::max(); // unset
   objectHeader.id = std::numeric_limits<uint64_t>::max();    // unset
 
-  auto parsedTrackAlias = decodeVarint(cursor, length);
+  auto parsedTrackAlias = readVarint(cursor, length);
   if (!parsedTrackAlias) {
     XLOG(DBG4) << "parseSubgroupHeader: UNDERFLOW on trackAlias";
     return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
   }
-  length -= parsedTrackAlias->second;
-  result.trackAlias = TrackAlias(parsedTrackAlias->first);
+  result.trackAlias = TrackAlias(*parsedTrackAlias);
 
-  auto group = decodeVarint(cursor, length);
+  auto group = readVarint(cursor, length);
   if (!group) {
     XLOG(DBG4) << "parseSubgroupHeader: UNDERFLOW on group";
     return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
   }
-  length -= group->second;
-  objectHeader.group = group->first;
+  objectHeader.group = *group;
 
   bool parseObjectID = false;
   if (options.subgroupIDFormat == SubgroupIDFormat::Present) {
-    auto subgroup = decodeVarint(cursor, length);
+    auto subgroup = readVarint(cursor, length);
     if (!subgroup) {
       XLOG(DBG4) << "parseSubgroupHeader: UNDERFLOW on subgroup";
       return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
     }
-    objectHeader.subgroup = subgroup->first;
-    length -= subgroup->second;
+    objectHeader.subgroup = *subgroup;
   } else if (options.subgroupIDFormat == SubgroupIDFormat::Zero) {
     objectHeader.subgroup = 0;
   } else {
@@ -1537,42 +1521,37 @@ MoQFrameParser::parseFetchObjectHeaderImpl(
 
   // Read Serialization Flags (varint)
   uint64_t flags;
-  auto flagsResult = decodeVarint(cursor, remainingLength);
+  auto flagsResult = readVarint(cursor, remainingLength);
   if (!flagsResult) {
     XLOG(DBG4) << "parseFetchObjectHeaderImpl: UNDERFLOW on flags";
     return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
   }
-  flags = flagsResult->first;
-  remainingLength -= flagsResult->second;
+  flags = *flagsResult;
 
   // Check for End of Range markers (0x8C = non-existent, 0x10C = unknown)
   if (flags == kSerializationFlagEndOfNonExistentRange ||
       flags == kSerializationFlagEndOfUnknownRange) {
     // End of Range: parse only Group ID and Object ID
-    auto groupId = decodeVarint(cursor, remainingLength);
+    auto groupId = readVarint(cursor, remainingLength);
     if (!groupId) {
       XLOG(DBG4)
           << "parseFetchObjectHeaderImpl: UNDERFLOW on End of Range group";
       return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
     }
-    remainingLength -= groupId->second;
 
-    auto objectId = decodeVarint(cursor, remainingLength);
+    auto objectId = readVarint(cursor, remainingLength);
     if (!objectId) {
       XLOG(DBG4)
           << "parseFetchObjectHeaderImpl: UNDERFLOW on End of Range object";
       return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
     }
-    remainingLength -= objectId->second;
 
-    previousFetchGroup_ = groupId->first;
-    previousObjectID_ = objectId->first;
+    previousFetchGroup_ = *groupId;
+    previousObjectID_ = *objectId;
 
     length = remainingLength;
     return EndOfRangeMarker{
-        groupId->first,
-        objectId->first,
-        flags == kSerializationFlagEndOfUnknownRange};
+        *groupId, *objectId, flags == kSerializationFlagEndOfUnknownRange};
   }
 
   if (flags >= 128) {
@@ -1625,13 +1604,12 @@ MoQFrameParser::parseFetchObjectHeaderImpl(
   // Decode Group ID (flags & 0x08). In draft 18+, this is Group ID Delta.
   std::optional<uint64_t> groupIDField;
   if (groupIDFieldPresent) {
-    auto parsedGroupIDField = decodeVarint(cursor, remainingLength);
+    auto parsedGroupIDField = readVarint(cursor, remainingLength);
     if (!parsedGroupIDField) {
       XLOG(DBG4) << "parseFetchObjectHeaderImpl: UNDERFLOW on group";
       return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
     }
-    remainingLength -= parsedGroupIDField->second;
-    groupIDField = parsedGroupIDField->first;
+    groupIDField = *parsedGroupIDField;
   }
   auto groupID = resolveFetchGroupID(
       groupIDField,
@@ -1683,13 +1661,12 @@ MoQFrameParser::parseFetchObjectHeaderImpl(
       case folly::to_underlying(
           FetchHeaderSerializationBits::SUBGROUP_MODE_BITMASK):
         // Subgroup ID field is present
-        auto subgroup = decodeVarint(cursor, remainingLength);
+        auto subgroup = readVarint(cursor, remainingLength);
         if (!subgroup) {
           XLOG(DBG4) << "parseFetchObjectHeaderImpl: UNDERFLOW on subgroup";
           return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
         }
-        remainingLength -= subgroup->second;
-        objectHeader.subgroup = subgroup->first;
+        objectHeader.subgroup = *subgroup;
         break;
     }
   }
@@ -1697,13 +1674,12 @@ MoQFrameParser::parseFetchObjectHeaderImpl(
   // Decode Object ID (flags & 0x04). In draft 18+, this is Object ID Delta.
   std::optional<uint64_t> objectIDField;
   if (objectIDFieldPresent) {
-    auto parsedObjectIDField = decodeVarint(cursor, remainingLength);
+    auto parsedObjectIDField = readVarint(cursor, remainingLength);
     if (!parsedObjectIDField) {
       XLOG(DBG4) << "parseFetchObjectHeaderImpl: UNDERFLOW on id";
       return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
     }
-    remainingLength -= parsedObjectIDField->second;
-    objectIDField = parsedObjectIDField->first;
+    objectIDField = *parsedObjectIDField;
   }
   auto objectID = resolveFetchObjectID(
       objectIDField,
@@ -1782,27 +1758,24 @@ MoQFrameParser::parseObjectStatusAndLength(
     size_t& length,
     ObjectHeader& objectHeader,
     bool hasStatus) const noexcept {
-  auto payloadLength = decodeVarint(cursor, length);
+  auto payloadLength = readVarint(cursor, length);
   if (!payloadLength) {
     XLOG(DBG4) << "parseObjectStatusAndLength: UNDERFLOW on payloadLength";
     return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
   }
-  length -= payloadLength->second;
-  objectHeader.length = payloadLength->first;
+  objectHeader.length = *payloadLength;
 
   if (hasStatus && objectHeader.length == 0) {
-    auto objectStatus = decodeVarint(cursor, length);
+    auto objectStatus = readVarint(cursor, length);
     if (!objectStatus) {
       XLOG(DBG4) << "parseObjectStatusAndLength: UNDERFLOW on objectStatus";
       return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
     }
-    if (objectStatus->first >
-        folly::to_underlying(ObjectStatus::END_OF_TRACK)) {
-      XLOG(ERR) << "status > END_OF_TRACK =" << objectStatus->first;
+    if (*objectStatus > folly::to_underlying(ObjectStatus::END_OF_TRACK)) {
+      XLOG(ERR) << "status > END_OF_TRACK =" << *objectStatus;
       return folly::makeUnexpected(ErrorCode::PROTOCOL_VIOLATION);
     }
-    objectHeader.status = ObjectStatus(objectStatus->first);
-    length -= objectStatus->second;
+    objectHeader.status = ObjectStatus(*objectStatus);
   } else {
     objectHeader.status = ObjectStatus::NORMAL;
   }
@@ -1846,15 +1819,14 @@ MoQFrameParser::parseSubgroupObjectHeader(
     const SubgroupOptions& options) const noexcept {
   auto startLength = length;
   ObjectHeader objectHeader = headerTemplate;
-  auto id = decodeVarint(cursor, length);
+  auto id = readVarint(cursor, length);
   if (!id) {
     XLOG(DBG4) << "parseSubgroupObjectHeader: UNDERFLOW on id";
     return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
   }
-  length -= id->second;
-  objectHeader.id = id->first;
+  objectHeader.id = *id;
   // Delta encoded object ID
-  uint64_t objectIDDelta = id->first;
+  uint64_t objectIDDelta = *id;
   if (previousObjectID_.has_value()) {
     auto decoded = decodeDelta(previousObjectID_.value(), objectIDDelta + 1);
     if (decoded.hasError()) {
@@ -1933,14 +1905,13 @@ folly::Expected<folly::Unit, ErrorCode> MoQFrameParser::parseTrackRequestParams(
     } else if (
         key == folly::to_underlying(TrackRequestParamKey::LARGEST_OBJECT)) {
       // Read length prefix (odd key = length-prefixed)
-      auto lenRes = decodeVarint(cursor, length);
+      auto lenRes = readVarint(cursor, length);
       if (!lenRes) {
         XLOG(DBG4) << "parseTrackRequestParams: UNDERFLOW on LARGEST_OBJECT"
                    << " length";
         return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
       }
-      length -= lenRes->second;
-      auto objLen = lenRes->first;
+      auto objLen = *lenRes;
       if (objLen > length || !cursor.canAdvance(objLen)) {
         XLOG(DBG4) << "parseTrackRequestParams: UNDERFLOW on LARGEST_OBJECT"
                    << " data";
@@ -1958,7 +1929,7 @@ folly::Expected<folly::Unit, ErrorCode> MoQFrameParser::parseTrackRequestParams(
                    << " all declared bytes, remaining=" << objSize;
         return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
       }
-      length -= lenRes->first;
+      length -= *lenRes;
       res = Parameter(key, largestLocation.value());
     } else {
       res = parseVariableParam(cursor, length, version_, key);
@@ -2055,13 +2026,12 @@ MoQFrameParser::parseSubscribeRequest(
     FrameType semanticFrameType) const noexcept {
   SubscribeRequest subscribeRequest;
   subscribeRequest.params = TrackRequestParameters{semanticFrameType};
-  auto requestID = decodeVarint(cursor, length);
+  auto requestID = readVarint(cursor, length);
   if (!requestID) {
     XLOG(DBG4) << "parseSubscribeRequest: UNDERFLOW on requestID";
     return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
   }
-  length -= requestID->second;
-  subscribeRequest.requestID = requestID->first;
+  subscribeRequest.requestID = *requestID;
   auto res = parseFullTrackName(cursor, length);
   if (!res) {
     XLOG(DBG4) << "parseSubscribeRequest: Failed to parse track name";
@@ -2074,17 +2044,16 @@ MoQFrameParser::parseSubscribeRequest(
   // Default forward; overridden in handleRequestSpecificParams if present.
   subscribeRequest.forward = true;
 
-  auto numParams = decodeVarint(cursor, length);
+  auto numParams = readVarint(cursor, length);
   if (!numParams) {
     XLOG(DBG4) << "parseSubscribeRequest: UNDERFLOW on numParams";
     return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
   }
-  length -= numParams->second;
   std::vector<Parameter> requestSpecificParams;
   auto res2 = parseTrackRequestParams(
       cursor,
       length,
-      numParams->first,
+      *numParams,
       subscribeRequest.params,
       requestSpecificParams);
   if (!res2) {
@@ -2139,41 +2108,34 @@ folly::Expected<RequestUpdate, ErrorCode> MoQFrameParser::parseRequestUpdate(
     folly::io::Cursor& cursor,
     size_t length) const noexcept {
   RequestUpdate requestUpdate;
-  auto requestID = decodeVarint(cursor, length);
+  auto requestID = readVarint(cursor, length);
   if (!requestID) {
     XLOG(DBG4) << "parseRequestUpdate: UNDERFLOW on requestID";
     return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
   }
-  requestUpdate.requestID = requestID->first;
-  length -= requestID->second;
+  requestUpdate.requestID = *requestID;
 
   if (getDraftMajorVersion(version_) < 18) {
-    auto existingRequestID = decodeVarint(cursor, length);
+    auto existingRequestID = readVarint(cursor, length);
     if (!existingRequestID) {
       XLOG(DBG4) << "parseRequestUpdate: UNDERFLOW on existingRequestID";
       return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
     }
-    requestUpdate.existingRequestID = existingRequestID->first;
-    length -= existingRequestID->second;
+    requestUpdate.existingRequestID = *existingRequestID;
   }
 
   // Priority and forward stay unset unless their params are present, so an
   // omitted param means "unchanged".
 
-  auto numParams = decodeVarint(cursor, length);
+  auto numParams = readVarint(cursor, length);
   if (!numParams) {
     XLOG(DBG4) << "parseRequestUpdate: UNDERFLOW on numParams";
     return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
   }
-  length -= numParams->second;
 
   std::vector<Parameter> requestSpecificParams;
   auto res2 = parseTrackRequestParams(
-      cursor,
-      length,
-      numParams->first,
-      requestUpdate.params,
-      requestSpecificParams);
+      cursor, length, *numParams, requestUpdate.params, requestSpecificParams);
   if (!res2) {
     return folly::makeUnexpected(res2.error());
   }
@@ -2224,35 +2186,28 @@ folly::Expected<SubscribeOk, ErrorCode> MoQFrameParser::parseSubscribeOk(
   SubscribeOk subscribeOk;
   // Draft 18+: requestID is implicit from the bidi request stream context.
   if (getDraftMajorVersion(version_) < 18) {
-    auto requestID = decodeVarint(cursor, length);
+    auto requestID = readVarint(cursor, length);
     if (!requestID) {
       XLOG(DBG4) << "parseSubscribeOk: UNDERFLOW on requestID";
       return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
     }
-    length -= requestID->second;
-    subscribeOk.requestID = requestID->first;
+    subscribeOk.requestID = *requestID;
   }
-  auto trackAlias = decodeVarint(cursor, length);
+  auto trackAlias = readVarint(cursor, length);
   if (!trackAlias) {
     XLOG(DBG4) << "parseSubscribeOk: UNDERFLOW on trackAlias";
     return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
   }
-  length -= trackAlias->second;
-  subscribeOk.trackAlias = trackAlias->first;
+  subscribeOk.trackAlias = *trackAlias;
 
-  auto numParams = decodeVarint(cursor, length);
+  auto numParams = readVarint(cursor, length);
   if (!numParams) {
     XLOG(DBG4) << "parseSubscribeOk: UNDERFLOW on numParams";
     return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
   }
-  length -= numParams->second;
   std::vector<Parameter> requestSpecificParams;
   auto res2 = parseTrackRequestParams(
-      cursor,
-      length,
-      numParams->first,
-      subscribeOk.params,
-      requestSpecificParams);
+      cursor, length, *numParams, subscribeOk.params, requestSpecificParams);
   if (!res2) {
     XLOG(DBG4) << "parseSubscribeOk: parseTrackRequestParams failed";
     return folly::makeUnexpected(res2.error());
@@ -2321,13 +2276,12 @@ folly::Expected<Unsubscribe, ErrorCode> MoQFrameParser::parseUnsubscribe(
     folly::io::Cursor& cursor,
     size_t length) const noexcept {
   Unsubscribe unsubscribe;
-  auto requestID = decodeVarint(cursor, length);
+  auto requestID = readVarint(cursor, length);
   if (!requestID) {
     XLOG(DBG4) << "parseUnsubscribe: UNDERFLOW on requestID";
     return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
   }
-  length -= requestID->second;
-  unsubscribe.requestID = requestID->first;
+  unsubscribe.requestID = *requestID;
   if (length > 0) {
     return folly::makeUnexpected(ErrorCode::PROTOCOL_VIOLATION);
   }
@@ -2340,31 +2294,28 @@ folly::Expected<PublishDone, ErrorCode> MoQFrameParser::parsePublishDone(
   PublishDone publishDone;
   // Draft 18+: requestID is implicit from the bidi request stream context.
   if (getDraftMajorVersion(version_) < 18) {
-    auto requestID = decodeVarint(cursor, length);
+    auto requestID = readVarint(cursor, length);
     if (!requestID) {
       XLOG(DBG4) << "parsePublishDone: UNDERFLOW on requestID";
       return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
     }
-    length -= requestID->second;
-    publishDone.requestID = requestID->first;
+    publishDone.requestID = *requestID;
   }
 
-  auto statusCode = decodeVarint(cursor, length);
+  auto statusCode = readVarint(cursor, length);
   if (!statusCode) {
     XLOG(DBG4) << "parsePublishDone: UNDERFLOW on statusCode";
     return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
   }
-  length -= statusCode->second;
   publishDone.statusCode = fromWirePublishDoneStatusCode(
-      static_cast<uint32_t>(statusCode->first), version_);
+      static_cast<uint32_t>(*statusCode), version_);
 
-  auto streamCount = decodeVarint(cursor, length);
+  auto streamCount = readVarint(cursor, length);
   if (!streamCount) {
     XLOG(DBG4) << "parsePublishDone: UNDERFLOW on streamCount";
     return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
   }
-  length -= streamCount->second;
-  publishDone.streamCount = streamCount->first;
+  publishDone.streamCount = *streamCount;
 
   auto reas = parseFixedString(cursor, length);
   if (!reas) {
@@ -2382,13 +2333,12 @@ folly::Expected<PublishRequest, ErrorCode> MoQFrameParser::parsePublish(
     folly::io::Cursor& cursor,
     size_t length) const noexcept {
   PublishRequest publish;
-  auto requestID = decodeVarint(cursor, length);
+  auto requestID = readVarint(cursor, length);
   if (!requestID) {
     XLOG(DBG4) << "parsePublish: UNDERFLOW on requestID";
     return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
   }
-  length -= requestID->second;
-  publish.requestID = requestID->first;
+  publish.requestID = *requestID;
 
   auto res = parseFullTrackName(cursor, length);
   if (!res) {
@@ -2396,26 +2346,24 @@ folly::Expected<PublishRequest, ErrorCode> MoQFrameParser::parsePublish(
   }
   publish.fullTrackName = res.value();
 
-  auto trackAlias = decodeVarint(cursor, length);
+  auto trackAlias = readVarint(cursor, length);
   if (!trackAlias) {
     XLOG(DBG4) << "parsePublish: UNDERFLOW on trackAlias";
     return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
   }
-  length -= trackAlias->second;
-  publish.trackAlias = trackAlias->first;
+  publish.trackAlias = *trackAlias;
 
   // Default forward; overridden in handleRequestSpecificParams if present.
   publish.forward = true;
 
-  auto numParams = decodeVarint(cursor, length);
+  auto numParams = readVarint(cursor, length);
   if (!numParams) {
     XLOG(DBG4) << "parsePublish: UNDERFLOW on numParams";
     return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
   }
-  length -= numParams->second;
   std::vector<Parameter> requestSpecificParams;
   auto paramRes = parseTrackRequestParams(
-      cursor, length, numParams->first, publish.params, requestSpecificParams);
+      cursor, length, *numParams, publish.params, requestSpecificParams);
   if (!paramRes) {
     return folly::makeUnexpected(paramRes.error());
   }
@@ -2493,31 +2441,25 @@ folly::Expected<PublishOk, ErrorCode> MoQFrameParser::parsePublishOk(
     return folly::makeUnexpected(ErrorCode::PROTOCOL_VIOLATION);
   }
   PublishOk publishOk;
-  auto requestID = decodeVarint(cursor, length);
+  auto requestID = readVarint(cursor, length);
   if (!requestID) {
     XLOG(DBG4) << "parsePublishOk: UNDERFLOW on requestID";
     return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
   }
-  length -= requestID->second;
-  publishOk.requestID = requestID->first;
+  publishOk.requestID = *requestID;
 
   // Defaults; overridden in handleRequestSpecificParams if present.
   publishOk.forward = true;
   publishOk.subscriberPriority = kDefaultPriority;
 
-  auto numParams = decodeVarint(cursor, length);
+  auto numParams = readVarint(cursor, length);
   if (!numParams) {
     XLOG(DBG4) << "parsePublishOk: UNDERFLOW on numParams";
     return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
   }
-  length -= numParams->second;
   std::vector<Parameter> requestSpecificParams;
   auto paramRes = parseTrackRequestParams(
-      cursor,
-      length,
-      numParams->first,
-      publishOk.params,
-      requestSpecificParams);
+      cursor, length, *numParams, publishOk.params, requestSpecificParams);
   if (!paramRes) {
     return folly::makeUnexpected(paramRes.error());
   }
@@ -2594,30 +2536,28 @@ folly::Expected<PublishNamespace, ErrorCode>
 MoQFrameParser::parsePublishNamespace(folly::io::Cursor& cursor, size_t length)
     const noexcept {
   PublishNamespace publishNamespace;
-  auto requestID = decodeVarint(cursor, length);
+  auto requestID = readVarint(cursor, length);
   if (!requestID) {
     XLOG(DBG4) << "parsePublishNamespace: UNDERFLOW on requestID";
     return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
   }
-  length -= requestID->second;
-  publishNamespace.requestID = requestID->first;
+  publishNamespace.requestID = *requestID;
 
   auto res = parseNamespaceTuple(cursor, length);
   if (!res) {
     return folly::makeUnexpected(res.error());
   }
   publishNamespace.trackNamespace = TrackNamespace(std::move(res.value()));
-  auto numParams = decodeVarint(cursor, length);
+  auto numParams = readVarint(cursor, length);
   if (!numParams) {
     XLOG(DBG4) << "parsePublishNamespace: UNDERFLOW on numParams";
     return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
   }
-  length -= numParams->second;
   std::vector<Parameter> requestSpecificParams;
   auto res2 = parseTrackRequestParams(
       cursor,
       length,
-      numParams->first,
+      *numParams,
       publishNamespace.params,
       requestSpecificParams);
   if (!res2) {
@@ -2643,22 +2583,20 @@ folly::Expected<PublishNamespaceOk, ErrorCode> MoQFrameParser::parseRequestOk(
   RequestOk requestOk;
   // Draft 18+: requestID is implicit from the bidi request stream context.
   if (getDraftMajorVersion(version_) < 18) {
-    auto requestID = decodeVarint(cursor, length);
+    auto requestID = readVarint(cursor, length);
     if (!requestID) {
       XLOG(DBG4) << "parseRequestOk: UNDERFLOW on requestID";
       return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
     }
-    length -= requestID->second;
-    requestOk.requestID = requestID->first;
+    requestOk.requestID = *requestID;
   }
   // Parse track request params into requestOk.params
-  auto numParams = decodeVarint(cursor, length);
+  auto numParams = readVarint(cursor, length);
   if (!numParams) {
     XLOG(DBG4) << "parseRequestOk: UNDERFLOW on numParams";
     return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
   }
-  length -= numParams->second;
-  if (frameType == FrameType::SUBSCRIBE_NAMESPACE_OK && numParams->first > 0) {
+  if (frameType == FrameType::SUBSCRIBE_NAMESPACE_OK && *numParams > 0) {
     // no params supported
     return folly::makeUnexpected(ErrorCode::PROTOCOL_VIOLATION);
   }
@@ -2666,7 +2604,7 @@ folly::Expected<PublishNamespaceOk, ErrorCode> MoQFrameParser::parseRequestOk(
   auto res = parseTrackRequestParams(
       cursor,
       length,
-      numParams->first,
+      *numParams,
       requestOk.params,
       requestOk.requestSpecificParams);
   if (!res) {
@@ -2699,13 +2637,12 @@ MoQFrameParser::parsePublishNamespaceDone(
     size_t length) const noexcept {
   PublishNamespaceDone publishNamespaceDone;
 
-  auto requestID = decodeVarint(cursor, length);
+  auto requestID = readVarint(cursor, length);
   if (!requestID) {
     XLOG(DBG4) << "parsePublishNamespaceDone: UNDERFLOW on requestID";
     return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
   }
-  length -= requestID->second;
-  publishNamespaceDone.requestID = RequestID(requestID->first);
+  publishNamespaceDone.requestID = RequestID(*requestID);
 
   if (length > 0) {
     return folly::makeUnexpected(ErrorCode::PROTOCOL_VIOLATION);
@@ -2719,22 +2656,19 @@ MoQFrameParser::parsePublishNamespaceCancel(
     size_t length) const noexcept {
   PublishNamespaceCancel publishNamespaceCancel;
 
-  auto requestID = decodeVarint(cursor, length);
+  auto requestID = readVarint(cursor, length);
   if (!requestID) {
     XLOG(DBG4) << "parsePublishNamespaceCancel: UNDERFLOW on requestID";
     return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
   }
-  length -= requestID->second;
-  publishNamespaceCancel.requestID = RequestID(requestID->first);
+  publishNamespaceCancel.requestID = RequestID(*requestID);
 
-  auto errorCode = decodeVarint(cursor, length);
+  auto errorCode = readVarint(cursor, length);
   if (!errorCode) {
     XLOG(DBG4) << "parsePublishNamespaceCancel: UNDERFLOW on errorCode";
     return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
   }
-  publishNamespaceCancel.errorCode =
-      PublishNamespaceErrorCode(errorCode->first);
-  length -= errorCode->second;
+  publishNamespaceCancel.errorCode = PublishNamespaceErrorCode(*errorCode);
 
   auto res2 = parseFixedString(cursor, length);
   if (!res2) {
@@ -2771,24 +2705,22 @@ folly::Expected<Goaway, ErrorCode> MoQFrameParser::parseGoaway(
   goaway.newSessionUri = std::move(res.value());
   const auto majorVersion = getDraftMajorVersion(version_);
   if (majorVersion >= 18) {
-    auto timeout = decodeVarint(cursor, length);
+    auto timeout = readVarint(cursor, length);
     if (!timeout) {
       XLOG(DBG4) << "parseGoaway: UNDERFLOW on timeout";
       return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
     }
-    length -= timeout->second;
-    goaway.timeout = timeout->first;
+    goaway.timeout = *timeout;
 
     // Drafts 18-21 carry Request ID on the control stream. Request-stream
     // GOAWAY and draft 22+ session GOAWAY omit it.
     if (!onRequestStream && majorVersion < 22) {
-      auto requestID = decodeVarint(cursor, length);
+      auto requestID = readVarint(cursor, length);
       if (!requestID) {
         XLOG(DBG4) << "parseGoaway: UNDERFLOW on requestID";
         return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
       }
-      length -= requestID->second;
-      goaway.requestID = RequestID(requestID->first);
+      goaway.requestID = RequestID(*requestID);
     }
   }
   if (length > 0) {
@@ -2801,13 +2733,12 @@ folly::Expected<MaxRequestID, ErrorCode> MoQFrameParser::parseMaxRequestID(
     folly::io::Cursor& cursor,
     size_t length) const noexcept {
   MaxRequestID maxRequestID;
-  auto requestID = decodeVarint(cursor, length);
+  auto requestID = readVarint(cursor, length);
   if (!requestID) {
     XLOG(DBG4) << "parseMaxRequestID: UNDERFLOW on requestID";
     return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
   }
-  length -= requestID->second;
-  maxRequestID.requestID = requestID->first;
+  maxRequestID.requestID = *requestID;
   if (length > 0) {
     return folly::makeUnexpected(ErrorCode::PROTOCOL_VIOLATION);
   }
@@ -2818,13 +2749,12 @@ folly::Expected<RequestsBlocked, ErrorCode>
 MoQFrameParser::parseRequestsBlocked(folly::io::Cursor& cursor, size_t length)
     const noexcept {
   RequestsBlocked subscribesBlocked;
-  auto res = decodeVarint(cursor, length);
+  auto res = readVarint(cursor, length);
   if (!res) {
     XLOG(DBG4) << "parseRequestsBlocked: UNDERFLOW on maxRequestID";
     return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
   }
-  subscribesBlocked.maxRequestID = res->first;
-  length -= res->second;
+  subscribesBlocked.maxRequestID = *res;
   if (length > 0) {
     return folly::makeUnexpected(ErrorCode::PROTOCOL_VIOLATION);
   }
@@ -2835,13 +2765,12 @@ folly::Expected<Fetch, ErrorCode> MoQFrameParser::parseFetch(
     folly::io::Cursor& cursor,
     size_t length) const noexcept {
   Fetch fetch;
-  auto res = decodeVarint(cursor, length);
+  auto res = readVarint(cursor, length);
   if (!res) {
     XLOG(DBG4) << "parseFetch: UNDERFLOW on requestID";
     return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
   }
-  fetch.requestID = res->first;
-  length -= res->second;
+  fetch.requestID = *res;
 
   // These will be overridden by handleRequestSpecificParams.
   // We set the defaults as appropriate so that we conform to what the spec
@@ -2856,18 +2785,17 @@ folly::Expected<Fetch, ErrorCode> MoQFrameParser::parseFetch(
       return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
     }
 
-    auto fetchType = decodeVarint(cursor, length);
+    auto fetchType = readVarint(cursor, length);
     if (!fetchType) {
       XLOG(DBG4) << "parseFetch: UNDERFLOW on fetchType";
       return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
     }
-    if (fetchType->first == 0 ||
-        fetchType->first > folly::to_underlying(FetchType::ABSOLUTE_JOINING)) {
-      XLOG(ERR) << "fetchType = 0 or fetchType > JONING =" << fetchType->first;
+    if (*fetchType == 0 ||
+        *fetchType > folly::to_underlying(FetchType::ABSOLUTE_JOINING)) {
+      XLOG(ERR) << "fetchType = 0 or fetchType > JONING =" << *fetchType;
       return folly::makeUnexpected(ErrorCode::PROTOCOL_VIOLATION);
     }
-    length -= fetchType->second;
-    fetchTypeEnum = static_cast<FetchType>(fetchType->first);
+    fetchTypeEnum = static_cast<FetchType>(*fetchType);
   }
   if (fetchTypeEnum == FetchType::STANDALONE) {
     auto ftn = parseFullTrackName(cursor, length);
@@ -2891,23 +2819,20 @@ folly::Expected<Fetch, ErrorCode> MoQFrameParser::parseFetch(
     }
   } else {
     // Relative or absolute join
-    auto jsid = decodeVarint(cursor, length);
+    auto jsid = readVarint(cursor, length);
     if (!jsid) {
       XLOG(DBG4) << "parseFetch: UNDERFLOW on jsid";
       return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
     }
-    length -= jsid->second;
 
-    auto joiningStart = decodeVarint(cursor, length);
+    auto joiningStart = readVarint(cursor, length);
     if (!joiningStart) {
       XLOG(DBG4) << "parseFetch: UNDERFLOW on joiningStart";
       return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
     }
-    length -= joiningStart->second;
     // Note fetch.fullTrackName is empty at this point, the session fills it
     // in
-    fetch.args = JoiningFetch(
-        RequestID(jsid->first), joiningStart->first, fetchTypeEnum);
+    fetch.args = JoiningFetch(RequestID(*jsid), *joiningStart, fetchTypeEnum);
   }
   return parseFetchParams(cursor, length, std::move(fetch));
 }
@@ -2916,15 +2841,14 @@ folly::Expected<Fetch, ErrorCode> MoQFrameParser::parseFetchParams(
     folly::io::Cursor& cursor,
     size_t length,
     Fetch fetch) const noexcept {
-  auto numParams = decodeVarint(cursor, length);
+  auto numParams = readVarint(cursor, length);
   if (!numParams) {
     XLOG(DBG4) << "parseFetch: UNDERFLOW on numParams";
     return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
   }
-  length -= numParams->second;
   std::vector<Parameter> requestSpecificParams;
   auto res = parseTrackRequestParams(
-      cursor, length, numParams->first, fetch.params, requestSpecificParams);
+      cursor, length, *numParams, fetch.params, requestSpecificParams);
   if (!res) {
     return folly::makeUnexpected(res.error());
   }
@@ -2976,13 +2900,12 @@ folly::Expected<FetchCancel, ErrorCode> MoQFrameParser::parseFetchCancel(
     folly::io::Cursor& cursor,
     size_t length) const noexcept {
   FetchCancel fetchCancel;
-  auto res = decodeVarint(cursor, length);
+  auto res = readVarint(cursor, length);
   if (!res) {
     XLOG(DBG4) << "parseFetchCancel: UNDERFLOW on requestID";
     return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
   }
-  fetchCancel.requestID = res->first;
-  length -= res->second;
+  fetchCancel.requestID = *res;
   if (length > 0) {
     return folly::makeUnexpected(ErrorCode::PROTOCOL_VIOLATION);
   }
@@ -2995,13 +2918,12 @@ folly::Expected<FetchOk, ErrorCode> MoQFrameParser::parseFetchOk(
   FetchOk fetchOk;
   // Draft 18+: requestID is implicit from the bidi request stream context.
   if (getDraftMajorVersion(version_) < 18) {
-    auto res = decodeVarint(cursor, length);
+    auto res = readVarint(cursor, length);
     if (!res) {
       XLOG(DBG4) << "parseFetchOk: UNDERFLOW on requestID";
       return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
     }
-    fetchOk.requestID = res->first;
-    length -= res->second;
+    fetchOk.requestID = *res;
   }
 
   if (length < 1) {
@@ -3019,15 +2941,14 @@ folly::Expected<FetchOk, ErrorCode> MoQFrameParser::parseFetchOk(
       ? res2->next().value_or(kLocationMax)
       : res2.value();
 
-  auto numParams = decodeVarint(cursor, length);
+  auto numParams = readVarint(cursor, length);
   if (!numParams) {
     XLOG(DBG4) << "parseFetchOk: UNDERFLOW on numParams";
     return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
   }
-  length -= numParams->second;
   std::vector<Parameter> requestSpecificParams;
   auto res3 = parseTrackRequestParams(
-      cursor, length, numParams->first, fetchOk.params, requestSpecificParams);
+      cursor, length, *numParams, fetchOk.params, requestSpecificParams);
   if (!res3) {
     return folly::makeUnexpected(res3.error());
   }
@@ -3069,13 +2990,12 @@ MoQFrameParser::parseSubscribeNamespace(
   SubscribeNamespace subscribeNamespace;
 
   // Parse Request ID
-  auto requestID = decodeVarint(cursor, length);
+  auto requestID = readVarint(cursor, length);
   if (!requestID) {
     XLOG(DBG4) << "parseSubscribeNamespace: UNDERFLOW on requestID";
     return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
   }
-  length -= requestID->second;
-  subscribeNamespace.requestID = requestID->first;
+  subscribeNamespace.requestID = *requestID;
 
   // Parse Track Namespace Prefix
   auto res = parseNamespaceTuple(cursor, length);
@@ -3091,30 +3011,28 @@ MoQFrameParser::parseSubscribeNamespace(
   // 16 and 17. In draft 18+, SUBSCRIBE_NAMESPACE is NAMESPACE-only — peers
   // wanting PUBLISH fan-out use the new SUBSCRIBE_TRACKS message.
   if (majorVersion < 18) {
-    auto options = decodeVarint(cursor, length);
+    auto options = readVarint(cursor, length);
     if (!options) {
       XLOG(DBG4) << "parseSubscribeNamespace: UNDERFLOW on options";
       return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
     }
-    length -= options->second;
     subscribeNamespace.options =
-        static_cast<SubscribeNamespaceOptions>(options->first);
+        static_cast<SubscribeNamespaceOptions>(*options);
   } else {
     subscribeNamespace.options = SubscribeNamespaceOptions::NAMESPACE;
   }
 
   // Parse Parameters
-  auto numParams = decodeVarint(cursor, length);
+  auto numParams = readVarint(cursor, length);
   if (!numParams) {
     XLOG(DBG4) << "parseSubscribeNamespace: UNDERFLOW on numParams";
     return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
   }
-  length -= numParams->second;
   std::vector<Parameter> requestSpecificParams;
   auto res2 = parseTrackRequestParams(
       cursor,
       length,
-      numParams->first,
+      *numParams,
       subscribeNamespace.params,
       requestSpecificParams);
   if (!res2) {
@@ -3139,13 +3057,12 @@ MoQFrameParser::parseSubscribeTracks(folly::io::Cursor& cursor, size_t length)
       << "SUBSCRIBE_TRACKS is draft 18+ only";
   SubscribeTracks subscribeTracks;
 
-  auto requestID = decodeVarint(cursor, length);
+  auto requestID = readVarint(cursor, length);
   if (!requestID) {
     XLOG(DBG4) << "parseSubscribeTracks: UNDERFLOW on requestID";
     return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
   }
-  length -= requestID->second;
-  subscribeTracks.requestID = requestID->first;
+  subscribeTracks.requestID = *requestID;
 
   auto res = parseNamespaceTuple(cursor, length);
   if (!res) {
@@ -3153,17 +3070,16 @@ MoQFrameParser::parseSubscribeTracks(folly::io::Cursor& cursor, size_t length)
   }
   subscribeTracks.trackNamespacePrefix = TrackNamespace(std::move(res.value()));
 
-  auto numParams = decodeVarint(cursor, length);
+  auto numParams = readVarint(cursor, length);
   if (!numParams) {
     XLOG(DBG4) << "parseSubscribeTracks: UNDERFLOW on numParams";
     return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
   }
-  length -= numParams->second;
   std::vector<Parameter> requestSpecificParams;
   auto res2 = parseTrackRequestParams(
       cursor,
       length,
-      numParams->first,
+      *numParams,
       subscribeTracks.params,
       requestSpecificParams);
   if (!res2) {
@@ -3227,32 +3143,29 @@ folly::Expected<RequestError, ErrorCode> MoQFrameParser::parseRequestError(
 
   // Draft 18+: requestID is implicit from the bidi request stream context.
   if (getDraftMajorVersion(version_) < 18) {
-    auto requestID = decodeVarint(cursor, length);
+    auto requestID = readVarint(cursor, length);
     if (!requestID) {
       XLOG(DBG4) << "parseRequestError: UNDERFLOW on requestID";
       return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
     }
-    length -= requestID->second;
-    requestError.requestID = requestID->first;
+    requestError.requestID = *requestID;
   }
 
   // Parse errorCode
-  auto errorCode = decodeVarint(cursor, length);
+  auto errorCode = readVarint(cursor, length);
   if (!errorCode) {
     XLOG(DBG4) << "parseRequestError: UNDERFLOW on errorCode";
     return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
   }
-  length -= errorCode->second;
-  requestError.errorCode = RequestErrorCode(errorCode->first);
+  requestError.errorCode = RequestErrorCode(*errorCode);
 
   // Parse retryInterval
-  auto retryInterval = decodeVarint(cursor, length);
+  auto retryInterval = readVarint(cursor, length);
   if (!retryInterval) {
     XLOG(DBG4) << "parseRequestError: UNDERFLOW on retryInterval";
     return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
   }
-  length -= retryInterval->second;
-  requestError.retryInterval = std::chrono::milliseconds(retryInterval->first);
+  requestError.retryInterval = std::chrono::milliseconds(*retryInterval);
 
   // Parse reasonPhrase
   auto reasonPhrase = parseFixedString(cursor, length);
@@ -3312,15 +3225,14 @@ folly::Expected<Namespace, ErrorCode> MoQFrameParser::parseNamespace(
 
   if (namespaceCarriesParams(
           messageParameterExtensions_, getDraftMajorVersion(version_))) {
-    auto numParams = decodeVarint(cursor, length);
+    auto numParams = readVarint(cursor, length);
     if (!numParams) {
       XLOG(DBG4) << "parseNamespace: UNDERFLOW on numParams";
       return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
     }
-    length -= numParams->second;
     std::vector<Parameter> requestSpecificParams;
     auto paramsRes = parseTrackRequestParams(
-        cursor, length, numParams->first, ns.params, requestSpecificParams);
+        cursor, length, *numParams, ns.params, requestSpecificParams);
     if (!paramsRes) {
       return folly::makeUnexpected(paramsRes.error());
     }
@@ -3376,22 +3288,21 @@ folly::Expected<folly::Unit, ErrorCode> MoQFrameParser::parseExtensions(
     size_t& length,
     ObjectHeader& objectHeader) const noexcept {
   // Parse the length of the extension block
-  auto extLen = decodeVarint(cursor, length);
+  auto extLen = readVarint(cursor, length);
   if (!extLen) {
     XLOG(DBG4) << "parseExtensions: UNDERFLOW on extLen";
     return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
   }
-  length -= extLen->second;
-  if (extLen->first > kMaxExtensionBlockLength) {
-    XLOG(ERR) << "Extension block length exceeds maximum: " << extLen->first;
+  if (*extLen > kMaxExtensionBlockLength) {
+    XLOG(ERR) << "Extension block length exceeds maximum: " << *extLen;
     return folly::makeUnexpected(ErrorCode::PROTOCOL_VIOLATION);
   }
-  if (extLen->first > length) {
+  if (*extLen > length) {
     XLOG(DBG4) << "Extension block length provided exceeds remaining length";
     return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
   }
   // Parse the extensions
-  size_t extensionBlockLength = extLen->first;
+  size_t extensionBlockLength = *extLen;
   auto parseExtensionKvPairsResult =
       parseExtensionKvPairs(cursor, objectHeader, extensionBlockLength, true);
   if (!parseExtensionKvPairsResult.hasValue()) {
@@ -3402,7 +3313,7 @@ folly::Expected<folly::Unit, ErrorCode> MoQFrameParser::parseExtensions(
                << " id=" << objectHeader.id;
     return folly::makeUnexpected(parseExtensionKvPairsResult.error());
   }
-  length -= extLen->first;
+  length -= *extLen;
   return folly::unit;
 }
 
@@ -3434,16 +3345,15 @@ folly::Expected<folly::Unit, ErrorCode> MoQFrameParser::parseExtension(
     size_t& length,
     ObjectHeader& objectHeader,
     bool allowImmutable) const noexcept {
-  auto type = decodeVarint(cursor, length);
+  auto type = readVarint(cursor, length);
   if (!type) {
     XLOG(DBG4) << "parseExtension: UNDERFLOW on type";
     return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
   }
-  length -= type->second;
 
   // Delta decode type
   uint64_t actualType;
-  auto decoded = decodeDelta(previousExtensionType_, type->first);
+  auto decoded = decodeDelta(previousExtensionType_, *type);
   if (decoded.hasError()) {
     return folly::makeUnexpected(decoded.error());
   }
@@ -3467,21 +3377,20 @@ folly::Expected<folly::Unit, ErrorCode> MoQFrameParser::parseExtension(
   const bool inImmutableContext = !allowImmutable;
 
   if (ext.type & 0x1) {
-    auto extLen = decodeVarint(cursor, length);
+    auto extLen = readVarint(cursor, length);
     if (!extLen) {
       XLOG(DBG4) << "parseExtension: UNDERFLOW on extLen, ext.type=" << ext.type
                  << " length=" << length;
       return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
     }
-    length -= extLen->second;
-    if (length < extLen->first) {
+    if (length < *extLen) {
       XLOG(DBG4) << "parseExtension: UNDERFLOW on ext array value"
                  << " ext.type=" << ext.type << " length=" << length
-                 << " extLen=" << extLen->first;
+                 << " extLen=" << *extLen;
       return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
     }
-    if (extLen->first > kMaxExtensionLength) {
-      XLOG(ERR) << "extLen > kMaxExtensionLength =" << extLen->first;
+    if (*extLen > kMaxExtensionLength) {
+      XLOG(ERR) << "extLen > kMaxExtensionLength =" << *extLen;
       return folly::makeUnexpected(ErrorCode::PROTOCOL_VIOLATION);
     }
 
@@ -3492,39 +3401,38 @@ folly::Expected<folly::Unit, ErrorCode> MoQFrameParser::parseExtension(
       auto parseInnerResult = parseExtensionKvPairs(
           innerCursor,
           objectHeader,
-          extLen->first,
+          *extLen,
           /*allowImmutable=*/false);
       if (parseInnerResult.hasError()) {
         XLOG(DBG4)
             << "parseExtension: error in parseExtensionKvPairs (immutable): "
             << folly::to_underlying(parseInnerResult.error())
             << " ext.type=" << ext.type << " length=" << length
-            << " extLen=" << extLen->first;
+            << " extLen=" << *extLen;
         return folly::makeUnexpected(parseInnerResult.error());
       }
       // Reset delta encoding state post-immutable.
       previousExtensionType_ = kImmutableExtensionType;
       // Advance the outer cursor past the immutable container payload and
       // consume the bytes from the local length tracker
-      cursor.skip(extLen->first);
-      length -= extLen->first;
+      cursor.skip(*extLen);
+      length -= *extLen;
       // Do not push the container itself
       return folly::unit;
     }
 
     // Regular odd-type extension (byte array). Clone the value buffer
-    cursor.clone(ext.arrayValue, extLen->first);
-    length -= extLen->first;
+    cursor.clone(ext.arrayValue, *extLen);
+    length -= *extLen;
   } else {
     // Even-type extension (integer value)
-    auto iVal = decodeVarint(cursor, length);
+    auto iVal = readVarint(cursor, length);
     if (!iVal) {
       XLOG(DBG4) << "parseExtension: UNDERFLOW on intValue"
                  << " ext.type=" << ext.type << " length=" << length;
       return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
     }
-    length -= iVal->second;
-    ext.intValue = iVal->first;
+    ext.intValue = *iVal;
   }
 
   // Insert extension into appropriate collection based on context
@@ -3539,19 +3447,18 @@ folly::Expected<folly::Unit, ErrorCode> MoQFrameParser::parseExtension(
 folly::Expected<std::vector<std::string>, ErrorCode>
 MoQFrameParser::parseNamespaceTuple(folly::io::Cursor& cursor, size_t& length)
     const noexcept {
-  auto itemCount = decodeVarint(cursor, length);
+  auto itemCount = readVarint(cursor, length);
   if (!itemCount) {
     XLOG(DBG4) << "parseNamespaceTuple: UNDERFLOW on itemCount";
     return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
   }
-  if (itemCount->first > kMaxNamespaceLength) {
-    XLOG(ERR) << "tuple length > kMaxNamespaceLength =" << itemCount->first;
+  if (*itemCount > kMaxNamespaceLength) {
+    XLOG(ERR) << "tuple length > kMaxNamespaceLength =" << *itemCount;
     return folly::makeUnexpected(ErrorCode::PROTOCOL_VIOLATION);
   }
-  length -= itemCount->second;
   std::vector<std::string> items;
-  items.reserve(itemCount->first);
-  for (auto i = 0u; i < itemCount->first; i++) {
+  items.reserve(*itemCount);
+  for (auto i = 0u; i < *itemCount; i++) {
     auto res = parseFixedString(cursor, length);
     if (!res) {
       return folly::makeUnexpected(res.error());
