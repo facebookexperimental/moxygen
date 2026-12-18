@@ -792,23 +792,6 @@ bool Parameters::isParamAllowed(TrackRequestParamKey key) const {
   return frameTypes->empty() || containsFrameType(*frameTypes, frameType_);
 }
 
-folly::Expected<folly::Unit, ErrorCode> Parameters::insertParam(
-    size_t position,
-    Parameter&& param) {
-  auto key = static_cast<TrackRequestParamKey>(param.key);
-  if (!isParamAllowed(key)) {
-    return folly::makeUnexpected(ErrorCode::INVALID_REQUEST_ID);
-  }
-  XCHECK_LE(position, params_.size());
-  params_.insert(params_.begin() + position, std::move(param));
-  return folly::unit;
-}
-
-void Parameters::eraseParam(size_t position) {
-  XCHECK_LT(position, params_.size());
-  params_.erase(params_.begin() + position);
-}
-
 Extensions noExtensions() {
   return Extensions();
 }

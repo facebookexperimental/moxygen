@@ -128,7 +128,21 @@ class SetupTokenCacheTest : public MoQSessionTest {
     co_return makeTrackStatusOkResult(request, AbsoluteLocation{0, 0});
   }
 
+  folly::coro::Task<Publisher::TrackStatusResult> recordTrackStatusTokens(
+      TrackStatus request) {
+    auto& tokens = receivedTokens_.emplace_back();
+    for (const auto& param : request.params) {
+      tokens.emplace_back(
+          param.asAuthToken.tokenType,
+          param.asAuthToken.tokenValue,
+          param.asAuthToken.alias);
+    }
+    co_return makeTrackStatusOkResult(request, AbsoluteLocation{0, 0});
+  }
+
  protected:
+  using AuthTokens =
+      std::vector<std::tuple<uint64_t, std::string, std::optional<uint64_t>>>;
   std::vector<std::tuple<uint64_t, std::string, std::optional<uint64_t>>>
       expectedSetupTokens_;
   uint64_t finalCacheSize_{0};
@@ -137,6 +151,8 @@ class SetupTokenCacheTest : public MoQSessionTest {
   uint64_t reregisteredAlias_{0};
   size_t requestIndex_{0};
   bool receivedSetup_{false};
+  // The auth tokens of each TRACK_STATUS the server received, in order.
+  std::vector<AuthTokens> receivedTokens_;
 };
 
 INSTANTIATE_TEST_SUITE_P(
@@ -213,6 +229,64 @@ CO_TEST_P_X(SetupTokenCacheTest, PreservesSetupAliasesAcrossFinalClamp) {
   auto evictedResult = co_await clientSession_->trackStatus(request);
   EXPECT_FALSE(evictedResult.hasError());
   EXPECT_EQ(requestIndex_, 2);
+  clientSession_->close(SessionCloseErrorCode::NO_ERROR);
+}
+
+// The first token needs two evictions and more tokens follow it, so its
+// eviction loop runs while the parameters after it are still being rebuilt.
+CO_TEST_P_X(SetupTokenCacheTest, EvictsUntilTokenFitsWithTokensAfterIt) {
+  const std::string tokenA(40, 'a');
+  const std::string tokenB(40, 'b');
+  const std::string tokenC(40, 'c');
+  const std::string longToken(90, 'd');
+  const std::string valueToken(40, 'e');
+  // tokenA, tokenB and tokenC fill the cache; longToken fits only after two of
+  // them are evicted.
+  finalCacheSize_ = 3 * MoQTokenCache::cachedSize(tokenA);
+
+  clientSession_->setPublishHandler(clientPublisher);
+  clientSession_->setSubscribeHandler(clientSubscriber);
+  clientSession_->start();
+  serverSession_->setPublishHandler(serverPublisher);
+  serverSession_->setSubscribeHandler(serverSubscriber);
+  serverSession_->start();
+  co_await clientSession_->setup(getClientSetup(initialMaxRequestID_));
+
+  EXPECT_CALL(*serverPublisherStatsCallback_, onTrackStatus()).Times(2);
+  EXPECT_CALL(*clientSubscriberStatsCallback_, onTrackStatus()).Times(2);
+  EXPECT_CALL(*serverPublisher, trackStatus(_))
+      .Times(2)
+      .WillRepeatedly(
+          testing::Invoke(this, &SetupTokenCacheTest::recordTrackStatusTokens));
+
+  auto addToken = [](TrackStatus& request,
+                     const std::string& value,
+                     std::optional<uint64_t> alias) {
+    request.params.insertParam(Parameter(
+        folly::to_underlying(TrackRequestParamKey::AUTHORIZATION_TOKEN),
+        AuthToken{7, value, alias}));
+  };
+  auto request = getTrackStatus();
+  addToken(request, tokenA, AuthToken::Register);
+  addToken(request, tokenB, AuthToken::Register);
+  addToken(request, tokenC, AuthToken::Register);
+  auto filled = co_await clientSession_->trackStatus(request);
+  EXPECT_FALSE(filled.hasError());
+
+  request = getTrackStatus();
+  addToken(request, longToken, AuthToken::Register);
+  addToken(request, tokenC, AuthToken::Register);
+  addToken(request, valueToken, AuthToken::DontRegister);
+  auto evicted = co_await clientSession_->trackStatus(request);
+  EXPECT_FALSE(evicted.hasError());
+
+  // The server deleted aliases 0 and 1 before registering longToken as 3, and
+  // still resolves tokenC by alias 2.
+  EXPECT_EQ(
+      receivedTokens_,
+      (std::vector<AuthTokens>{
+          {{7, tokenA, 0}, {7, tokenB, 1}, {7, tokenC, 2}},
+          {{7, longToken, 3}, {7, tokenC, 2}, {7, valueToken, std::nullopt}}}));
   clientSession_->close(SessionCloseErrorCode::NO_ERROR);
 }
 

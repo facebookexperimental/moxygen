@@ -9526,64 +9526,64 @@ std::optional<uint64_t> MoQSession::getDeliveryTimeoutIfPresent(
 }
 
 void MoQSession::aliasifyAuthTokens(Parameters& params) {
-  auto authParamKey =
+  const auto authParamKey =
       folly::to_underlying(TrackRequestParamKey::AUTHORIZATION_TOKEN);
+  if (!params.hasParam(authParamKey)) {
+    return;
+  }
 
-  size_t currentPosition = 0;
+  // Draft 18+ disables aliasing entirely (requests travel on independent
+  // bidi streams, breaking the request-order assumption). Bypass the
+  // tokenCache_ branch unconditionally — the send-side cache may still
+  // hold a pre-SETUP default size before negotiation completes.
+  const bool aliasingDisabled =
+      !authTokenCacheEnabled_ || useBidiRequestStreams(negotiatedVersion_);
 
-  while (currentPosition < params.size()) {
-    const auto& param = params.at(currentPosition);
+  // A token can expand into several entries, so rebuild `params` from a copy
+  // that `token` keeps referring into.
+  const Parameters original = params;
+  params.clear();
+  auto append = [&params](Parameter param, std::string wireValue) {
+    param.asString = std::move(wireValue);
+    params.insertParam(std::move(param));
+  };
+  for (const auto& param : original) {
     if (param.key != authParamKey) {
-      ++currentPosition;
+      params.insertParam(param);
       continue;
     }
 
     const auto& token = param.asAuthToken;
-    // Draft 18+ disables aliasing entirely (requests travel on independent
-    // bidi streams, breaking the request-order assumption). Bypass the
-    // tokenCache_ branch unconditionally — the send-side cache may still
-    // hold a pre-SETUP default size before negotiation completes.
-    const bool aliasingDisabled =
-        !authTokenCacheEnabled_ || useBidiRequestStreams(negotiatedVersion_);
     if (!aliasingDisabled && token.alias &&
         token.tokenValue.size() < tokenCache_.maxTokenSize()) {
       auto lookupRes =
           tokenCache_.getAliasForToken(token.tokenType, token.tokenValue);
       if (lookupRes) {
-        params.modifyString(
-            currentPosition, moqFrameWriter_.encodeUseAlias(*lookupRes));
-        ++currentPosition;
+        append(param, moqFrameWriter_.encodeUseAlias(*lookupRes));
         continue;
       }
 
-      auto tokenCopy = token;
-      params.eraseParam(currentPosition);
+      Parameter control;
+      control.key = authParamKey;
       while (!tokenCache_.canRegister(token.tokenType, token.tokenValue)) {
-        auto aliasToEvict = tokenCache_.evictLRU();
-        Parameter p;
-        p.key = authParamKey;
-        p.asString = moqFrameWriter_.encodeDeleteTokenAlias(aliasToEvict);
-        params.insertParam(currentPosition, std::move(p));
-        ++currentPosition;
+        append(
+            control,
+            moqFrameWriter_.encodeDeleteTokenAlias(tokenCache_.evictLRU()));
       }
 
       auto alias =
-          tokenCache_.registerToken(tokenCopy.tokenType, tokenCopy.tokenValue)
-              .value();
-      Parameter p;
-      p.key = authParamKey;
-      p.asString = moqFrameWriter_.encodeRegisterToken(
-          alias, tokenCopy.tokenType, tokenCopy.tokenValue);
-      params.insertParam(currentPosition, std::move(p));
-      ++currentPosition;
+          tokenCache_.registerToken(token.tokenType, token.tokenValue).value();
+      append(
+          control,
+          moqFrameWriter_.encodeRegisterToken(
+              alias, token.tokenType, token.tokenValue));
       continue;
     }
 
-    params.modifyString(
-        currentPosition,
+    append(
+        param,
         moqFrameWriter_.encodeTokenValue(
             token.tokenType, token.tokenValue, negotiatedVersion_));
-    ++currentPosition;
   }
 }
 

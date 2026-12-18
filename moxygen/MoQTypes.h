@@ -867,11 +867,9 @@ class Parameters {
     return folly::unit;
   }
 
-  folly::Expected<folly::Unit, ErrorCode> insertParam(
-      size_t position,
-      Parameter&& param);
-
-  void eraseParam(size_t position);
+  void clear() noexcept {
+    params_.clear();
+  }
 
   void modifyString(size_t position, const std::string& newValue) {
     params_.at(position).asString = newValue;
