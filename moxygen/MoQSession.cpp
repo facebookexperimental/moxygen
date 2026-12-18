@@ -4331,13 +4331,14 @@ bool MoQSession::negotiateMessageParameters() {
   for (const auto& extension : extensions_) {
     auto result =
         extension->negotiate(version, *localSetupParams_, *peerSetupParams_);
-    if (result.hasError()) {
+    auto* rules = result.get_pointer();
+    if (!rules) {
       XLOG(ERR) << "Extension rejected SETUP err="
                 << folly::to_underlying(result.error()) << " sess=" << this;
       close(result.error());
       return false;
     }
-    for (auto& [key, rule] : result.value()) {
+    for (auto& [key, rule] : *rules) {
       if (Parameters::isKnownParamKey(key, getDraftMajorVersion(version)) ||
           negotiated.count(key) > 0) {
         XLOG(DFATAL) << "Message parameter key already in use, key=" << key
@@ -7188,10 +7189,11 @@ void MoQSession::onFetchImpl(
   std::shared_ptr<JoiningDependency> dependency;
   if (joining) {
     auto prepared = prepareJoiningFetch(fetch, *joining, *replyContext);
-    if (prepared.hasError()) {
+    auto* preparedDependency = prepared.get_pointer();
+    if (!preparedDependency) {
       return;
     }
-    dependency = std::move(prepared.value());
+    dependency = std::move(*preparedDependency);
   }
   auto fetchPublisher = makeFetchPublisher(
       fetch.fullTrackName, fetch.requestID, fetch.priority, fetch.groupOrder);
@@ -7498,14 +7500,15 @@ void MoQSession::handlePublishOkFromRequestOk(const RequestOk& requestOk) {
     return;
   }
 
-  auto publishOk = requestOk.toPublishOk(majorVersion);
-  if (publishOk.hasError()) {
+  auto res = requestOk.toPublishOk(majorVersion);
+  auto* publishOk = res.get_pointer();
+  if (!publishOk) {
     XLOG(ERR) << "Invalid PUBLISH_OK params in REQUEST_OK reqID="
               << requestOk.requestID << " sess=" << this;
     close(SessionCloseErrorCode::PROTOCOL_VIOLATION);
     return;
   }
-  onPublishOk(std::move(publishOk.value()));
+  onPublishOk(std::move(*publishOk));
 }
 
 bool MoQSession::validateRequestOkTrackProperties(
@@ -9300,12 +9303,13 @@ void MoQSession::handleDatagram(
   }
   auto res = parser.parseDatagramObjectHeader(
       cursor, DatagramType(type->first), remainingLength);
-  if (res.hasError()) {
+  auto* parsedHeader = res.get_pointer();
+  if (!parsedHeader) {
     XLOG(ERR) << __func__ << " Bad Datagram: Failed to parse object header";
     close(SessionCloseErrorCode::PROTOCOL_VIOLATION);
     return;
   }
-  auto& objHeader = res.value();
+  auto& objHeader = *parsedHeader;
   if (remainingLength != *objHeader.objectHeader.length) {
     XLOG(ERR) << __func__ << " Bad datagram: Length mismatch";
     close(SessionCloseErrorCode::PROTOCOL_VIOLATION);
