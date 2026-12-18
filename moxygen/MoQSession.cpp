@@ -140,14 +140,22 @@ StreamPriority getStreamPriority(
   return {urgency, order};
 }
 
+// Builds the error a failed publish-path call returns; nothing is sent to the
+// peer (unlike MoQSession::publishError).
+folly::Unexpected<MoQPublishError> publishFailure(
+    MoQPublishError::Code code,
+    const char* msg) {
+  return folly::makeUnexpected(MoQPublishError(code, msg));
+}
+
 // Helper function to validate priority from application is set.
 // Applications must always provide a set priority value.
 folly::Expected<folly::Unit, MoQPublishError> validatePrioritySet(
     const std::optional<uint8_t>& priority) {
   if (!priority.has_value()) {
-    return folly::makeUnexpected(MoQPublishError(
+    return publishFailure(
         MoQPublishError::API_ERROR,
-        "Application must provide a priority value (cannot be unset)"));
+        "Application must provide a priority value (cannot be unset)");
   }
   return folly::unit;
 }
@@ -263,8 +271,7 @@ class StreamPublisherImpl
       bool finFetch,
       bool forwardingPreferenceIsDatagram = false) override {
     if (!setGroupAndSubgroup(groupID, subgroupID)) {
-      return folly::makeUnexpected(
-          MoQPublishError(MoQPublishError::API_ERROR, "Group moved back"));
+      return publishFailure(MoQPublishError::API_ERROR, "Group moved back");
     }
     header_.status = ObjectStatus::NORMAL;
     return objectImpl(
@@ -283,8 +290,7 @@ class StreamPublisherImpl
       Payload initialPayload,
       Extensions extensions) override {
     if (!setGroupAndSubgroup(groupID, subgroupID)) {
-      return folly::makeUnexpected(
-          MoQPublishError(MoQPublishError::API_ERROR, "Group moved back"));
+      return publishFailure(MoQPublishError::API_ERROR, "Group moved back");
     }
     header_.status = ObjectStatus::NORMAL;
     return beginObject(
@@ -297,8 +303,7 @@ class StreamPublisherImpl
       uint64_t objectID,
       bool finFetch) override {
     if (!setGroupAndSubgroup(groupID, subgroupID)) {
-      return folly::makeUnexpected(
-          MoQPublishError(MoQPublishError::API_ERROR, "Group moved back"));
+      return publishFailure(MoQPublishError::API_ERROR, "Group moved back");
     }
     return publishStatus(
         objectID, ObjectStatus::END_OF_GROUP, noExtensions(), finFetch);
@@ -308,8 +313,7 @@ class StreamPublisherImpl
       uint64_t subgroupID,
       uint64_t objectID) override {
     if (!setGroupAndSubgroup(groupID, subgroupID)) {
-      return folly::makeUnexpected(
-          MoQPublishError(MoQPublishError::API_ERROR, "Group moved back"));
+      return publishFailure(MoQPublishError::API_ERROR, "Group moved back");
     }
     return endOfTrackAndGroup(objectID);
   }
@@ -317,8 +321,7 @@ class StreamPublisherImpl
   folly::Expected<folly::Unit, MoQPublishError> endOfFetch() override {
     if (!writeHandle_) {
       if (streamComplete_) {
-        return folly::makeUnexpected(
-            MoQPublishError(MoQPublishError::CANCELLED, "Fetch cancelled"));
+        return publishFailure(MoQPublishError::CANCELLED, "Fetch cancelled");
       }
       auto res = ensureWriteHandle();
       if (!res) {
@@ -771,23 +774,23 @@ StreamPublisherImpl::validatePublish(
   if (!subgroupOptions_.hasExtensions && !extensions.empty()) {
     XLOG(ERR) << "Extensions on a subgroup opened without them sgp=" << this;
     reset(ResetStreamErrorCode::INTERNAL_ERROR);
-    return folly::makeUnexpected(MoQPublishError(
+    return publishFailure(
         MoQPublishError::API_ERROR,
-        "Extensions on a subgroup opened with includeExtensions=false"));
+        "Extensions on a subgroup opened with includeExtensions=false");
   }
   if (currentLengthRemaining_) {
     XLOG(ERR) << "Still publishing previous object sgp=" << this;
     reset(ResetStreamErrorCode::INTERNAL_ERROR);
-    return folly::makeUnexpected(MoQPublishError(
-        MoQPublishError::API_ERROR, "Previous object incomplete"));
+    return publishFailure(
+        MoQPublishError::API_ERROR, "Previous object incomplete");
   }
   if (header_.id != std::numeric_limits<uint64_t>::max() &&
       objectID <= header_.id) {
     XLOG(ERR) << "Object ID not advancing header_.id=" << header_.id
               << " objectID=" << objectID << " sgp=" << this;
     reset(ResetStreamErrorCode::INTERNAL_ERROR);
-    return folly::makeUnexpected(MoQPublishError(
-        MoQPublishError::API_ERROR, "Object ID not advancing in subgroup"));
+    return publishFailure(
+        MoQPublishError::API_ERROR, "Object ID not advancing in subgroup");
   }
   return ensureWriteHandle();
 }
@@ -827,13 +830,12 @@ StreamPublisherImpl::writeToStream(bool finStream, bool endObject) {
   if (streamType_ != StreamType::FETCH_HEADER &&
       !publisher_->canBufferBytes(newBytes)) {
     publisher_->onTooManyBytesBuffered();
-    return folly::makeUnexpected(
-        MoQPublishError(MoQPublishError::TOO_FAR_BEHIND, "Too far behind"));
+    return publishFailure(MoQPublishError::TOO_FAR_BEHIND, "Too far behind");
   }
 
   if (!writeHandle_ && !waitingForStream()) {
-    return folly::makeUnexpected(MoQPublishError(
-        MoQPublishError::CANCELLED, "Cancelled: writeCurrentObject"));
+    return publishFailure(
+        MoQPublishError::CANCELLED, "Cancelled: writeCurrentObject");
   }
   counts().onQueued(newBytes, std::exchange(unqueuedPayload_, 0));
 
@@ -861,8 +863,8 @@ StreamPublisherImpl::writeToStream(bool finStream, bool endObject) {
     publisher_->onBytesBuffered(newBytes);
     pendingBytesBuffered_ += newBytes;
     if (streamType_ == StreamType::FETCH_HEADER) {
-      return folly::makeUnexpected(MoQPublishError(
-          MoQPublishError::BLOCKED, "Waiting for uni stream credit"));
+      return publishFailure(
+          MoQPublishError::BLOCKED, "Waiting for uni stream credit");
     }
     return folly::unit;
   }
@@ -905,8 +907,7 @@ StreamPublisherImpl::writeToStream(bool finStream, bool endObject) {
     // write.
     if (streamType_ == StreamType::FETCH_HEADER &&
         *fcState == proxygen::WebTransport::FCState::BLOCKED) {
-      return folly::makeUnexpected(
-          MoQPublishError(MoQPublishError::BLOCKED, "Transport blocked"));
+      return publishFailure(MoQPublishError::BLOCKED, "Transport blocked");
     }
     return folly::unit;
   }
@@ -918,8 +919,7 @@ StreamPublisherImpl::writeToStream(bool finStream, bool endObject) {
   }
   counts().bytesDropped += writtenBytes;
   reset(ResetStreamErrorCode::INTERNAL_ERROR);
-  return folly::makeUnexpected(
-      MoQPublishError(MoQPublishError::WRITE_ERROR, "write error"));
+  return publishFailure(MoQPublishError::WRITE_ERROR, "write error");
 }
 
 folly::Expected<ObjectPublishStatus, MoQPublishError>
@@ -929,16 +929,15 @@ StreamPublisherImpl::validateObjectPublishAndUpdateState(
   auto length = payload ? payload->computeChainDataLength() : 0;
   if (!currentLengthRemaining_) {
     XLOG(ERR) << "Not publishing object sgp=" << this;
-    return folly::makeUnexpected(
-        MoQPublishError(MoQPublishError::API_ERROR, "Not publishing object"));
+    return publishFailure(MoQPublishError::API_ERROR, "Not publishing object");
   }
   if (length > *currentLengthRemaining_) {
     XLOG(ERR) << "Length=" << length
               << " exceeds remaining=" << *currentLengthRemaining_
               << " sgp=" << this;
     reset(ResetStreamErrorCode::INTERNAL_ERROR);
-    return folly::makeUnexpected(MoQPublishError(
-        MoQPublishError::API_ERROR, "Length exceeds remaining in object"));
+    return publishFailure(
+        MoQPublishError::API_ERROR, "Length exceeds remaining in object");
   }
   *currentLengthRemaining_ -= length;
   if (*currentLengthRemaining_ == 0) {
@@ -948,8 +947,8 @@ StreamPublisherImpl::validateObjectPublishAndUpdateState(
     XLOG(ERR) << "finStream with length remaining=" << *currentLengthRemaining_
               << " sgp=" << this;
     reset(ResetStreamErrorCode::INTERNAL_ERROR);
-    return folly::makeUnexpected(MoQPublishError(
-        MoQPublishError::API_ERROR, "finStream with open object"));
+    return publishFailure(
+        MoQPublishError::API_ERROR, "finStream with open object");
   }
   return ObjectPublishStatus::IN_PROGRESS;
 }
@@ -1044,8 +1043,8 @@ StreamPublisherImpl::objectPayload(Payload payload, bool finStream) {
   }
   if (!writeHandle_) {
     if (!waitingForStream() || pendingFin_) {
-      return folly::makeUnexpected(MoQPublishError(
-          MoQPublishError::CANCELLED, "Cancelled objectPayload"));
+      return publishFailure(
+          MoQPublishError::CANCELLED, "Cancelled objectPayload");
     }
     auto res = ensureWriteHandle();
     if (!res) {
@@ -1129,8 +1128,8 @@ StreamPublisherImpl::endOfSubgroup() {
   if (currentLengthRemaining_) {
     XLOG(ERR) << "Still publishing previous object sgp=" << this;
     reset(ResetStreamErrorCode::INTERNAL_ERROR);
-    return folly::makeUnexpected(MoQPublishError(
-        MoQPublishError::API_ERROR, "Previous object incomplete"));
+    return publishFailure(
+        MoQPublishError::API_ERROR, "Previous object incomplete");
   }
   if (!writeBuf_.empty()) {
     XLOG(WARN) << "No objects published on subgroup=" << header_;
@@ -1205,16 +1204,15 @@ StreamPublisherImpl::awaitReadyToConsume() {
         ? nullptr
         : publisher_->getWebTransport();
     if (!wt) {
-      return folly::makeUnexpected(
-          MoQPublishError(MoQPublishError::CANCELLED, "Fetch cancelled"));
+      return publishFailure(MoQPublishError::CANCELLED, "Fetch cancelled");
     }
     // A FETCH stream is created by its first write, so only held writes wait.
     if (!waitingForStream()) {
       return folly::makeSemiFuture<uint64_t>(0);
     }
     if (streamRequest_->readiness.valid()) {
-      return folly::makeUnexpected(MoQPublishError(
-          MoQPublishError::API_ERROR, "awaitReadyToConsume already pending"));
+      return publishFailure(
+          MoQPublishError::API_ERROR, "awaitReadyToConsume already pending");
     }
     auto [promise, future] = folly::makePromiseContract<uint64_t>();
     streamRequest_->readiness = std::move(promise);
@@ -1223,8 +1221,7 @@ StreamPublisherImpl::awaitReadyToConsume() {
   auto awaitRes = writeHandle_->awaitWritable();
   auto* writableFuture = awaitRes.get_pointer();
   if (!writableFuture) {
-    return folly::makeUnexpected(
-        MoQPublishError(MoQPublishError::WRITE_ERROR, "awaitWritable failed"));
+    return publishFailure(MoQPublishError::WRITE_ERROR, "awaitWritable failed");
   }
   return std::move(*writableFuture);
 }
@@ -1236,22 +1233,22 @@ StreamPublisherImpl::ensureWriteHandle() {
   }
   if (streamComplete_ || pendingReset_) {
     if (cancelled_) {
-      return folly::makeUnexpected(MoQPublishError(
-          MoQPublishError::CANCELLED, "Write after stream cancelled"));
+      return publishFailure(
+          MoQPublishError::CANCELLED, "Write after stream cancelled");
     }
-    return folly::makeUnexpected(MoQPublishError(
-        MoQPublishError::API_ERROR, "Write after stream complete or reset"));
+    return publishFailure(
+        MoQPublishError::API_ERROR, "Write after stream complete or reset");
   }
   MOQ_CHECK(publisher_) << "publisher_ has not been set";
   auto wt = publisher_->getWebTransport();
   if (!wt) {
     XLOG(ERR) << "Trying to publish after fetchCancel";
-    return folly::makeUnexpected(MoQPublishError(
-        MoQPublishError::API_ERROR, "Publish after fetchCancel"));
+    return publishFailure(
+        MoQPublishError::API_ERROR, "Publish after fetchCancel");
   }
   if (pendingFin_) {
-    return folly::makeUnexpected(MoQPublishError(
-        MoQPublishError::API_ERROR, "Write after end of FETCH"));
+    return publishFailure(
+        MoQPublishError::API_ERROR, "Write after end of FETCH");
   }
 
   if (waitingForStream()) {
@@ -1666,9 +1663,9 @@ class MoQSession::TrackPublisherImpl : public MoQSession::PublisherImpl,
   folly::Expected<folly::Unit, MoQPublishError> setTrackAlias(
       TrackAlias trackAlias) override {
     if (trackAlias_ && trackAlias != *trackAlias_) {
-      return folly::makeUnexpected(MoQPublishError(
+      return publishFailure(
           MoQPublishError::API_ERROR,
-          "Track Alias already set to different value"));
+          "Track Alias already set to different value");
     }
     // TODO: there's now way to verify which aliases are already in use from the
     // publisher side
@@ -2484,16 +2481,14 @@ folly::Expected<std::shared_ptr<FetchConsumer>, MoQPublishError>
 MoQSession::TrackPublisherImpl::beginFill(RequestID requestID) {
   auto it = requestedFills_.find(requestID);
   if (it == requestedFills_.end()) {
-    return folly::makeUnexpected(
-        MoQPublishError(MoQPublishError::API_ERROR, "No fill requested"));
+    return publishFailure(MoQPublishError::API_ERROR, "No fill requested");
   }
   auto fill = it->second;
   requestedFills_.erase(it);
   // A paused subscription does not open a fill stream, including a fill that
   // arrives with the pause.
   if (!session_ || !forward_ || pendingPauseID_ || publishEnded()) {
-    return folly::makeUnexpected(
-        MoQPublishError(MoQPublishError::CANCELLED, "Not delivering"));
+    return publishFailure(MoQPublishError::CANCELLED, "Not delivering");
   }
   return session_->openFillStream(
       std::static_pointer_cast<TrackPublisherImpl>(shared_from_this()),
@@ -2525,20 +2520,20 @@ MoQSession::TrackPublisherImpl::beginSubgroup(
     bool includeExtensions,
     TrackConsumer::BeginSubgroupOptions options) {
   if (!trackAlias_) {
-    return folly::makeUnexpected(MoQPublishError(
-        MoQPublishError::API_ERROR, "Must set track alias first"));
+    return publishFailure(
+        MoQPublishError::API_ERROR, "Must set track alias first");
   }
   if (!forward_) {
-    return folly::makeUnexpected(MoQPublishError(
+    return publishFailure(
         MoQPublishError::API_ERROR,
-        "Cannot create subgroups for subscriptions with forward flag set to false"));
+        "Cannot create subgroups for subscriptions with forward flag set to false");
   }
 
   auto wt = getWebTransport();
   if (!wt || publishEnded()) {
     XLOG(ERR) << "Trying to publish after publishDone";
-    return folly::makeUnexpected(MoQPublishError(
-        MoQPublishError::API_ERROR, "Publish after publishDone"));
+    return publishFailure(
+        MoQPublishError::API_ERROR, "Publish after publishDone");
   }
   auto priority =
       elementPriority(groupID, subgroupID, pubPriority, groupRank(groupID));
@@ -2555,8 +2550,8 @@ MoQSession::TrackPublisherImpl::beginSubgroup(
       numUniStreamRequests() >=
       session_->getMoqSettings().maxPendingUniStreams) {
     XLOG(ERR) << "Failed to create uni stream tp=" << this;
-    return folly::makeUnexpected(MoQPublishError(
-        MoQPublishError::BLOCKED, "Failed to create uni stream."));
+    return publishFailure(
+        MoQPublishError::BLOCKED, "Failed to create uni stream.");
   } else {
     XLOG(DBG4) << "No uni stream credit, subgroup waits tp=" << this;
   }
@@ -2629,8 +2624,8 @@ folly::Expected<folly::SemiFuture<folly::Unit>, MoQPublishError>
 MoQSession::TrackPublisherImpl::awaitStreamCredit() {
   auto wt = getWebTransport();
   if (!wt || publishEnded()) {
-    return folly::makeUnexpected(MoQPublishError(
-        MoQPublishError::API_ERROR, "awaitStreamCredit after publishDone"));
+    return publishFailure(
+        MoQPublishError::API_ERROR, "awaitStreamCredit after publishDone");
   }
   return session_->awaitUniStreamCredit();
 }
@@ -2682,8 +2677,8 @@ MoQSession::TrackPublisherImpl::objectStream(
     Payload payload,
     bool lastInGroup) {
   if (!trackAlias_) {
-    return folly::makeUnexpected(MoQPublishError(
-        MoQPublishError::API_ERROR, "Must set track alias first"));
+    return publishFailure(
+        MoQPublishError::API_ERROR, "Must set track alias first");
   }
   // Validate that application provided a priority value
   auto priorityValidation = validatePrioritySet(objHeader.priority);
@@ -2721,8 +2716,7 @@ MoQSession::TrackPublisherImpl::objectStream(
     case ObjectStatus::END_OF_TRACK:
       return consumer.endOfTrackAndGroup(objHeader.id);
   }
-  return folly::makeUnexpected(
-      MoQPublishError(MoQPublishError::WRITE_ERROR, "unreachable"));
+  return publishFailure(MoQPublishError::WRITE_ERROR, "unreachable");
 }
 
 folly::Expected<folly::Unit, MoQPublishError>
@@ -2731,8 +2725,8 @@ MoQSession::TrackPublisherImpl::datagram(
     Payload payload,
     bool lastInGroup) {
   if (!trackAlias_) {
-    return folly::makeUnexpected(MoQPublishError(
-        MoQPublishError::API_ERROR, "Must set track alias first"));
+    return publishFailure(
+        MoQPublishError::API_ERROR, "Must set track alias first");
   }
   // Validate that application provided a priority value
   auto priorityValidation = validatePrioritySet(header.priority);
@@ -2740,15 +2734,15 @@ MoQSession::TrackPublisherImpl::datagram(
     return folly::makeUnexpected(std::move(priorityValidation.error()));
   }
   if (!forward_) {
-    return folly::makeUnexpected(MoQPublishError(
+    return publishFailure(
         MoQPublishError::API_ERROR,
-        "Cannot send datagrams for subscriptions with forward flag set to false"));
+        "Cannot send datagrams for subscriptions with forward flag set to false");
   }
   auto wt = getWebTransport();
   if (!wt || publishEnded()) {
     XLOG(ERR) << "Trying to publish after publishDone";
-    return folly::makeUnexpected(MoQPublishError(
-        MoQPublishError::API_ERROR, "Publish after publishDone"));
+    return publishFailure(
+        MoQPublishError::API_ERROR, "Publish after publishDone");
   }
 
   // Elide priority if it matches publisher priority
@@ -2780,8 +2774,7 @@ MoQSession::TrackPublisherImpl::datagram(
   auto wireBytes = writeBuf.chainLength();
   auto res = wt->sendDatagram(writeBuf.move());
   if (res.hasError()) {
-    return folly::makeUnexpected(
-        MoQPublishError(MoQPublishError::WRITE_ERROR, "sendDatagram failed"));
+    return publishFailure(MoQPublishError::WRITE_ERROR, "sendDatagram failed");
   }
   if (header.status == ObjectStatus::NORMAL) {
     trackStats_->onDatagram(header.group, payloadLength);
@@ -2798,8 +2791,8 @@ MoQSession::TrackPublisherImpl::datagram(
 folly::Expected<folly::Unit, MoQPublishError>
 MoQSession::TrackPublisherImpl::publishDone(PublishDone pubDone) {
   if (publishEnded() || !session_) {
-    return folly::makeUnexpected(MoQPublishError(
-        MoQPublishError::API_ERROR, "publishDone twice or after close"));
+    return publishFailure(
+        MoQPublishError::API_ERROR, "publishDone twice or after close");
   }
   pubDone.requestID = requestID_;
   // Waiting subgroups still deliver after TRACK_ENDED or SUBSCRIPTION_ENDED.
@@ -6040,8 +6033,7 @@ MoQSession::openFillStream(
   fillPublisher->initialize();
   auto streamPublisher = fillPublisher->getStreamPublisher();
   if (!streamPublisher) {
-    return folly::makeUnexpected(
-        MoQPublishError(MoQPublishError::API_ERROR, "Fill stream failed"));
+    return publishFailure(MoQPublishError::API_ERROR, "Fill stream failed");
   }
   fillPublisher->setFillOwner(trackPublisher);
   trackPublisher->addFill(fillPublisher);
