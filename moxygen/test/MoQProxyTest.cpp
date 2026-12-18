@@ -1351,6 +1351,51 @@ TEST_F(MoQProxyJoiningTest, PendingSubscribersShareJoiningLocation) {
       secondResult.value()->subscribeOk().largest, AbsoluteLocation(40, 2));
 }
 
+TEST_F(MoQProxyJoiningTest, RejectedSubscribePreservesZeroRetryInterval) {
+  folly::coro::Baton release;
+  EXPECT_CALL(*upstreamSession_, subscribe(_, _))
+      .WillOnce(
+          [&](SubscribeRequest request, std::shared_ptr<TrackConsumer>)
+              -> folly::coro::Task<Publisher::SubscribeResult> {
+            co_await release;
+            co_return folly::makeUnexpected(
+                SubscribeError{
+                    request.requestID,
+                    SubscribeErrorCode::DOES_NOT_EXIST,
+                    "broadcast has ended",
+                    0ms});
+          });
+
+  auto subscription = withSessionContext(firstViewer_, [&] {
+    return folly::coro::co_withExecutor(
+               executor_.get(),
+               proxy_->subscribe(
+                   makeSubscribeRequest(RequestID(1)), firstViewerLive_))
+        .start();
+  });
+  drive();
+  auto fetch = startFetch(
+      firstViewer_,
+      joiningFetch(RequestID(5), RequestID(1), 0, FetchType::RELATIVE_JOINING),
+      std::make_shared<test::RecordingFetchConsumer>());
+  drive();
+  EXPECT_FALSE(fetch.isReady());
+
+  release.post();
+  drive();
+  ASSERT_TRUE(subscription.isReady());
+  ASSERT_TRUE(fetch.isReady());
+  auto subscribeResult = std::move(subscription).get();
+  auto fetchResult = std::move(fetch).get();
+  ASSERT_TRUE(subscribeResult.hasError());
+  ASSERT_TRUE(fetchResult.hasError());
+  EXPECT_EQ(
+      subscribeResult.error().errorCode, SubscribeErrorCode::DOES_NOT_EXIST);
+  EXPECT_EQ(subscribeResult.error().retryInterval, 0ms);
+  EXPECT_EQ(fetchResult.error().errorCode, FetchErrorCode::DOES_NOT_EXIST);
+  EXPECT_EQ(fetchResult.error().retryInterval, 0ms);
+}
+
 std::vector<std::string> expectedReplay(
     std::vector<std::string> objects,
     std::string last = "endOfFetch") {

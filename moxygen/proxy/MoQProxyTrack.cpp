@@ -1463,7 +1463,8 @@ MoQProxyTrack::handleFirstSubscription(
     completeUpstreamEstablishment(
         UpstreamEstablishmentFailure{
             subscriberResult.error().errorCode,
-            subscriberResult.error().reasonPhrase});
+            subscriberResult.error().reasonPhrase,
+            subscriberResult.error().retryInterval});
     notifyNoSubscribers();
     co_return subscriberResult;
   }
@@ -1484,6 +1485,7 @@ MoQProxyTrack::handleFirstSubscription(
           UpstreamEstablishmentFailure{
               failure.errorCode,
               failure.reasonPhrase,
+              failure.retryInterval,
           });
     }
     auto returnedFailure = upstreamSubscriptionFailure_
@@ -2009,12 +2011,13 @@ MoQProxyTrack::establishWithProvider(
             subscribeResult.exception().what().toStdString()));
   }
   if (subscribeResult->hasError()) {
-    co_return makeUpstreamFailure(
-        subscribeRequest,
-        subscribeResult->error().errorCode,
-        fmt::format(
-            "upstream subscribe failed: {}",
-            subscribeResult->error().reasonPhrase));
+    const auto& error = subscribeResult->error();
+    co_return folly::makeUnexpected(
+        SubscribeError{
+            subscribeRequest.requestID,
+            error.errorCode,
+            fmt::format("upstream subscribe failed: {}", error.reasonPhrase),
+            error.retryInterval});
   }
 
   auto upstreamHandle = std::move(subscribeResult->value());
@@ -2044,7 +2047,11 @@ void MoQProxyTrack::setLargestObjectForPendingSubscribers() {
 SubscribeError MoQProxyTrack::makeSubscribeError(
     RequestID requestID,
     const UpstreamEstablishmentFailure& failure) const {
-  return SubscribeError{requestID, failure.errorCode, failure.reasonPhrase};
+  return SubscribeError{
+      requestID,
+      failure.errorCode,
+      failure.reasonPhrase,
+      failure.retryInterval};
 }
 
 void MoQProxyTrack::completeUpstreamEstablishment(
@@ -2055,7 +2062,11 @@ void MoQProxyTrack::completeUpstreamEstablishment(
   if (failure) {
     joiningFetchRequest_.reset();
     failJoiningFetch(
-        FetchError{RequestID(0), failure->errorCode, failure->reasonPhrase});
+        FetchError{
+            RequestID(0),
+            failure->errorCode,
+            failure->reasonPhrase,
+            failure->retryInterval});
     pendingSubscribers_.clear();
   }
   upstreamSubscriptionPromiseResolved_ = true;

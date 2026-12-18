@@ -350,6 +350,7 @@ class MoQProxyTrack : public std::enable_shared_from_this<MoQProxyTrack> {
   struct UpstreamEstablishmentFailure {
     SubscribeErrorCode errorCode;
     std::string reasonPhrase;
+    std::optional<std::chrono::milliseconds> retryInterval = std::nullopt;
   };
 
   class Recorder;
