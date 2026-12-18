@@ -3629,18 +3629,14 @@ void MoQSession::cleanup() {
   for (auto& waiter : std::exchange(uniStreamCreditWaiters_, {})) {
     waiter.setException(std::runtime_error("session closed"));
   }
-  auto joiningDependencies = std::move(joiningDependencies_);
-  joiningDependencies_.clear();
   numJoiningDependencies_ = 0;
-  for (auto& [_, dependencies] : joiningDependencies) {
-    for (auto& dependency : dependencies) {
-      dependency->resolve(
-          folly::makeUnexpected(
-              FetchError{
-                  RequestID(0),
-                  FetchErrorCode::INTERNAL_ERROR,
-                  "session closed"}));
-    }
+  for (auto& dependency : std::exchange(joiningDependencies_, {})) {
+    dependency->resolve(
+        folly::makeUnexpected(
+            FetchError{
+                RequestID(0),
+                FetchErrorCode::INTERNAL_ERROR,
+                "session closed"}));
   }
   while (!fetches_.empty()) {
     auto it = fetches_.begin();
@@ -7000,7 +6996,7 @@ MoQSession::deferJoiningFetch(
       std::make_unique<JoiningDependencyTimeout>(weak_from_this(), dependency);
   exec_->scheduleTimeout(
       dependency->unseenTimer.get(), moqSettings_.joiningDependencyTimeout);
-  joiningDependencies_[joiningID].push_back(dependency);
+  joiningDependencies_.push_back(dependency);
   numJoiningDependencies_++;
   return dependency;
 }
@@ -7008,31 +7004,21 @@ MoQSession::deferJoiningFetch(
 void MoQSession::removeJoiningDependency(
     const std::shared_ptr<JoiningDependency>& dependency) {
   dependency->unseenTimer.reset();
-  auto it = joiningDependencies_.find(dependency->subscriptionID);
+  auto it = std::find(
+      joiningDependencies_.begin(), joiningDependencies_.end(), dependency);
   if (it == joiningDependencies_.end()) {
     return;
   }
-  auto& dependencies = it->second;
-  auto depIt = std::find(dependencies.begin(), dependencies.end(), dependency);
-  if (depIt == dependencies.end()) {
-    return;
-  }
-  dependencies.erase(depIt);
+  joiningDependencies_.erase(it);
   if (!dependency->bound) {
     numJoiningDependencies_--;
-  }
-  if (dependencies.empty()) {
-    joiningDependencies_.erase(it);
   }
 }
 
 void MoQSession::bindJoiningDependencies(RequestID subscriptionID) {
-  auto it = joiningDependencies_.find(subscriptionID);
-  if (it == joiningDependencies_.end()) {
-    return;
-  }
-  for (auto& dependency : it->second) {
-    if (!std::exchange(dependency->bound, true)) {
+  for (auto& dependency : joiningDependencies_) {
+    if (dependency->subscriptionID == subscriptionID &&
+        !std::exchange(dependency->bound, true)) {
       dependency->unseenTimer.reset();
       numJoiningDependencies_--;
     }
@@ -7042,12 +7028,16 @@ void MoQSession::bindJoiningDependencies(RequestID subscriptionID) {
 void MoQSession::resolveJoiningDependencies(
     RequestID subscriptionID,
     const JoiningDependencyResult& result) {
-  auto it = joiningDependencies_.find(subscriptionID);
-  if (it == joiningDependencies_.end()) {
-    return;
+  std::vector<std::shared_ptr<JoiningDependency>> dependencies;
+  auto kept = joiningDependencies_.begin();
+  for (auto& dependency : joiningDependencies_) {
+    if (dependency->subscriptionID == subscriptionID) {
+      dependencies.push_back(std::move(dependency));
+    } else {
+      std::swap(*kept++, dependency);
+    }
   }
-  auto dependencies = std::move(it->second);
-  joiningDependencies_.erase(it);
+  joiningDependencies_.erase(kept, joiningDependencies_.end());
   for (auto& dependency : dependencies) {
     if (!dependency->bound) {
       numJoiningDependencies_--;

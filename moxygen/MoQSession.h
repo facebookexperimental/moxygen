@@ -1737,11 +1737,11 @@ class MoQSession : public Subscriber,
   // Datagrams that arrived before their track alias was known. handleDatagram
   // keeps at most kMaxBufferedTracks + 1 tracks.
   std::vector<std::pair<TrackAlias, std::vector<Payload>>> bufferedDatagrams_;
-  folly::F14FastMap<
-      RequestID,
-      std::vector<std::shared_ptr<JoiningDependency>>,
-      RequestID::hash>
-      joiningDependencies_;
+  // Held joining FETCHes, in arrival order; each names its SUBSCRIBE in
+  // subscriptionID. Unbound entries are capped by maxDeferredJoiningFetches
+  // (counted by numJoiningDependencies_); bound ones remain only until that
+  // SUBSCRIBE is answered.
+  std::vector<std::shared_ptr<JoiningDependency>> joiningDependencies_;
   size_t numJoiningDependencies_{0};
 
   // QuicWebTransport allows one uni stream credit waiter at a time, so every
