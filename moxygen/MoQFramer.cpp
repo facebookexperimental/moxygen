@@ -3744,7 +3744,7 @@ uint16_t* MoQFrameWriter::writeFrameHeader(
   writeVarint(writeBuf, folly::to_underlying(frameType), size, error);
   auto res = writeBuf.preallocate(2, 256);
   writeBuf.postallocate(2);
-  XCHECK_GE(res.second, 2u);
+  MOQ_CHECK(res.second >= 2);
   return static_cast<uint16_t*>(res.first);
 }
 
@@ -4007,12 +4007,12 @@ WriteResult MoQFrameWriter::writePaddingDatagram(
 }
 
 MoQFrameWriter::PendingKey::PendingKey(const PendingKey& other) noexcept {
-  XCHECK_EQ(other.value, 0u) << "Copying a writer with a pending stream";
+  MOQ_CHECK(other.value == 0) << "Copying a writer with a pending stream";
 }
 
 MoQFrameWriter::PendingKey& MoQFrameWriter::PendingKey::operator=(
     const PendingKey& other) noexcept {
-  XCHECK_EQ(other.value, 0u) << "Copying a writer with a pending stream";
+  MOQ_CHECK(other.value == 0) << "Copying a writer with a pending stream";
   value = 0;
   return *this;
 }

@@ -97,7 +97,7 @@ MoQTokenCache::Tokens::iterator MoQTokenCache::findAlias(Alias alias) {
 MoQTokenCache::Alias MoQTokenCache::eraseToken(Tokens::iterator it) {
   auto alias = it->alias;
   auto size = cachedSize(it->tokenValue);
-  XCHECK_GE(totalSize_, size);
+  MOQ_CHECK(totalSize_ >= size);
   XLOG(DBG4) << "Removing alias: " << alias;
   totalSize_ -= size;
   tokens_.erase(it);

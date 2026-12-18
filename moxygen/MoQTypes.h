@@ -11,6 +11,7 @@
 #include <folly/io/IOBuf.h>
 #include <folly/logging/xlog.h>
 #include <proxygen/lib/http/webtransport/WebTransport.h>
+#include <moxygen/MoQCheck.h>
 #include <algorithm>
 #include <limits>
 #include <optional>
@@ -1318,7 +1319,7 @@ struct TrackNamespace {
     return true;
   }
   void trimEnd() {
-    XCHECK_GT(size(), 0u);
+    MOQ_CHECK(!trackNamespace.empty());
     trackNamespace.pop_back();
   }
 };

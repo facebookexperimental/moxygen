@@ -3961,7 +3961,7 @@ void MoQSession::requestStreamGoaway(
     return;
   }
 
-  XCHECK_LE(newSessionUri.size(), kMaxGoawayUriLength)
+  MOQ_CHECK(newSessionUri.size() <= kMaxGoawayUriLength)
       << "request-stream GOAWAY newSessionUri must not exceed 8192 bytes";
 
   // Spec draft-18 §10.4: only a server may advertise a new session URI. Clear

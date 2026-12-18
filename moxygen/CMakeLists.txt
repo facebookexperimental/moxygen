@@ -22,12 +22,12 @@ moxygen_add_library(moxygen_moq_types
   SRCS
     MoQTypes.cpp
   DEPS
-    moxygen_moq_check
     moxygen_moq_versions
     Folly::folly_conv
     Folly::folly_range
     Folly::folly_string
   EXPORTED_DEPS
+    moxygen_moq_check
     proxygen::proxygen_http_webtransport
     Folly::folly_expected
     Folly::folly_hash_hash

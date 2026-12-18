@@ -262,7 +262,7 @@ MoQCodec::ParseResult MoQObjectStreamCodec::onIngress(
         curObjectHeader_ = header->value.objectHeader;
         trackAlias_ = header->value.trackAlias;
         parseState_ = ParseState::MULTI_OBJECT_HEADER;
-        XCHECK_EQ(streamType_, StreamType::SUBGROUP_HEADER_SG);
+        MOQ_CHECK(streamType_ == StreamType::SUBGROUP_HEADER_SG);
         if (frameObserver_) {
           frameObserver_->onSubgroupHeader(
               FrameDirection::Received,
