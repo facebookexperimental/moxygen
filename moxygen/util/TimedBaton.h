@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <folly/container/IntrusiveList.h>
 #include <folly/coro/Promise.h>
 #include <folly/coro/Timeout.h>
 
@@ -43,5 +44,31 @@ class TimedBaton {
   folly::coro::Promise<void> promise_;
   folly::coro::Future<void> future_;
 };
+
+// A coroutine waiting for a one-shot signal.  The waiting frame owns it, so any
+// unwind deregisters it.
+struct TimedBatonWaiter {
+  TimedBaton baton;
+  folly::IntrusiveListHook hook;
+};
+using TimedBatonWaiterList =
+    folly::IntrusiveList<TimedBatonWaiter, &TimedBatonWaiter::hook>;
+
+// Each waiter leaves the list before it is woken.
+inline void signalAll(TimedBatonWaiterList& waiters) {
+  while (!waiters.empty()) {
+    auto& waiter = waiters.front();
+    waiters.pop_front();
+    waiter.baton.signal();
+  }
+}
+
+inline void cancelAll(TimedBatonWaiterList& waiters) {
+  while (!waiters.empty()) {
+    auto& waiter = waiters.front();
+    waiters.pop_front();
+    waiter.baton.cancel();
+  }
+}
 
 } // namespace moxygen

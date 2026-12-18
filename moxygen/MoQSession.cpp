@@ -11,7 +11,6 @@
 #include <folly/concurrency/ProcessLocalUniqueId.h>
 #include <folly/coro/Baton.h>
 #include <folly/coro/Collect.h>
-#include <folly/coro/SharedPromise.h>
 #include <folly/futures/Future.h>
 #include <quic/common/CircularDeque.h>
 #include <quic/priority/HTTPPriorityQueue.h>
@@ -4376,11 +4375,7 @@ void MoQSession::initPeerMaxRequestID(const Parameters& peerParams) {
 
 void MoQSession::markSetupComplete() {
   setupComplete_ = true;
-  while (!setupWaiters_.empty()) {
-    auto& waiter = setupWaiters_.front();
-    setupWaiters_.pop_front();
-    waiter.baton.signal();
-  }
+  signalAll(setupWaiters_);
 }
 
 folly::coro::Task<Setup> MoQSession::awaitPeerSetup() {
@@ -6495,6 +6490,11 @@ class MoQSession::ReceiverSubscriptionHandle
     }
   }
 
+  // A pending requestUpdate() fails instead of waiting on a dead handle.
+  ~ReceiverSubscriptionHandle() override {
+    cancelAll(readyWaiters_);
+  }
+
   std::shared_ptr<const MoQTrackStats> getTrackStats() const override {
     return trackStats_;
   }
@@ -6525,21 +6525,21 @@ class MoQSession::ReceiverSubscriptionHandle
               RequestErrorCode::INTERNAL_ERROR,
               "Session closed"});
     }
-    auto ready = requestUpdatesReady_.poll();
-    if (!ready.has_value()) {
-      ready = co_await folly::coro::co_awaitTry(
+    if (!requestUpdateState_) {
+      TimedBatonWaiter waiter;
+      readyWaiters_.push_back(waiter);
+      auto ready = co_await folly::coro::co_awaitTry(
           folly::coro::co_withCancellation(
-              session->cancellationSource_.getToken(),
-              requestUpdatesReady_.getFuture()));
+              session->cancellationSource_.getToken(), waiter.baton.wait()));
+      if (ready.hasException()) {
+        co_return folly::makeUnexpected(
+            RequestError{
+                requestUpdate.requestID,
+                RequestErrorCode::INTERNAL_ERROR,
+                "Session closed"});
+      }
     }
-    if (ready->hasException()) {
-      co_return folly::makeUnexpected(
-          RequestError{
-              requestUpdate.requestID,
-              RequestErrorCode::INTERNAL_ERROR,
-              "Session closed"});
-    }
-    if (ready->value() == RequestUpdateState::REJECTED) {
+    if (requestUpdateState_ == RequestUpdateState::REJECTED) {
       co_return folly::makeUnexpected(
           RequestError{
               requestUpdate.requestID,
@@ -6631,15 +6631,18 @@ class MoQSession::ReceiverSubscriptionHandle
   enum class RequestUpdateState { READY, REJECTED };
 
   void setRequestUpdateState(RequestUpdateState state) {
-    if (!requestUpdatesReady_.isFulfilled()) {
-      requestUpdatesReady_.setValue(state);
+    if (!requestUpdateState_) {
+      requestUpdateState_ = state;
+      signalAll(readyWaiters_);
     }
   }
 
   TrackAlias trackAlias_;
   std::shared_ptr<MoQSession> session_;
   std::shared_ptr<BidiStreamControl> control_;
-  folly::coro::SharedPromise<RequestUpdateState> requestUpdatesReady_;
+  // Not synchronized: set, read and waited on only on the session's EventBase.
+  std::optional<RequestUpdateState> requestUpdateState_;
+  TimedBatonWaiterList readyWaiters_;
   std::shared_ptr<MoQTrackStats> trackStats_{std::make_shared<MoQTrackStats>()};
 };
 
@@ -9145,7 +9148,7 @@ folly::coro::Task<void> MoQSession::bidiStreamDemuxer(
     co_return;
   }
   if (!setupComplete_ && useUniControlStreams(negotiatedVersion_)) {
-    SetupWaiter waiter;
+    TimedBatonWaiter waiter;
     setupWaiters_.push_back(waiter);
     auto ready = co_await co_awaitTry(
         folly::coro::co_withCancellation(token, waiter.baton.wait()));
