@@ -75,9 +75,8 @@ void UniStreamQueue::onCredit(
   // Still waiting while granting, so a request from inside a grant joins this
   // pass. A grant can also close the queue.
   while (!token.isCancellationRequested() && !requests_.empty() && wt_) {
-    auto stream = wt_->createUniStream();
-    if (stream) {
-      grantFirst(stream.value());
+    if (auto* stream = wt_->createUniStream().value_or(nullptr)) {
+      grantFirst(stream);
       continue;
     }
     if (creditWasReady) {

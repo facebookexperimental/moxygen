@@ -226,13 +226,14 @@ MoQCodec::ParseResult MoQObjectStreamCodec::onIngress(
       case ParseState::FETCH_HEADER: {
         size_t remainingLength = ingress_.chainLength() - totalBytesConsumed;
         auto res = moqFrameParser_.parseFetchHeader(cursor, remainingLength);
-        if (res.hasError()) {
+        auto* header = res.get_pointer();
+        if (!header) {
           XLOG(DBG4) << __func__ << " " << uint32_t(res.error());
           connError_ = res.error();
           break;
         }
-        totalBytesConsumed += res->bytesConsumed;
-        auto requestID = res->value;
+        totalBytesConsumed += header->bytesConsumed;
+        auto requestID = header->value;
         if (frameObserver_) {
           frameObserver_->onFetchHeader(
               FrameDirection::Received, DataStream{streamId_}, requestID.value);
@@ -251,15 +252,15 @@ MoQCodec::ParseResult MoQObjectStreamCodec::onIngress(
         size_t remainingLength = ingress_.chainLength() - totalBytesConsumed;
         auto res = moqFrameParser_.parseSubgroupHeader(
             cursor, remainingLength, subgroupOptions_);
-
-        if (res.hasError()) {
+        auto* header = res.get_pointer();
+        if (!header) {
           XLOG(DBG6) << __func__ << " " << uint32_t(res.error());
           connError_ = res.error();
           break;
         }
-        totalBytesConsumed += res->bytesConsumed;
-        curObjectHeader_ = res->value.objectHeader;
-        trackAlias_ = res->value.trackAlias;
+        totalBytesConsumed += header->bytesConsumed;
+        curObjectHeader_ = header->value.objectHeader;
+        trackAlias_ = header->value.trackAlias;
         parseState_ = ParseState::MULTI_OBJECT_HEADER;
         XCHECK_EQ(streamType_, StreamType::SUBGROUP_HEADER_SG);
         if (frameObserver_) {
@@ -274,7 +275,7 @@ MoQCodec::ParseResult MoQObjectStreamCodec::onIngress(
         }
         if (callback_) {
           auto result = callback_->onSubgroup(
-              res->value.trackAlias,
+              header->value.trackAlias,
               curObjectHeader_.group,
               curObjectHeader_.subgroup,
               curObjectHeader_.priority,
@@ -294,19 +295,20 @@ MoQCodec::ParseResult MoQObjectStreamCodec::onIngress(
         if (streamType_ == StreamType::FETCH_HEADER) {
           auto fetchRes = moqFrameParser_.parseFetchObjectHeader(
               cursor, remainingLength, curObjectHeader_);
-          if (fetchRes.hasError()) {
+          auto* fetchObject = fetchRes.get_pointer();
+          if (!fetchObject) {
             XLOG(DBG4) << __func__ << " " << uint32_t(fetchRes.error());
             connError_ = fetchRes.error();
             break;
           }
-          totalBytesConsumed += fetchRes->bytesConsumed;
+          totalBytesConsumed += fetchObject->bytesConsumed;
 
           // Handle the variant result
           if (std::holds_alternative<MoQFrameParser::EndOfRangeMarker>(
-                  fetchRes->value)) {
+                  fetchObject->value)) {
             // End of Range marker received
             auto& marker =
-                std::get<MoQFrameParser::EndOfRangeMarker>(fetchRes->value);
+                std::get<MoQFrameParser::EndOfRangeMarker>(fetchObject->value);
             if (frameObserver_) {
               frameObserver_->onFetchEndOfRange(
                   FrameDirection::Received,
@@ -331,18 +333,19 @@ MoQCodec::ParseResult MoQObjectStreamCodec::onIngress(
           }
 
           // Normal object header
-          curObjectHeader_ = std::get<ObjectHeader>(fetchRes->value);
+          curObjectHeader_ = std::get<ObjectHeader>(fetchObject->value);
         } else {
           XDCHECK(streamType_ == StreamType::SUBGROUP_HEADER_SG);
           auto subgroupRes = moqFrameParser_.parseSubgroupObjectHeader(
               cursor, remainingLength, curObjectHeader_, subgroupOptions_);
-          if (subgroupRes.hasError()) {
+          auto* subgroupObject = subgroupRes.get_pointer();
+          if (!subgroupObject) {
             XLOG(DBG4) << __func__ << " " << uint32_t(subgroupRes.error());
             connError_ = subgroupRes.error();
             break;
           }
-          totalBytesConsumed += subgroupRes->bytesConsumed;
-          curObjectHeader_ = subgroupRes->value;
+          totalBytesConsumed += subgroupObject->bytesConsumed;
+          curObjectHeader_ = subgroupObject->value;
         }
         if (frameObserver_) {
           if (streamType_ == StreamType::FETCH_HEADER) {
@@ -513,18 +516,19 @@ folly::Expected<folly::Unit, ErrorCode> MoQControlCodec::parseSetupFrame(
   auto res = fromClient
       ? moqFrameParser_.parseClientSetup(cursor, curFrameLength_)
       : moqFrameParser_.parseServerSetup(cursor, curFrameLength_);
-  if (!res) {
+  auto* setup = res.get_pointer();
+  if (!setup) {
     return folly::makeUnexpected(res.error());
   }
   if (fromClient) {
-    notifyReceived(&MoQFrameObserver::onClientSetup, *res);
+    notifyReceived(&MoQFrameObserver::onClientSetup, *setup);
     if (callback_) {
-      callback_->onClientSetup(std::move(res.value()));
+      callback_->onClientSetup(std::move(*setup));
     }
   } else {
-    notifyReceived(&MoQFrameObserver::onServerSetup, *res);
+    notifyReceived(&MoQFrameObserver::onServerSetup, *setup);
     if (callback_) {
-      callback_->onServerSetup(std::move(res.value()));
+      callback_->onServerSetup(std::move(*setup));
     }
   }
   return folly::unit;
@@ -544,46 +548,46 @@ folly::Expected<folly::Unit, ErrorCode> MoQControlCodec::parseFrame(
       return folly::makeUnexpected(ErrorCode::PROTOCOL_VIOLATION);
     case FrameType::SUBSCRIBE: {
       auto res = moqFrameParser_.parseSubscribeRequest(cursor, curFrameLength_);
-      if (res) {
-        setStreamRequestID(res->requestID);
-        notifyReceived(&MoQFrameObserver::onSubscribe, *res);
-        if (callback_) {
-          callback_->onSubscribe(std::move(res.value()));
-        }
-      } else {
+      auto* msg = res.get_pointer();
+      if (!msg) {
         return folly::makeUnexpected(res.error());
+      }
+      setStreamRequestID(msg->requestID);
+      notifyReceived(&MoQFrameObserver::onSubscribe, *msg);
+      if (callback_) {
+        callback_->onSubscribe(std::move(*msg));
       }
       break;
     }
     case FrameType::REQUEST_UPDATE: {
       auto res = moqFrameParser_.parseRequestUpdate(cursor, curFrameLength_);
-      if (res) {
-        if (auto rid = getStreamRequestID()) {
-          // Stream is bound to the existing request; update has its own id.
-          res->existingRequestID = *rid;
-        }
-        notifyReceived(&MoQFrameObserver::onRequestUpdate, *res);
-        if (callback_) {
-          callback_->onRequestUpdate(std::move(res.value()));
-        }
-      } else {
+      auto* msg = res.get_pointer();
+      if (!msg) {
         return folly::makeUnexpected(res.error());
+      }
+      if (auto rid = getStreamRequestID()) {
+        // Stream is bound to the existing request; update has its own id.
+        msg->existingRequestID = *rid;
+      }
+      notifyReceived(&MoQFrameObserver::onRequestUpdate, *msg);
+      if (callback_) {
+        callback_->onRequestUpdate(std::move(*msg));
       }
       break;
     }
     case FrameType::SUBSCRIBE_OK: {
       auto res = moqFrameParser_.parseSubscribeOk(cursor, curFrameLength_);
-      if (res) {
-        // d18+: requestID is implicit; recover from the bidi-stream context.
-        if (auto rid = takeNextResponseRequestID()) {
-          res->requestID = *rid;
-        }
-        notifyReceived(&MoQFrameObserver::onSubscribeOk, *res);
-        if (callback_) {
-          callback_->onSubscribeOk(std::move(res.value()));
-        }
-      } else {
+      auto* msg = res.get_pointer();
+      if (!msg) {
         return folly::makeUnexpected(res.error());
+      }
+      // d18+: requestID is implicit; recover from the bidi-stream context.
+      if (auto rid = takeNextResponseRequestID()) {
+        msg->requestID = *rid;
+      }
+      notifyReceived(&MoQFrameObserver::onSubscribeOk, *msg);
+      if (callback_) {
+        callback_->onSubscribeOk(std::move(*msg));
       }
       break;
     }
@@ -592,13 +596,13 @@ folly::Expected<folly::Unit, ErrorCode> MoQControlCodec::parseFrame(
     case FrameType::SUBSCRIBE_NAMESPACE_ERROR:
     case FrameType::PUBLISH_ERROR: {
       auto res = moqFrameParser_.parseNamespace(cursor, curFrameLength_);
-      if (res) {
-        notifyReceived(&MoQFrameObserver::onNamespace, *res);
-        if (callback_) {
-          callback_->onNamespace(std::move(res.value()));
-        }
-      } else {
+      auto* msg = res.get_pointer();
+      if (!msg) {
         return folly::makeUnexpected(res.error());
+      }
+      notifyReceived(&MoQFrameObserver::onNamespace, *msg);
+      if (callback_) {
+        callback_->onNamespace(std::move(*msg));
       }
       break;
     }
@@ -606,62 +610,62 @@ folly::Expected<folly::Unit, ErrorCode> MoQControlCodec::parseFrame(
     case FrameType::REQUEST_ERROR: {
       auto res = moqFrameParser_.parseRequestError(
           cursor, curFrameLength_, curFrameType_);
-      if (res) {
-        // Draft 18+: requestID is implicit. Terminal uses stream id; FIFO
-        // for post-terminal handled by takeNextResponseRequestID(). On older
-        // drafts the wire carries it — never overwrite what was parsed.
-        if (useBidiRequestStreams(moqFrameParser_.getVersion())) {
-          if (auto rid = takeNextResponseRequestID()) {
-            res->requestID = *rid;
-          }
-        }
-        notifyReceived(&MoQFrameObserver::onRequestError, *res);
-        if (callback_) {
-          callback_->onRequestError(std::move(res.value()), curFrameType_);
-        }
-      } else {
+      auto* msg = res.get_pointer();
+      if (!msg) {
         return folly::makeUnexpected(res.error());
+      }
+      // Draft 18+: requestID is implicit. Terminal uses stream id; FIFO
+      // for post-terminal handled by takeNextResponseRequestID(). On older
+      // drafts the wire carries it — never overwrite what was parsed.
+      if (useBidiRequestStreams(moqFrameParser_.getVersion())) {
+        if (auto rid = takeNextResponseRequestID()) {
+          msg->requestID = *rid;
+        }
+      }
+      notifyReceived(&MoQFrameObserver::onRequestError, *msg);
+      if (callback_) {
+        callback_->onRequestError(std::move(*msg), curFrameType_);
       }
       break;
     }
     case FrameType::UNSUBSCRIBE: {
       auto res = moqFrameParser_.parseUnsubscribe(cursor, curFrameLength_);
-      if (res) {
-        notifyReceived(&MoQFrameObserver::onUnsubscribe, *res);
-        if (callback_) {
-          callback_->onUnsubscribe(std::move(res.value()));
-        }
-      } else {
+      auto* msg = res.get_pointer();
+      if (!msg) {
         return folly::makeUnexpected(res.error());
+      }
+      notifyReceived(&MoQFrameObserver::onUnsubscribe, *msg);
+      if (callback_) {
+        callback_->onUnsubscribe(std::move(*msg));
       }
       break;
     }
     case FrameType::PUBLISH_DONE: {
       auto res = moqFrameParser_.parsePublishDone(cursor, curFrameLength_);
-      if (res) {
-        // d18+: peek the stream identity (PUBLISH_DONE follows the terminal).
-        if (auto rid = getStreamRequestID()) {
-          res->requestID = *rid;
-        }
-        notifyReceived(&MoQFrameObserver::onPublishDone, *res);
-        if (callback_) {
-          callback_->onPublishDone(std::move(res.value()));
-        }
-      } else {
+      auto* msg = res.get_pointer();
+      if (!msg) {
         return folly::makeUnexpected(res.error());
+      }
+      // d18+: peek the stream identity (PUBLISH_DONE follows the terminal).
+      if (auto rid = getStreamRequestID()) {
+        msg->requestID = *rid;
+      }
+      notifyReceived(&MoQFrameObserver::onPublishDone, *msg);
+      if (callback_) {
+        callback_->onPublishDone(std::move(*msg));
       }
       break;
     }
     case FrameType::PUBLISH: {
       auto res = moqFrameParser_.parsePublish(cursor, curFrameLength_);
-      if (res) {
-        setStreamRequestID(res->requestID);
-        notifyReceived(&MoQFrameObserver::onPublish, *res);
-        if (callback_) {
-          callback_->onPublish(std::move(res.value()));
-        }
-      } else {
+      auto* msg = res.get_pointer();
+      if (!msg) {
         return folly::makeUnexpected(res.error());
+      }
+      setStreamRequestID(msg->requestID);
+      notifyReceived(&MoQFrameObserver::onPublish, *msg);
+      if (callback_) {
+        callback_->onPublish(std::move(*msg));
       }
       break;
     }
@@ -673,91 +677,91 @@ folly::Expected<folly::Unit, ErrorCode> MoQControlCodec::parseFrame(
       }
 
       auto res = moqFrameParser_.parsePublishOk(cursor, curFrameLength_);
-      if (res) {
-        notifyReceived(&MoQFrameObserver::onPublishOk, *res);
-        if (callback_) {
-          callback_->onPublishOk(std::move(res.value()));
-        }
-      } else {
+      auto* msg = res.get_pointer();
+      if (!msg) {
         return folly::makeUnexpected(res.error());
+      }
+      notifyReceived(&MoQFrameObserver::onPublishOk, *msg);
+      if (callback_) {
+        callback_->onPublishOk(std::move(*msg));
       }
       break;
     }
     case FrameType::MAX_REQUEST_ID: {
       auto res = moqFrameParser_.parseMaxRequestID(cursor, curFrameLength_);
-      if (res) {
-        notifyReceived(&MoQFrameObserver::onMaxRequestID, *res);
-        if (callback_) {
-          callback_->onMaxRequestID(std::move(res.value()));
-        }
-      } else {
+      auto* msg = res.get_pointer();
+      if (!msg) {
         return folly::makeUnexpected(res.error());
+      }
+      notifyReceived(&MoQFrameObserver::onMaxRequestID, *msg);
+      if (callback_) {
+        callback_->onMaxRequestID(std::move(*msg));
       }
       break;
     }
     case FrameType::REQUESTS_BLOCKED: {
       auto res = moqFrameParser_.parseRequestsBlocked(cursor, curFrameLength_);
-      if (res) {
-        notifyReceived(&MoQFrameObserver::onRequestsBlocked, *res);
-        if (callback_) {
-          callback_->onRequestsBlocked(res.value());
-        }
-      } else {
+      auto* msg = res.get_pointer();
+      if (!msg) {
         return folly::makeUnexpected(res.error());
+      }
+      notifyReceived(&MoQFrameObserver::onRequestsBlocked, *msg);
+      if (callback_) {
+        callback_->onRequestsBlocked(*msg);
       }
       break;
     }
     case FrameType::FETCH: {
       auto res = moqFrameParser_.parseFetch(cursor, curFrameLength_);
-      if (res) {
-        setStreamRequestID(res->requestID);
-        notifyReceived(&MoQFrameObserver::onFetch, *res);
-        if (callback_) {
-          callback_->onFetch(std::move(res.value()));
-        }
-      } else {
+      auto* msg = res.get_pointer();
+      if (!msg) {
         return folly::makeUnexpected(res.error());
+      }
+      setStreamRequestID(msg->requestID);
+      notifyReceived(&MoQFrameObserver::onFetch, *msg);
+      if (callback_) {
+        callback_->onFetch(std::move(*msg));
       }
       break;
     }
     case FrameType::FETCH_CANCEL: {
       auto res = moqFrameParser_.parseFetchCancel(cursor, curFrameLength_);
-      if (res) {
-        notifyReceived(&MoQFrameObserver::onFetchCancel, *res);
-        if (callback_) {
-          callback_->onFetchCancel(std::move(res.value()));
-        }
-      } else {
+      auto* msg = res.get_pointer();
+      if (!msg) {
         return folly::makeUnexpected(res.error());
+      }
+      notifyReceived(&MoQFrameObserver::onFetchCancel, *msg);
+      if (callback_) {
+        callback_->onFetchCancel(std::move(*msg));
       }
       break;
     }
     case FrameType::FETCH_OK: {
       auto res = moqFrameParser_.parseFetchOk(cursor, curFrameLength_);
-      if (res) {
-        // d18+: requestID is implicit; recover from the bidi-stream context.
-        if (auto rid = takeNextResponseRequestID()) {
-          res->requestID = *rid;
-        }
-        notifyReceived(&MoQFrameObserver::onFetchOk, *res);
-        if (callback_) {
-          callback_->onFetchOk(std::move(res.value()));
-        }
-      } else {
+      auto* msg = res.get_pointer();
+      if (!msg) {
         return folly::makeUnexpected(res.error());
+      }
+      // d18+: requestID is implicit; recover from the bidi-stream context.
+      if (auto rid = takeNextResponseRequestID()) {
+        msg->requestID = *rid;
+      }
+      notifyReceived(&MoQFrameObserver::onFetchOk, *msg);
+      if (callback_) {
+        callback_->onFetchOk(std::move(*msg));
       }
       break;
     }
     case FrameType::PUBLISH_NAMESPACE: {
       auto res = moqFrameParser_.parsePublishNamespace(cursor, curFrameLength_);
-      if (res) {
-        setStreamRequestID(res->requestID);
-        notifyReceived(&MoQFrameObserver::onPublishNamespace, *res);
-        if (callback_) {
-          callback_->onPublishNamespace(std::move(res.value()));
-        }
-      } else {
+      auto* msg = res.get_pointer();
+      if (!msg) {
         return folly::makeUnexpected(res.error());
+      }
+      setStreamRequestID(msg->requestID);
+      notifyReceived(&MoQFrameObserver::onPublishNamespace, *msg);
+      if (callback_) {
+        callback_->onPublishNamespace(std::move(*msg));
       }
       break;
     }
@@ -769,60 +773,60 @@ folly::Expected<folly::Unit, ErrorCode> MoQControlCodec::parseFrame(
     case FrameType::REQUEST_OK: {
       auto res = moqFrameParser_.parseRequestOk(
           cursor, curFrameLength_, curFrameType_);
-      if (res) {
-        // Draft 18+: requestID is implicit. Terminal uses stream id;
-        // post-terminal pops the FIFO. On older drafts the wire carries it —
-        // never overwrite what was parsed.
-        if (useBidiRequestStreams(moqFrameParser_.getVersion())) {
-          if (auto rid = takeNextResponseRequestID()) {
-            res->requestID = *rid;
-          }
-        }
-        notifyReceived(&MoQFrameObserver::onRequestOk, *res);
-        if (callback_) {
-          callback_->onRequestOk(std::move(res.value()), curFrameType_);
-        }
-      } else {
+      auto* msg = res.get_pointer();
+      if (!msg) {
         return folly::makeUnexpected(res.error());
+      }
+      // Draft 18+: requestID is implicit. Terminal uses stream id;
+      // post-terminal pops the FIFO. On older drafts the wire carries it —
+      // never overwrite what was parsed.
+      if (useBidiRequestStreams(moqFrameParser_.getVersion())) {
+        if (auto rid = takeNextResponseRequestID()) {
+          msg->requestID = *rid;
+        }
+      }
+      notifyReceived(&MoQFrameObserver::onRequestOk, *msg);
+      if (callback_) {
+        callback_->onRequestOk(std::move(*msg), curFrameType_);
       }
       break;
     }
     case FrameType::PUBLISH_NAMESPACE_DONE: {
       auto res =
           moqFrameParser_.parsePublishNamespaceDone(cursor, curFrameLength_);
-      if (res) {
-        notifyReceived(&MoQFrameObserver::onPublishNamespaceDone, *res);
-        if (callback_) {
-          callback_->onPublishNamespaceDone(std::move(res.value()));
-        }
-      } else {
+      auto* msg = res.get_pointer();
+      if (!msg) {
         return folly::makeUnexpected(res.error());
+      }
+      notifyReceived(&MoQFrameObserver::onPublishNamespaceDone, *msg);
+      if (callback_) {
+        callback_->onPublishNamespaceDone(std::move(*msg));
       }
       break;
     }
     case FrameType::PUBLISH_NAMESPACE_CANCEL: {
       auto res =
           moqFrameParser_.parsePublishNamespaceCancel(cursor, curFrameLength_);
-      if (res) {
-        notifyReceived(&MoQFrameObserver::onPublishNamespaceCancel, *res);
-        if (callback_) {
-          callback_->onPublishNamespaceCancel(std::move(res.value()));
-        }
-      } else {
+      auto* msg = res.get_pointer();
+      if (!msg) {
         return folly::makeUnexpected(res.error());
+      }
+      notifyReceived(&MoQFrameObserver::onPublishNamespaceCancel, *msg);
+      if (callback_) {
+        callback_->onPublishNamespaceCancel(std::move(*msg));
       }
       break;
     }
     case FrameType::SUBSCRIBE_TRACKS: {
       auto res = moqFrameParser_.parseSubscribeTracks(cursor, curFrameLength_);
-      if (res) {
-        setStreamRequestID(res->requestID);
-        notifyReceived(&MoQFrameObserver::onSubscribeTracks, *res);
-        if (callback_) {
-          callback_->onSubscribeTracks(std::move(res.value()));
-        }
-      } else {
+      auto* msg = res.get_pointer();
+      if (!msg) {
         return folly::makeUnexpected(res.error());
+      }
+      setStreamRequestID(msg->requestID);
+      notifyReceived(&MoQFrameObserver::onSubscribeTracks, *msg);
+      if (callback_) {
+        callback_->onSubscribeTracks(std::move(*msg));
       }
       break;
     }
@@ -832,39 +836,39 @@ folly::Expected<folly::Unit, ErrorCode> MoQControlCodec::parseFrame(
       // version-correctness check happens in checkFrameAllowed.
       auto res =
           moqFrameParser_.parseSubscribeNamespace(cursor, curFrameLength_);
-      if (res) {
-        setStreamRequestID(res->requestID);
-        notifyReceived(&MoQFrameObserver::onSubscribeNamespace, *res);
-        if (callback_) {
-          callback_->onSubscribeNamespace(std::move(res.value()));
-        }
-      } else {
+      auto* msg = res.get_pointer();
+      if (!msg) {
         return folly::makeUnexpected(res.error());
+      }
+      setStreamRequestID(msg->requestID);
+      notifyReceived(&MoQFrameObserver::onSubscribeNamespace, *msg);
+      if (callback_) {
+        callback_->onSubscribeNamespace(std::move(*msg));
       }
       break;
     }
     case FrameType::TRACK_STATUS: {
       auto res = moqFrameParser_.parseTrackStatus(cursor, curFrameLength_);
-      if (res) {
-        setStreamRequestID(res->requestID);
-        notifyReceived(&MoQFrameObserver::onTrackStatus, *res);
-        if (callback_) {
-          callback_->onTrackStatus(std::move(res.value()));
-        }
-      } else {
+      auto* msg = res.get_pointer();
+      if (!msg) {
         return folly::makeUnexpected(res.error());
+      }
+      setStreamRequestID(msg->requestID);
+      notifyReceived(&MoQFrameObserver::onTrackStatus, *msg);
+      if (callback_) {
+        callback_->onTrackStatus(std::move(*msg));
       }
       break;
     }
     case FrameType::NAMESPACE_DONE: {
       auto res = moqFrameParser_.parseNamespaceDone(cursor, curFrameLength_);
-      if (res) {
-        notifyReceived(&MoQFrameObserver::onNamespaceDone, *res);
-        if (callback_) {
-          callback_->onNamespaceDone(std::move(res.value()));
-        }
-      } else {
+      auto* msg = res.get_pointer();
+      if (!msg) {
         return folly::makeUnexpected(res.error());
+      }
+      notifyReceived(&MoQFrameObserver::onNamespaceDone, *msg);
+      if (callback_) {
+        callback_->onNamespaceDone(std::move(*msg));
       }
       break;
     }
@@ -872,24 +876,24 @@ folly::Expected<folly::Unit, ErrorCode> MoQControlCodec::parseFrame(
       if (getDraftMajorVersion(moqFrameParser_.getVersion()) >= 18) {
         // In draft 18+, wire type 0xF is PUBLISH_BLOCKED
         auto res = moqFrameParser_.parsePublishBlocked(cursor, curFrameLength_);
-        if (res) {
-          notifyReceived(&MoQFrameObserver::onPublishBlocked, *res);
-          if (callback_) {
-            callback_->onPublishBlocked(std::move(res.value()));
-          }
-        } else {
+        auto* msg = res.get_pointer();
+        if (!msg) {
           return folly::makeUnexpected(res.error());
+        }
+        notifyReceived(&MoQFrameObserver::onPublishBlocked, *msg);
+        if (callback_) {
+          callback_->onPublishBlocked(std::move(*msg));
         }
         break;
       }
       auto res = moqFrameParser_.parseTrackStatusError(cursor, curFrameLength_);
-      if (res) {
-        notifyReceived(&MoQFrameObserver::onRequestError, *res);
-        if (callback_) {
-          callback_->onTrackStatusError(std::move(res.value()));
-        }
-      } else {
+      auto* msg = res.get_pointer();
+      if (!msg) {
         return folly::makeUnexpected(res.error());
+      }
+      notifyReceived(&MoQFrameObserver::onRequestError, *msg);
+      if (callback_) {
+        callback_->onTrackStatusError(std::move(*msg));
       }
       break;
     }
@@ -902,18 +906,17 @@ folly::Expected<folly::Unit, ErrorCode> MoQControlCodec::parseFrame(
           getDraftMajorVersion(moqFrameParser_.getVersion()) >= 18;
       auto res = moqFrameParser_.parseGoaway(
           cursor, curFrameLength_, /*onRequestStream=*/onRequestStream);
-      if (res) {
-        notifyReceived(&MoQFrameObserver::onGoaway, *res);
-        if (callback_) {
-          if (onRequestStream) {
-            callback_->onRequestStreamGoaway(
-                *streamReqID, std::move(res.value()));
-          } else {
-            callback_->onGoaway(std::move(res.value()));
-          }
-        }
-      } else {
+      auto* msg = res.get_pointer();
+      if (!msg) {
         return folly::makeUnexpected(res.error());
+      }
+      notifyReceived(&MoQFrameObserver::onGoaway, *msg);
+      if (callback_) {
+        if (onRequestStream) {
+          callback_->onRequestStreamGoaway(*streamReqID, std::move(*msg));
+        } else {
+          callback_->onGoaway(std::move(*msg));
+        }
       }
       break;
     }

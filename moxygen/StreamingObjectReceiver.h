@@ -305,25 +305,24 @@ class StreamingObjectSubgroupReceiver : public SubgroupConsumer {
     auto consumerResult = callback_->onObjectBegin(
         StreamingObjectContext{
             trackAlias_, header_, subgroupOptions_, lastInGroupValue});
+    auto* consumer = consumerResult.get_pointer();
     if (finished_) {
-      if (consumerResult.hasValue() && *consumerResult) {
-        (*consumerResult)
-            ->onError(
-                terminalError_.value_or(ResetStreamErrorCode::MALFORMED_TRACK));
+      if (consumer && *consumer) {
+        (*consumer)->onError(
+            terminalError_.value_or(ResetStreamErrorCode::MALFORMED_TRACK));
       }
       return apiError("Subgroup terminated during onObjectBegin");
     }
-    if (consumerResult.hasError()) {
+    if (!consumer) {
       auto error = std::move(consumerResult.error());
       terminateWithError(resetErrorFor(error.code));
       return folly::makeUnexpected(std::move(error));
     }
-    auto consumer = std::move(*consumerResult);
-    if (!consumer) {
+    if (!*consumer) {
       terminateWithError(ResetStreamErrorCode::MALFORMED_TRACK);
       return apiError("onObjectBegin returned no payload consumer");
     }
-    currentObject_ = std::move(consumer);
+    currentObject_ = std::move(*consumer);
     return folly::unit;
   }
 
@@ -642,9 +641,10 @@ class StreamingObjectReceiver
                        : "Payload delivered after FETCH terminal");
     }
     auto result = fetchReceiver_->objectPayload(std::move(payload), finFetch);
-    if (result.hasError()) {
+    const auto* status = result.get_pointer();
+    if (!status) {
       markFetchFailed();
-    } else if (finFetch && result.value() == ObjectPublishStatus::DONE) {
+    } else if (finFetch && *status == ObjectPublishStatus::DONE) {
       finishFetch();
     }
     return result;
@@ -870,7 +870,7 @@ class StreamingObjectReceiver
       failCompleteObject(header, nullptr, error.code, datagram);
       return folly::makeUnexpected(std::move(error));
     }
-    auto consumer = std::move(*consumerResult);
+    auto consumer = std::move(consumerResult).value_or(nullptr);
     if (!consumer) {
       failCompleteObject(
           header, nullptr, MoQPublishError::MALFORMED_TRACK, datagram);

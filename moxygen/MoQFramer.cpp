@@ -798,13 +798,14 @@ MoQFrameParser::parseAuthToken(
         token.reset();
       } else {
         auto lookupRes = tokenCache.getTokenForAlias(*token->alias);
-        if (!lookupRes) {
+        auto* cached = lookupRes.get_pointer();
+        if (!cached) {
           XLOG(ERR) << "Unknown Auth Token Alias for use_alias, alias="
                     << *token->alias << ", isClientSetup=" << isClientSetup;
           return folly::makeUnexpected(ErrorCode::UNKNOWN_AUTH_TOKEN_ALIAS);
         }
-        token->tokenType = lookupRes->tokenType;
-        token->tokenValue = std::move(lookupRes->tokenValue);
+        token->tokenType = cached->tokenType;
+        token->tokenValue = std::move(cached->tokenValue);
       }
     } break;
     case AliasType::REGISTER: {

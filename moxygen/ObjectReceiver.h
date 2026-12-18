@@ -240,8 +240,9 @@ class ObjectFillReceiver : public FetchConsumer {
     auto res = inner_->objectPayload(std::move(payload), finSubgroup);
     // Only the chunk that completes the object ends the fetch. A completed
     // object can still return an error, such as BLOCKED.
+    const auto* status = res.get_pointer();
     if (finSubgroup &&
-        !(res.hasValue() && res.value() == ObjectPublishStatus::IN_PROGRESS)) {
+        !(status && *status == ObjectPublishStatus::IN_PROGRESS)) {
       notifyParentFinished();
     }
     return res;
@@ -489,8 +490,9 @@ class ObjectReceiver : public TrackConsumer,
     auto res = fetchPublisher_->objectPayload(std::move(payload), finSubgroup);
     // BLOCKED means the callback took the object and wants the publisher to
     // pause, so IN_PROGRESS is the only result with payload still to come.
-    const bool objectComplete = res.hasValue()
-        ? res.value() == ObjectPublishStatus::DONE
+    const auto* status = res.get_pointer();
+    const bool objectComplete = status
+        ? *status == ObjectPublishStatus::DONE
         : res.error().code == MoQPublishError::BLOCKED;
     if (finSubgroup && objectComplete) {
       fireAllDataReceived();
