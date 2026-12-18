@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <functional>
+#include <initializer_list>
 #include <memory>
 #include <variant>
 
@@ -177,11 +178,15 @@ class MoQFrameParser {
   };
   folly::Expected<Setup, ErrorCode> parseClientSetup(
       folly::io::Cursor& cursor,
-      size_t length) noexcept;
+      size_t length) noexcept {
+    return parseSetup(cursor, length, /*isClientSetup=*/true);
+  }
 
   folly::Expected<Setup, ErrorCode> parseServerSetup(
       folly::io::Cursor& cursor,
-      size_t length) noexcept;
+      size_t length) noexcept {
+    return parseSetup(cursor, length, /*isClientSetup=*/false);
+  }
 
   // datagram only
   folly::Expected<DatagramObjectHeader, ErrorCode> parseDatagramObjectHeader(
@@ -591,6 +596,11 @@ class MoQFrameParser {
       bool isClientSetup,
       SetupParameters& params) const noexcept;
 
+  folly::Expected<Setup, ErrorCode> parseSetup(
+      folly::io::Cursor& cursor,
+      size_t length,
+      bool isClientSetup) noexcept;
+
   uint64_t version_;
   bool useMoQVarint_;
   mutable MoQTokenCache fallbackTokenCache_;
@@ -940,6 +950,19 @@ class MoQFrameWriter {
       bool withLengthPrefix = true) const noexcept;
 
  private:
+  // Control frames whose body is a single varint.
+  WriteResult writeSingleVarintFrame(
+      folly::IOBufQueue& writeBuf,
+      FrameType frameType,
+      uint64_t value) const noexcept;
+
+  // An auth token value: the alias type, its varint fields, then any token
+  // bytes.
+  std::string encodeAuthToken(
+      AliasType aliasType,
+      std::initializer_list<uint64_t> fields,
+      folly::StringPiece tokenValue = {}) const;
+
   // Promoted from free helpers so they pick up useMoQVarint_/version_.
   void writeFixedString(
       folly::IOBufQueue& writeBuf,

@@ -1281,10 +1281,11 @@ folly::Expected<folly::Unit, ErrorCode> MoQFrameParser::parseSetupParams(
   return folly::unit;
 }
 
-folly::Expected<Setup, ErrorCode> MoQFrameParser::parseClientSetup(
+folly::Expected<Setup, ErrorCode> MoQFrameParser::parseSetup(
     folly::io::Cursor& cursor,
-    size_t length) noexcept {
-  Setup clientSetup;
+    size_t length,
+    bool isClientSetup) noexcept {
+  Setup setup;
   uint64_t serializationVersion = version_;
 
   // Draft-17 removed the Number-of-Options field; options span the rest of
@@ -1293,7 +1294,7 @@ folly::Expected<Setup, ErrorCode> MoQFrameParser::parseClientSetup(
   if (getDraftMajorVersion(serializationVersion) < 17) {
     auto decoded = decodeVarint(cursor, length);
     if (!decoded) {
-      XLOG(DBG4) << "parseClientSetup: UNDERFLOW on numParams";
+      XLOG(DBG4) << "parseSetup: UNDERFLOW on numParams";
       return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
     }
     length -= decoded->second;
@@ -1304,49 +1305,15 @@ folly::Expected<Setup, ErrorCode> MoQFrameParser::parseClientSetup(
       length,
       serializationVersion,
       numParams,
-      /*isClientSetup=*/true,
-      clientSetup.params);
+      isClientSetup,
+      setup.params);
   if (res.hasError()) {
     return folly::makeUnexpected(res.error());
   }
   if (length > 0) {
     return folly::makeUnexpected(ErrorCode::PROTOCOL_VIOLATION);
   }
-  return clientSetup;
-}
-
-folly::Expected<Setup, ErrorCode> MoQFrameParser::parseServerSetup(
-    folly::io::Cursor& cursor,
-    size_t length) noexcept {
-  Setup serverSetup;
-  uint64_t serializationVersion = version_;
-
-  // Draft-17 removed the Number-of-Options field; options span the rest of
-  // the message length. Older drafts still carry an explicit count.
-  std::optional<size_t> numParams;
-  if (getDraftMajorVersion(serializationVersion) < 17) {
-    auto decoded = decodeVarint(cursor, length);
-    if (!decoded) {
-      XLOG(DBG4) << "parseServerSetup: UNDERFLOW on numParams";
-      return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
-    }
-    length -= decoded->second;
-    numParams = decoded->first;
-  }
-  auto res = parseSetupParams(
-      cursor,
-      length,
-      serializationVersion,
-      numParams,
-      /*isClientSetup=*/false,
-      serverSetup.params);
-  if (res.hasError()) {
-    return folly::makeUnexpected(res.error());
-  }
-  if (length > 0) {
-    return folly::makeUnexpected(ErrorCode::PROTOCOL_VIOLATION);
-  }
-  return serverSetup;
+  return setup;
 }
 
 folly::Expected<MoQFrameParser::ParseResultAndLength<RequestID>, ErrorCode>
@@ -3894,58 +3861,42 @@ void MoQFrameWriter::writeFullTrackName(
   writeFixedString(writeBuf, fullTrackName.trackName, size, error);
 }
 
-std::string MoQFrameWriter::encodeUseAlias(uint64_t alias) const {
+std::string MoQFrameWriter::encodeAuthToken(
+    AliasType aliasType,
+    std::initializer_list<uint64_t> fields,
+    folly::StringPiece tokenValue) const {
   folly::IOBufQueue writeBuf{folly::IOBufQueue::cacheChainLength()};
   size_t size = 0;
   bool error = false;
-  writeVarint(
-      writeBuf, folly::to_underlying(AliasType::USE_ALIAS), size, error);
-  writeVarint(writeBuf, alias, size, error);
-  XCHECK(!error) << "Alias too large";
+  writeVarint(writeBuf, folly::to_underlying(aliasType), size, error);
+  for (auto field : fields) {
+    writeVarint(writeBuf, field, size, error);
+  }
+  writeBuf.append(tokenValue);
+  XCHECK(!error) << "Error encoding auth token";
   return writeBuf.move()->moveToFbString().toStdString();
 }
 
+std::string MoQFrameWriter::encodeUseAlias(uint64_t alias) const {
+  return encodeAuthToken(AliasType::USE_ALIAS, {alias});
+}
+
 std::string MoQFrameWriter::encodeDeleteTokenAlias(uint64_t alias) const {
-  folly::IOBufQueue writeBuf{folly::IOBufQueue::cacheChainLength()};
-  size_t size = 0;
-  bool error = false;
-  writeVarint(
-      writeBuf, folly::to_underlying(AliasType::DELETE_ALIAS), size, error);
-  writeVarint(writeBuf, alias, size, error);
-  XCHECK(!error) << "Alias too large";
-  return writeBuf.move()->moveToFbString().toStdString();
+  return encodeAuthToken(AliasType::DELETE_ALIAS, {alias});
 }
 
 std::string MoQFrameWriter::encodeRegisterToken(
     uint64_t alias,
     uint64_t tokenType,
     const std::string& tokenValue) const {
-  folly::IOBufQueue writeBuf{folly::IOBufQueue::cacheChainLength()};
-  size_t size = 0;
-  bool error = false;
-  writeVarint(writeBuf, folly::to_underlying(AliasType::REGISTER), size, error);
-  writeVarint(writeBuf, alias, size, error);
-  writeVarint(writeBuf, tokenType, size, error);
-  writeBuf.append(tokenValue);
-  size += tokenValue.size();
-  XCHECK(!error) << "Error encoding register token";
-  return writeBuf.move()->moveToFbString().toStdString();
+  return encodeAuthToken(AliasType::REGISTER, {alias, tokenType}, tokenValue);
 }
 
 std::string MoQFrameWriter::encodeTokenValue(
     uint64_t tokenType,
     const std::string& tokenValue,
     const std::optional<uint64_t>& forceVersion) const {
-  folly::IOBufQueue writeBuf{folly::IOBufQueue::cacheChainLength()};
-  size_t size = 0;
-  bool error = false;
-  writeVarint(
-      writeBuf, folly::to_underlying(AliasType::USE_VALUE), size, error);
-  writeVarint(writeBuf, tokenType, size, error);
-  writeBuf.append(tokenValue);
-  size += tokenValue.size();
-  XCHECK(!error) << "Error encoding token value";
-  return writeBuf.move()->moveToFbString().toStdString();
+  return encodeAuthToken(AliasType::USE_VALUE, {tokenType}, tokenValue);
 }
 
 bool includeSetupParam(uint64_t version, uint64_t key) {
@@ -5176,49 +5127,54 @@ WriteResult MoQFrameWriter::writeSubscribeOkHelper(
   return size;
 }
 
-WriteResult MoQFrameWriter::writeMaxRequestID(
+WriteResult MoQFrameWriter::writeSingleVarintFrame(
     folly::IOBufQueue& writeBuf,
-    const MaxRequestID& maxRequestID) const noexcept {
+    FrameType frameType,
+    uint64_t value) const noexcept {
   size_t size = 0;
   bool error = false;
-  auto sizePtr = writeFrameHeader(writeBuf, FrameType::MAX_REQUEST_ID, error);
-  writeVarint(writeBuf, maxRequestID.requestID.value, size, error);
+  auto sizePtr = writeFrameHeader(writeBuf, frameType, error);
+  writeVarint(writeBuf, value, size, error);
   writeSize(sizePtr, size, error, version_);
   if (error) {
     return folly::makeUnexpected(quic::TransportErrorCode::INTERNAL_ERROR);
   }
-  notifySent(&MoQFrameObserver::onMaxRequestID, maxRequestID);
   return size;
+}
+
+WriteResult MoQFrameWriter::writeMaxRequestID(
+    folly::IOBufQueue& writeBuf,
+    const MaxRequestID& maxRequestID) const noexcept {
+  auto res = writeSingleVarintFrame(
+      writeBuf, FrameType::MAX_REQUEST_ID, maxRequestID.requestID.value);
+  if (res) {
+    notifySent(&MoQFrameObserver::onMaxRequestID, maxRequestID);
+  }
+  return res;
 }
 
 WriteResult MoQFrameWriter::writeRequestsBlocked(
     folly::IOBufQueue& writeBuf,
     const RequestsBlocked& subscribesBlocked) const noexcept {
-  size_t size = 0;
-  bool error = false;
-  auto sizePtr = writeFrameHeader(writeBuf, FrameType::REQUESTS_BLOCKED, error);
-  writeVarint(writeBuf, subscribesBlocked.maxRequestID.value, size, error);
-  writeSize(sizePtr, size, error, version_);
-  if (error) {
-    return folly::makeUnexpected(quic::TransportErrorCode::INTERNAL_ERROR);
+  auto res = writeSingleVarintFrame(
+      writeBuf,
+      FrameType::REQUESTS_BLOCKED,
+      subscribesBlocked.maxRequestID.value);
+  if (res) {
+    notifySent(&MoQFrameObserver::onRequestsBlocked, subscribesBlocked);
   }
-  notifySent(&MoQFrameObserver::onRequestsBlocked, subscribesBlocked);
-  return size;
+  return res;
 }
 
 WriteResult MoQFrameWriter::writeUnsubscribe(
     folly::IOBufQueue& writeBuf,
     const Unsubscribe& unsubscribe) const noexcept {
-  size_t size = 0;
-  bool error = false;
-  auto sizePtr = writeFrameHeader(writeBuf, FrameType::UNSUBSCRIBE, error);
-  writeVarint(writeBuf, unsubscribe.requestID.value, size, error);
-  writeSize(sizePtr, size, error, version_);
-  if (error) {
-    return folly::makeUnexpected(quic::TransportErrorCode::INTERNAL_ERROR);
+  auto res = writeSingleVarintFrame(
+      writeBuf, FrameType::UNSUBSCRIBE, unsubscribe.requestID.value);
+  if (res) {
+    notifySent(&MoQFrameObserver::onUnsubscribe, unsubscribe);
   }
-  notifySent(&MoQFrameObserver::onUnsubscribe, unsubscribe);
-  return size;
+  return res;
 }
 
 WriteResult MoQFrameWriter::writePublishDone(
@@ -5743,16 +5699,12 @@ WriteResult MoQFrameWriter::writeFetch(
 WriteResult MoQFrameWriter::writeFetchCancel(
     folly::IOBufQueue& writeBuf,
     const FetchCancel& fetchCancel) const noexcept {
-  size_t size = 0;
-  bool error = false;
-  auto sizePtr = writeFrameHeader(writeBuf, FrameType::FETCH_CANCEL, error);
-  writeVarint(writeBuf, fetchCancel.requestID.value, size, error);
-  writeSize(sizePtr, size, error, version_);
-  if (error) {
-    return folly::makeUnexpected(quic::TransportErrorCode::INTERNAL_ERROR);
+  auto res = writeSingleVarintFrame(
+      writeBuf, FrameType::FETCH_CANCEL, fetchCancel.requestID.value);
+  if (res) {
+    notifySent(&MoQFrameObserver::onFetchCancel, fetchCancel);
   }
-  notifySent(&MoQFrameObserver::onFetchCancel, fetchCancel);
-  return size;
+  return res;
 }
 
 WriteResult MoQFrameWriter::writeFetchOk(

@@ -492,77 +492,49 @@ MoQCodec::ParseResult MoQObjectStreamCodec::onIngress(
   return ParseResult::CONTINUE;
 }
 
+folly::Expected<folly::Unit, ErrorCode> MoQControlCodec::parseSetupFrame(
+    folly::io::Cursor& cursor) {
+  if (curFrameType_ != FrameType::CLIENT_SETUP &&
+      curFrameType_ != FrameType::SERVER_SETUP &&
+      curFrameType_ != FrameType::SETUP) {
+    XLOG(ERR) << "Invalid message before setup type=" << curFrameType_;
+    return folly::makeUnexpected(ErrorCode::PROTOCOL_VIOLATION);
+  }
+  const bool isServer = dir_ == Direction::SERVER;
+  // CLIENT_SETUP and SERVER_SETUP name their sender; SETUP is always the peer.
+  const bool fromClient = curFrameType_ == FrameType::SETUP
+      ? isServer
+      : curFrameType_ == FrameType::CLIENT_SETUP;
+  if (fromClient != isServer) {
+    return folly::makeUnexpected(ErrorCode::PROTOCOL_VIOLATION);
+  }
+  seenSetup_ = true;
+  auto res = fromClient
+      ? moqFrameParser_.parseClientSetup(cursor, curFrameLength_)
+      : moqFrameParser_.parseServerSetup(cursor, curFrameLength_);
+  if (!res) {
+    return folly::makeUnexpected(res.error());
+  }
+  if (fromClient) {
+    notifyReceived(&MoQFrameObserver::onClientSetup, *res);
+    if (callback_) {
+      callback_->onClientSetup(std::move(res.value()));
+    }
+  } else {
+    notifyReceived(&MoQFrameObserver::onServerSetup, *res);
+    if (callback_) {
+      callback_->onServerSetup(std::move(res.value()));
+    }
+  }
+  return folly::unit;
+}
+
 folly::Expected<folly::Unit, ErrorCode> MoQControlCodec::parseFrame(
     folly::io::Cursor& cursor) {
   XLOG(DBG4) << "parsing frame type=" << folly::to_underlying(curFrameType_);
   if (!seenSetup_) {
-    switch (curFrameType_) {
-      case FrameType::CLIENT_SETUP: {
-        if (dir_ == Direction::CLIENT) {
-          return folly::makeUnexpected(ErrorCode::PROTOCOL_VIOLATION);
-        }
-        seenSetup_ = true;
-        auto res = moqFrameParser_.parseClientSetup(cursor, curFrameLength_);
-        if (res) {
-          notifyReceived(&MoQFrameObserver::onClientSetup, *res);
-          if (callback_) {
-            callback_->onClientSetup(std::move(res.value()));
-          }
-        } else {
-          return folly::makeUnexpected(res.error());
-        }
-        break;
-      }
-      case FrameType::SERVER_SETUP: {
-        if (dir_ == Direction::SERVER) {
-          return folly::makeUnexpected(ErrorCode::PROTOCOL_VIOLATION);
-        }
-        seenSetup_ = true;
-        auto res = moqFrameParser_.parseServerSetup(cursor, curFrameLength_);
-        if (res) {
-          notifyReceived(&MoQFrameObserver::onServerSetup, *res);
-          if (callback_) {
-            callback_->onServerSetup(std::move(res.value()));
-          }
-        } else {
-          return folly::makeUnexpected(res.error());
-        }
-        break;
-      }
-      case FrameType::SETUP: {
-        seenSetup_ = true;
-        if (dir_ == Direction::SERVER) {
-          // We are a server, so this is a client setup
-          auto res = moqFrameParser_.parseClientSetup(cursor, curFrameLength_);
-          if (res) {
-            notifyReceived(&MoQFrameObserver::onClientSetup, *res);
-            if (callback_) {
-              callback_->onClientSetup(std::move(res.value()));
-            }
-          } else {
-            return folly::makeUnexpected(res.error());
-          }
-        } else {
-          // We are a client, so this is a server setup
-          auto res = moqFrameParser_.parseServerSetup(cursor, curFrameLength_);
-          if (res) {
-            notifyReceived(&MoQFrameObserver::onServerSetup, *res);
-            if (callback_) {
-              callback_->onServerSetup(std::move(res.value()));
-            }
-          } else {
-            return folly::makeUnexpected(res.error());
-          }
-        }
-        break;
-      }
-      default:
-        XLOG(ERR) << "Invalid message before setup type=" << curFrameType_;
-        return folly::makeUnexpected(ErrorCode::PROTOCOL_VIOLATION);
-    }
-    return folly::unit;
+    return parseSetupFrame(cursor);
   }
-  XCHECK(seenSetup_);
   switch (curFrameType_) {
     case FrameType::CLIENT_SETUP:
     case FrameType::SERVER_SETUP:

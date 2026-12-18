@@ -257,6 +257,9 @@ class MoQControlCodec : public MoQCodec {
   folly::Expected<folly::Unit, ErrorCode> parseFrameLength(
       folly::io::Cursor& cursor,
       size_t& remainingLength);
+  // Parses the first frame, which must be a setup frame.
+  folly::Expected<folly::Unit, ErrorCode> parseSetupFrame(
+      folly::io::Cursor& cursor);
 };
 
 // Generic bidi stream codec parameterized by allowed frame types.
