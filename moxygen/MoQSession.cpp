@@ -1523,17 +1523,13 @@ bool hasLargestObject(const std::vector<Parameter>& params) {
   });
 }
 
-// Waits for a SemiFuture whose producer ignores cancellation.  Completes on
-// exec with the SemiFuture's outcome (its value dropped), or with
-// OperationCancelled as soon as the awaiting coroutine is cancelled; the
-// SemiFuture then runs on unobserved.  The same result as
-// folly::coro::detachOnCancel, without starting a coroutine per wait.
+// Like folly::coro::detachOnCancel, without a coroutine per wait.  The
+// continuation runs inline because the producer can outlive the session's
+// executor; the awaiting coroutine must keep its own executor alive.
 template <typename T>
-folly::coro::Future<void> cancellableWait(
-    folly::SemiFuture<T> future,
-    folly::Executor* exec) {
+folly::coro::Future<void> cancellableWait(folly::SemiFuture<T> future) {
   auto [promise, wait] = folly::coro::makePromiseContract<void>();
-  std::move(future).via(exec).thenTry(
+  std::move(future).toUnsafeFuture().thenTryInline(
       [completionPromise = std::move(promise)](folly::Try<T>&& result) mutable {
         if (result.hasException()) {
           completionPromise.setException(std::move(result.exception()));
@@ -5729,8 +5725,7 @@ folly::coro::Task<void> MoQSession::dataStreamReadLoop(
           }
           auto awaitRes = co_await co_awaitTry(
               folly::coro::co_withCancellation(
-                  mergedToken,
-                  cancellableWait(dcb.getFetchBlockedTask(), exec_.get())));
+                  mergedToken, cancellableWait(dcb.getFetchBlockedTask())));
           if (fetchState) {
             fetchState->resumeStallTimeout();
           }
@@ -7094,24 +7089,24 @@ folly::SemiFuture<folly::Unit> MoQSession::awaitUniStreamCredit() {
       return credit;
     }
     waitingForUniStreamCredit_ = true;
-    std::move(credit)
-        .via(exec_.get())
-        .thenTry(
-            [weakSelf = weak_from_this()](folly::Try<folly::Unit>&& result) {
-              auto self = weakSelf.lock();
-              if (!self) {
-                return;
-              }
-              self->waitingForUniStreamCredit_ = false;
-              for (auto& waiter :
-                   std::exchange(self->uniStreamCreditWaiters_, {})) {
-                if (result.hasException()) {
-                  waiter.setException(result.exception());
-                } else {
-                  waiter.setValue();
-                }
-              }
-            });
+    // Inline, since the transport can settle this after exec_ is gone.  Waiters
+    // run inside the transport's setValue() and must not call back into it.
+    std::move(credit).toUnsafeFuture().thenTryInline(
+        [weakSelf = weak_from_this()](folly::Try<folly::Unit>&& result) {
+          auto self = weakSelf.lock();
+          if (!self) {
+            return;
+          }
+          self->waitingForUniStreamCredit_ = false;
+          for (auto& waiter :
+               std::exchange(self->uniStreamCreditWaiters_, {})) {
+            if (result.hasException()) {
+              waiter.setException(result.exception());
+            } else {
+              waiter.setValue();
+            }
+          }
+        });
   }
   auto [promise, future] = folly::makePromiseContract<folly::Unit>();
   uniStreamCreditWaiters_.push_back(std::move(promise));

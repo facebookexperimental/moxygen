@@ -111,6 +111,7 @@ moxygen_add_test(TARGET MoQLocationTests
 moxygen_add_test(TARGET MoQSessionTests
   PREFIX "MoQSession"
   SOURCES
+    MoQSessionExecutorLifetimeTests.cpp
     MoQSessionFetchTests.cpp
     MoQSessionGroupRankTests.cpp
     MoQSessionMLogTests.cpp
