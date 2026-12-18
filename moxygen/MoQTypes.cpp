@@ -872,6 +872,17 @@ JoiningFetch::JoiningFetch(
       fetchType == FetchType::ABSOLUTE_JOINING);
 }
 
+static void insertFetchParams(
+    TrackRequestParameters& params,
+    const std::vector<Parameter>& pa) {
+  for (const auto& param : pa) {
+    auto result = params.insertParam(param);
+    if (result.hasError()) {
+      XLOG(ERR) << "Fetch: param not allowed, key=" << param.key;
+    }
+  }
+}
+
 Fetch::Fetch(
     RequestID su,
     FullTrackName ftn,
@@ -885,12 +896,7 @@ Fetch::Fetch(
       priority(p),
       groupOrder(g),
       args(StandaloneFetch(st, e)) {
-  for (const auto& param : pa) {
-    auto result = params.insertParam(param);
-    if (result.hasError()) {
-      XLOG(ERR) << "Fetch: param not allowed, key=" << param.key;
-    }
-  }
+  insertFetchParams(params, pa);
 }
 
 Fetch::Fetch(
@@ -905,15 +911,7 @@ Fetch::Fetch(
       priority(p),
       groupOrder(g),
       args(JoiningFetch(jsid, joiningStart, fetchType)) {
-  MOQ_CHECK(
-      fetchType == FetchType::RELATIVE_JOINING ||
-      fetchType == FetchType::ABSOLUTE_JOINING);
-  for (const auto& param : pa) {
-    auto result = params.insertParam(param);
-    if (result.hasError()) {
-      XLOG(ERR) << "Fetch: param not allowed, key=" << param.key;
-    }
-  }
+  insertFetchParams(params, pa);
 }
 
 } // namespace moxygen

@@ -433,6 +433,23 @@ class MoQFrameParser {
   std::optional<uint64_t> readVarint(folly::io::Cursor& cursor, size_t& length)
       const noexcept;
 
+  // The parseTrackNamespacePrefixParam / findTrackNamespacePrefixParam bodies,
+  // using this parser's negotiated version.
+  folly::Expected<TrackNamespace, ErrorCode> decodeTrackNamespacePrefix(
+      const std::string& value) const noexcept;
+
+  folly::Expected<std::optional<TrackNamespace>, ErrorCode>
+  findTrackNamespacePrefix(const TrackRequestParameters& params) const noexcept;
+
+  // Track Properties: bare key/value pairs filling the rest of the message.
+  // Consumes all of `length` and returns the DEFAULT_PUBLISHER_GROUP_ORDER
+  // property, if present.
+  folly::Expected<std::optional<GroupOrder>, ErrorCode>
+  parseTrackPropertiesAndExtractGroupOrder(
+      folly::io::Cursor& cursor,
+      size_t& length,
+      Extensions& trackProperties) const noexcept;
+
   // FETCH object parser with Serialization Flags
   folly::Expected<FetchObjectParseResult, ErrorCode> parseFetchObjectHeaderImpl(
       folly::io::Cursor& cursor,
@@ -564,6 +581,12 @@ class MoQFrameParser {
   folly::Expected<std::optional<AuthToken>, ErrorCode> parseAuthToken(
       folly::io::Cursor& cursor,
       size_t length,
+      bool isClientSetup) const noexcept;
+
+  // A length-prefixed AUTHORIZATION_TOKEN value, deducted from `length`.
+  folly::Expected<std::optional<AuthToken>, ErrorCode> parseAuthTokenValue(
+      folly::io::Cursor& cursor,
+      size_t& length,
       bool isClientSetup) const noexcept;
 
   folly::Expected<std::optional<Parameter>, ErrorCode> parseVariableParam(

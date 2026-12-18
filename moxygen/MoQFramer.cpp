@@ -651,6 +651,28 @@ constexpr bool isRequestErrorFrameType(moxygen::FrameType frameType) {
 
 namespace moxygen {
 
+// `what` names the frame or parameter that needs draft `minMajor`.
+static FOLLY_NOINLINE void
+requireDraftAtLeast(uint64_t version, uint64_t minMajor, const char* what) {
+  const auto major = getDraftMajorVersion(version);
+  XLOG_IF(FATAL, FOLLY_UNLIKELY(major < minMajor))
+      << what << " is draft " << minMajor << "+ only, negotiated draft "
+      << major;
+}
+
+// Preconditions shared by the stream and datagram object writers.
+static FOLLY_NOINLINE void requireConsistentPayload(
+    const ObjectHeader& objectHeader,
+    bool hasLength,
+    const folly::IOBuf* objectPayload) {
+  MOQ_CHECK(!hasLength || objectHeader.status == ObjectStatus::NORMAL)
+      << "non-zero length objects require NORMAL status";
+  if (!hasLength) {
+    MOQ_CHECK(!objectPayload || objectPayload->computeChainDataLength() == 0)
+        << "non-empty objectPayload with no header length";
+  }
+}
+
 // Forward declarations for iOS.
 bool datagramTypeHasExtensions(uint64_t version, DatagramType streamType);
 bool datagramTypeIsStatus(uint64_t version, DatagramType streamType);
@@ -853,6 +875,25 @@ MoQFrameParser::parseAuthToken(
   return token;
 }
 
+folly::Expected<std::optional<AuthToken>, ErrorCode>
+MoQFrameParser::parseAuthTokenValue(
+    folly::io::Cursor& cursor,
+    size_t& length,
+    bool isClientSetup) const noexcept {
+  auto tokenLength = readVarint(cursor, length);
+  if (!tokenLength) {
+    XLOG(DBG4) << "parseAuthTokenValue: UNDERFLOW on auth token length";
+    return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
+  }
+  if (*tokenLength > length || !cursor.canAdvance(*tokenLength)) {
+    XLOG(DBG4) << "parseAuthTokenValue: UNDERFLOW on auth token data";
+    return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
+  }
+  auto token = parseAuthToken(cursor, *tokenLength, isClientSetup);
+  length -= *tokenLength;
+  return token;
+}
+
 folly::Expected<AbsoluteLocation, ErrorCode>
 MoQFrameParser::parseAbsoluteLocation(folly::io::Cursor& cursor, size_t& length)
     const noexcept {
@@ -1040,20 +1081,11 @@ MoQFrameParser::parseVariableParam(
   const auto subscriptionFilterKey =
       folly::to_underlying(TrackRequestParamKey::SUBSCRIPTION_FILTER);
   if (key == authKey) {
-    auto res = readVarint(cursor, length);
-    if (!res) {
-      XLOG(DBG4) << "parseVariableParam: UNDERFLOW on authKey length";
-      return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
-    }
-    if (*res > length || !cursor.canAdvance(*res)) {
-      XLOG(DBG4) << "parseVariableParam: UNDERFLOW on authKey data";
-      return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
-    }
-    auto tokenRes = parseAuthToken(cursor, *res, /*isClientSetup=*/false);
+    auto tokenRes =
+        parseAuthTokenValue(cursor, length, /*isClientSetup=*/false);
     if (!tokenRes) {
       return folly::makeUnexpected(tokenRes.error());
     }
-    length -= *res;
     if (!tokenRes.value().has_value()) {
       // it was delete, don't export
       return std::nullopt;
@@ -1228,20 +1260,10 @@ folly::Expected<folly::Unit, ErrorCode> MoQFrameParser::parseSetupParams(
 
     std::optional<Parameter> param;
     if (*key == authKey) {
-      auto tokenLen = readVarint(cursor, length);
-      if (!tokenLen) {
-        XLOG(DBG4) << "parseSetupParams: UNDERFLOW on auth token length";
-        return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
-      }
-      if (*tokenLen > length || !cursor.canAdvance(*tokenLen)) {
-        XLOG(DBG4) << "parseSetupParams: UNDERFLOW on auth token data";
-        return folly::makeUnexpected(ErrorCode::PARSE_UNDERFLOW);
-      }
-      auto token = parseAuthToken(cursor, *tokenLen, isClientSetup);
+      auto token = parseAuthTokenValue(cursor, length, isClientSetup);
       if (!token) {
         return folly::makeUnexpected(token.error());
       }
-      length -= *tokenLen;
       if (!token->has_value()) {
         // DELETE_ALIAS: the option is consumed but not exported.
         continue;
@@ -2146,7 +2168,7 @@ folly::Expected<RequestUpdate, ErrorCode> MoQFrameParser::parseRequestUpdate(
   // value is self-contained: a short tuple inside it is malformed, not a
   // signal to wait for more bytes.
   if (getDraftMajorVersion(version_) >= 18 &&
-      !findTrackNamespacePrefixParam(requestUpdate.params, version_)) {
+      !findTrackNamespacePrefix(requestUpdate.params)) {
     XLOG(DBG4) << "parseRequestUpdate: malformed TRACK_NAMESPACE_PREFIX";
     return folly::makeUnexpected(ErrorCode::PROTOCOL_VIOLATION);
   }
@@ -2179,6 +2201,24 @@ void MoQFrameParser::handleRequestSpecificParams(
 
   // FORWARD
   handleForwardParam(requestUpdate.forward, requestSpecificParams);
+}
+
+folly::Expected<std::optional<GroupOrder>, ErrorCode>
+MoQFrameParser::parseTrackPropertiesAndExtractGroupOrder(
+    folly::io::Cursor& cursor,
+    size_t& length,
+    Extensions& trackProperties) const noexcept {
+  ObjectHeader tempHeader;
+  auto ext = parseExtensionKvPairs(cursor, tempHeader, length, true);
+  if (!ext) {
+    XLOG(DBG4) << "parseTrackPropertiesAndExtractGroupOrder: error in "
+                  "parseExtensionKvPairs: "
+               << folly::to_underlying(ext.error());
+    return folly::makeUnexpected(ext.error());
+  }
+  length = 0;
+  trackProperties = std::move(tempHeader.extensions);
+  return parsePublisherGroupOrder(trackProperties);
 }
 
 folly::Expected<SubscribeOk, ErrorCode> MoQFrameParser::parseSubscribeOk(
@@ -2219,24 +2259,9 @@ folly::Expected<SubscribeOk, ErrorCode> MoQFrameParser::parseSubscribeOk(
   subscribeOk.groupOrder = GroupOrder::OldestFirst;
   handleRequestSpecificParams(subscribeOk, requestSpecificParams);
 
-  // Parse extensions (bare key-value pairs, no length prefix)
-  ObjectHeader tempHeader;
-  auto ext = parseExtensionKvPairs(cursor, tempHeader, length, true);
-  if (!ext) {
-    XLOG(DBG4) << "parseSubscribeOk: error in parseExtensions: "
-               << folly::to_underlying(ext.error());
-    return folly::makeUnexpected(ext.error());
-  }
-  length = 0;
-  subscribeOk.extensions = std::move(tempHeader.extensions);
-
-  if (length > 0) {
-    XLOG(DBG4) << "parseSubscribeOk: excess length";
-    return folly::makeUnexpected(ErrorCode::PROTOCOL_VIOLATION);
-  }
-
   // Extract GROUP_ORDER from extensions into struct field
-  auto publisherGroupOrder = parsePublisherGroupOrder(subscribeOk.extensions);
+  auto publisherGroupOrder = parseTrackPropertiesAndExtractGroupOrder(
+      cursor, length, subscribeOk.extensions);
   if (!publisherGroupOrder) {
     return folly::makeUnexpected(publisherGroupOrder.error());
   }
@@ -2382,22 +2407,8 @@ folly::Expected<PublishRequest, ErrorCode> MoQFrameParser::parsePublish(
   auto subscriptionGroupOrder = getGroupOrderParam(publish.params);
   publish.groupOrder = subscriptionGroupOrder.value_or(publish.groupOrder);
 
-  // Parse extensions (bare key-value pairs, no length prefix)
-  ObjectHeader tempHeader;
-  auto ext = parseExtensionKvPairs(cursor, tempHeader, length, true);
-  if (!ext) {
-    XLOG(DBG4) << "parsePublish: error in parseExtensions: "
-               << folly::to_underlying(ext.error());
-    return folly::makeUnexpected(ext.error());
-  }
-  length = 0;
-  publish.extensions = std::move(tempHeader.extensions);
-
-  if (length > 0) {
-    return folly::makeUnexpected(ErrorCode::PROTOCOL_VIOLATION);
-  }
-
-  auto publisherGroupOrder = parsePublisherGroupOrder(publish.extensions);
+  auto publisherGroupOrder = parseTrackPropertiesAndExtractGroupOrder(
+      cursor, length, publish.extensions);
   if (!publisherGroupOrder) {
     return folly::makeUnexpected(publisherGroupOrder.error());
   }
@@ -2613,18 +2624,11 @@ folly::Expected<PublishNamespaceOk, ErrorCode> MoQFrameParser::parseRequestOk(
   }
 
   if (getDraftMajorVersion(version_) >= 18 && length > 0) {
-    ObjectHeader tempHeader;
-    auto ext = parseExtensionKvPairs(cursor, tempHeader, length, true);
-    if (!ext) {
-      XLOG(DBG4) << "parseRequestOk: error in parseExtensionKvPairs: "
-                 << folly::to_underlying(ext.error());
-      return folly::makeUnexpected(ext.error());
+    if (auto result = parseTrackPropertiesAndExtractGroupOrder(
+            cursor, length, requestOk.trackProperties);
+        !result) {
+      return folly::makeUnexpected(result.error());
     }
-    if (auto order = parsePublisherGroupOrder(tempHeader.extensions); !order) {
-      return folly::makeUnexpected(order.error());
-    }
-    requestOk.trackProperties = std::move(tempHeader.extensions);
-    length = 0;
   }
   if (length > 0) {
     return folly::makeUnexpected(ErrorCode::PROTOCOL_VIOLATION);
@@ -2958,22 +2962,8 @@ folly::Expected<FetchOk, ErrorCode> MoQFrameParser::parseFetchOk(
   fetchOk.groupOrder = getGroupOrderParam(requestSpecificParams)
                            .value_or(GroupOrder::OldestFirst);
 
-  // Parse extensions (bare key-value pairs, no length prefix)
-  ObjectHeader tempHeader;
-  auto ext = parseExtensionKvPairs(cursor, tempHeader, length, true);
-  if (!ext) {
-    XLOG(DBG4) << "parseFetchOk: error in parseExtensions: "
-               << folly::to_underlying(ext.error());
-    return folly::makeUnexpected(ext.error());
-  }
-  length = 0;
-  fetchOk.extensions = std::move(tempHeader.extensions);
-
-  if (length > 0) {
-    return folly::makeUnexpected(ErrorCode::PROTOCOL_VIOLATION);
-  }
-
-  auto publisherGroupOrder = parsePublisherGroupOrder(fetchOk.extensions);
+  auto publisherGroupOrder = parseTrackPropertiesAndExtractGroupOrder(
+      cursor, length, fetchOk.extensions);
   if (!publisherGroupOrder) {
     return folly::makeUnexpected(publisherGroupOrder.error());
   }
@@ -3054,8 +3044,7 @@ MoQFrameParser::parseSubscribeNamespace(
 folly::Expected<SubscribeTracks, ErrorCode>
 MoQFrameParser::parseSubscribeTracks(folly::io::Cursor& cursor, size_t length)
     const noexcept {
-  XCHECK_GE(getDraftMajorVersion(version_), 18u)
-      << "SUBSCRIBE_TRACKS is draft 18+ only";
+  requireDraftAtLeast(version_, 18, "SUBSCRIBE_TRACKS");
   SubscribeTracks subscribeTracks;
 
   auto requestID = readVarint(cursor, length);
@@ -3099,8 +3088,7 @@ MoQFrameParser::parseSubscribeTracks(folly::io::Cursor& cursor, size_t length)
 folly::Expected<PublishBlocked, ErrorCode> MoQFrameParser::parsePublishBlocked(
     folly::io::Cursor& cursor,
     size_t length) const noexcept {
-  XCHECK_GE(getDraftMajorVersion(version_), 18u)
-      << "PUBLISH_BLOCKED is draft 18+ only";
+  requireDraftAtLeast(version_, 18, "PUBLISH_BLOCKED");
   PublishBlocked publishBlocked;
 
   // Track Namespace Suffix
@@ -3477,33 +3465,46 @@ MoQFrameParser::parseNamespaceTuple(folly::io::Cursor& cursor, size_t& length)
 MoQFrameParser::parseTrackNamespacePrefixParam(
     const std::string& value,
     uint64_t version) {
-  XCHECK_GE(getDraftMajorVersion(version), 18u);
   MoQFrameParser parser(version);
-  auto buf = folly::IOBuf::wrapBufferAsValue(value.data(), value.size());
-  folly::io::Cursor cursor(&buf);
-  size_t length = value.size();
-  auto tuple = parser.parseNamespaceTuple(cursor, length);
-  if (!tuple) {
-    return folly::makeUnexpected(tuple.error());
-  }
-  if (length != 0) {
-    XLOG(DBG4) << "parseTrackNamespacePrefixParam: trailing bytes in value";
-    return folly::makeUnexpected(ErrorCode::PROTOCOL_VIOLATION);
-  }
-  return TrackNamespace(std::move(tuple.value()));
+  return parser.decodeTrackNamespacePrefix(value);
 }
 
 /*static*/ folly::Expected<std::optional<TrackNamespace>, ErrorCode>
 MoQFrameParser::findTrackNamespacePrefixParam(
     const TrackRequestParameters& params,
     uint64_t version) {
+  MoQFrameParser parser(version);
+  return parser.findTrackNamespacePrefix(params);
+}
+
+folly::Expected<TrackNamespace, ErrorCode>
+MoQFrameParser::decodeTrackNamespacePrefix(
+    const std::string& value) const noexcept {
+  requireDraftAtLeast(version_, 18, "TRACK_NAMESPACE_PREFIX");
+  auto buf = folly::IOBuf::wrapBufferAsValue(value.data(), value.size());
+  folly::io::Cursor cursor(&buf);
+  size_t length = value.size();
+  auto tuple = parseNamespaceTuple(cursor, length);
+  if (!tuple) {
+    return folly::makeUnexpected(tuple.error());
+  }
+  if (length != 0) {
+    XLOG(DBG4) << "decodeTrackNamespacePrefix: trailing bytes in value";
+    return folly::makeUnexpected(ErrorCode::PROTOCOL_VIOLATION);
+  }
+  return TrackNamespace(std::move(tuple.value()));
+}
+
+folly::Expected<std::optional<TrackNamespace>, ErrorCode>
+MoQFrameParser::findTrackNamespacePrefix(
+    const TrackRequestParameters& params) const noexcept {
   const auto prefixKey =
       folly::to_underlying(TrackRequestParamKey::TRACK_NAMESPACE_PREFIX);
   for (const auto& param : params) {
     if (param.key != prefixKey) {
       continue;
     }
-    auto decoded = parseTrackNamespacePrefixParam(param.asString, version);
+    auto decoded = decodeTrackNamespacePrefix(param.asString);
     if (decoded.hasError()) {
       return folly::makeUnexpected(decoded.error());
     }
@@ -3515,7 +3516,7 @@ MoQFrameParser::findTrackNamespacePrefixParam(
 /*static*/ Parameter MoQFrameWriter::encodeTrackNamespacePrefixParam(
     const TrackNamespace& trackNamespacePrefix,
     uint64_t version) {
-  XCHECK_GE(getDraftMajorVersion(version), 18u);
+  requireDraftAtLeast(version, 18, "TRACK_NAMESPACE_PREFIX");
   MoQFrameWriter writer(version);
   folly::IOBufQueue buf{folly::IOBufQueue::cacheChainLength()};
   size_t size = 0;
@@ -4505,66 +4506,40 @@ WriteResult MoQFrameWriter::writeDatagramObject(
 
   bool isObjectIdZero = (objectHeader.id == 0);
 
-  MOQ_CHECK(!hasLength || objectHeader.status == ObjectStatus::NORMAL)
-      << "non-zero length objects require NORMAL status";
-  if (objectHeader.status != ObjectStatus::NORMAL || !hasLength) {
-    MOQ_CHECK(!objectPayload || objectPayload->computeChainDataLength() == 0)
-        << "non-empty objectPayload with no header length";
-    writeVarint(
-        writeBuf,
-        folly::to_underlying(getDatagramType(
-            version_,
-            true,
-            hasExtensions,
-            endOfGroup,
-            isObjectIdZero,
-            priorityPresent)),
-        size,
-        error);
-    writeVarint(writeBuf, trackAlias.value, size, error);
-    writeVarint(writeBuf, objectHeader.group, size, error);
+  requireConsistentPayload(objectHeader, hasLength, objectPayload.get());
+  const bool isStatus =
+      objectHeader.status != ObjectStatus::NORMAL || !hasLength;
+  writeVarint(
+      writeBuf,
+      folly::to_underlying(getDatagramType(
+          version_,
+          isStatus,
+          hasExtensions,
+          endOfGroup,
+          isObjectIdZero,
+          priorityPresent)),
+      size,
+      error);
+  writeVarint(writeBuf, trackAlias.value, size, error);
+  writeVarint(writeBuf, objectHeader.group, size, error);
 
-    // Only put non-zero object ID on the wire
-    if (!isObjectIdZero) {
-      writeVarint(writeBuf, objectHeader.id, size, error);
-    }
+  // Only put non-zero object ID on the wire
+  if (!isObjectIdZero) {
+    writeVarint(writeBuf, objectHeader.id, size, error);
+  }
 
-    if (priorityPresent) {
-      uint8_t priority = objectHeader.priority.value_or(kDefaultPriority);
-      writeBuf.append(&priority, 1);
-      size += 1;
-    }
-    if (hasExtensions) {
-      writeExtensions(writeBuf, objectHeader.extensions, size, error);
-    }
+  if (priorityPresent) {
+    uint8_t priority = objectHeader.priority.value_or(kDefaultPriority);
+    writeBuf.append(&priority, 1);
+    size += 1;
+  }
+  if (hasExtensions) {
+    writeExtensions(writeBuf, objectHeader.extensions, size, error);
+  }
+  if (isStatus) {
     writeVarint(
         writeBuf, folly::to_underlying(objectHeader.status), size, error);
   } else {
-    writeVarint(
-        writeBuf,
-        folly::to_underlying(getDatagramType(
-            version_,
-            false,
-            hasExtensions,
-            endOfGroup,
-            isObjectIdZero,
-            priorityPresent)),
-        size,
-        error);
-    writeVarint(writeBuf, trackAlias.value, size, error);
-    writeVarint(writeBuf, objectHeader.group, size, error);
-    if (!isObjectIdZero) {
-      writeVarint(writeBuf, objectHeader.id, size, error);
-    }
-    // Only write priority if present
-    if (priorityPresent) {
-      uint8_t priority = objectHeader.priority.value_or(kDefaultPriority);
-      writeBuf.append(&priority, 1);
-      size += 1;
-    }
-    if (hasExtensions) {
-      writeExtensions(writeBuf, objectHeader.extensions, size, error);
-    }
     writeBuf.append(std::move(objectPayload));
   }
   if (error) {
@@ -4777,15 +4752,12 @@ WriteResult MoQFrameWriter::writeStreamObject(
     writeExtensions(writeBuf, objectHeader.extensions, size, error);
   }
   bool hasLength = objectHeader.length && *objectHeader.length > 0;
-  MOQ_CHECK(!hasLength || objectHeader.status == ObjectStatus::NORMAL)
-      << "non-zero length objects require NORMAL status";
+  requireConsistentPayload(objectHeader, hasLength, objectPayload.get());
   if (hasLength) {
     writeVarint(writeBuf, *objectHeader.length, size, error);
     writeBuf.append(std::move(objectPayload));
     // TODO: adjust size?
   } else {
-    MOQ_CHECK(!objectPayload || objectPayload->computeChainDataLength() == 0)
-        << "non-empty objectPayload with no header length";
     writeVarint(writeBuf, 0, size, error);
     if (!fetchOmitsStatus) {
       writeVarint(
@@ -5427,8 +5399,7 @@ WriteResult MoQFrameWriter::writeSubscribeNamespace(
 WriteResult MoQFrameWriter::writeSubscribeTracks(
     folly::IOBufQueue& writeBuf,
     const SubscribeTracks& subscribeTracks) const noexcept {
-  XCHECK_GE(getDraftMajorVersion(version_), 18u)
-      << "SUBSCRIBE_TRACKS is draft 18+ only";
+  requireDraftAtLeast(version_, 18, "SUBSCRIBE_TRACKS");
   size_t size = 0;
   bool error = false;
   auto sizePtr = writeFrameHeader(writeBuf, FrameType::SUBSCRIBE_TRACKS, error);
@@ -5466,8 +5437,7 @@ WriteResult MoQFrameWriter::writeSubscribeTracks(
 WriteResult MoQFrameWriter::writePublishBlocked(
     folly::IOBufQueue& writeBuf,
     const PublishBlocked& publishBlocked) const noexcept {
-  XCHECK_GE(getDraftMajorVersion(version_), 18u)
-      << "PUBLISH_BLOCKED is draft 18+ only";
+  requireDraftAtLeast(version_, 18, "PUBLISH_BLOCKED");
   size_t size = 0;
   bool error = false;
   auto sizePtr = writeFrameHeader(writeBuf, FrameType::PUBLISH_BLOCKED, error);
