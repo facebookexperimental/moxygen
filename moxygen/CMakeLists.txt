@@ -14,7 +14,10 @@ moxygen_add_library(moxygen_moq_versions
 )
 
 moxygen_add_library(moxygen_moq_check
+  SRCS
+    MoQCheck.cpp
   EXPORTED_DEPS
+    Folly::folly_cpp_attributes
     Folly::folly_logging_logging
 )
 
