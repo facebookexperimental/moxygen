@@ -4867,7 +4867,7 @@ void MoQSession::cleanupUnansweredRequest(
       if (aliasIt != reqIdToTrackAlias_.end()) {
         removeSubscriptionState(aliasIt->second, requestID);
       }
-      // TODO: bufferedSubgroups_ cleanup not required - batons will timeout
+      // TODO: aliasWaiters_ cleanup not required - batons will timeout
       // but we should clear them proactively
       break;
     }
@@ -5745,10 +5745,9 @@ folly::coro::Task<void> MoQSession::dataStreamReadLoop(
         } else {
           XLOG(DBG4) << "Parser returned BLOCKED, waiting for signal id=" << id;
           // Heap allocated so that a stream that does not block only costs the
-          // frame a pointer.  The destructor unlinks it however this loop
-          // exits.
-          auto waiter = std::make_unique<AliasWaiter>(*this, deferredAlias);
-          bufferedSubgroups_[deferredAlias].push_back(*waiter);
+          // frame a pointer.  It leaves the list however this loop exits.
+          auto waiter = std::make_unique<AliasWaiter>(deferredAlias);
+          aliasWaiters_.push_back(*waiter);
           RequestDeadline deadline(
               mergedToken, moqSettings_.unknownAliasTimeout);
           auto waitRes = co_await co_awaitTry(
@@ -6444,39 +6443,20 @@ void MoQSession::deliverBufferedData(TrackAlias trackAlias) {
     onDatagrams(std::move(datagrams));
   }
 
-  auto subgroupsIt = bufferedSubgroups_.find(trackAlias);
-  if (subgroupsIt != bufferedSubgroups_.end()) {
-    // Detach the whole list before signaling anything.
-    auto ready = std::move(subgroupsIt->second);
-    bufferedSubgroups_.erase(subgroupsIt);
-    XLOG(DBG4) << "Signaling " << ready.size()
-               << " waiters for alias=" << trackAlias;
-    while (!ready.empty()) {
-      ready.front().deliver();
+  // Detach every waiter for this alias before signaling any; a signal can
+  // resume a waiter inline.
+  AliasWaiterList ready;
+  for (auto it = aliasWaiters_.begin(); it != aliasWaiters_.end();) {
+    auto& waiter = *it++;
+    if (waiter.alias == trackAlias) {
+      waiter.hook.unlink();
+      ready.push_back(waiter);
     }
   }
-}
-
-MoQSession::AliasWaiter::~AliasWaiter() {
-  if (hook.is_linked()) {
-    // Unlink first; prune erases the entry only once the list is empty.
-    hook.unlink();
-    session_.pruneBufferedSubgroups(alias_);
-  }
-}
-
-// Leave the list before signaling; the signal can resume a waiter inline.
-void MoQSession::AliasWaiter::deliver() {
-  hook.unlink();
-  baton.signal();
-}
-
-// Erase the alias only once its last waiter unlinks; other streams may still be
-// waiting on the same alias.
-void MoQSession::pruneBufferedSubgroups(TrackAlias alias) {
-  auto it = bufferedSubgroups_.find(alias);
-  if (it != bufferedSubgroups_.end() && it->second.empty()) {
-    bufferedSubgroups_.erase(it);
+  if (!ready.empty()) {
+    XLOG(DBG4) << "Signaling " << ready.size()
+               << " waiters for alias=" << trackAlias;
+    signalAll(ready);
   }
 }
 

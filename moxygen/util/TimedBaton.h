@@ -55,7 +55,8 @@ using TimedBatonWaiterList =
     folly::IntrusiveList<TimedBatonWaiter, &TimedBatonWaiter::hook>;
 
 // Each waiter leaves the list before it is woken.
-inline void signalAll(TimedBatonWaiterList& waiters) {
+template <typename WaiterList>
+void signalAll(WaiterList& waiters) {
   while (!waiters.empty()) {
     auto& waiter = waiters.front();
     waiters.pop_front();

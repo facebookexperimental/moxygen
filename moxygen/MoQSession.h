@@ -1697,20 +1697,14 @@ class MoQSession : public Subscriber,
   class ControlStreamLossTimeoutCallback;
 
   // A data stream read loop that is waiting for an unknown track alias.  The
-  // waiting coroutine frame owns it, so any unwind deregisters it.
+  // waiting coroutine frame owns it, and the auto-unlink hook leaves the list
+  // on any unwind.
   struct AliasWaiter {
-    AliasWaiter(MoQSession& session, TrackAlias alias)
-        : session_(session), alias_(alias) {}
-    ~AliasWaiter();
+    explicit AliasWaiter(TrackAlias trackAlias) : alias(trackAlias) {}
 
-    void deliver();
-
+    TrackAlias alias;
     TimedBaton baton;
     folly::IntrusiveListHook hook;
-
-   private:
-    MoQSession& session_;
-    TrackAlias alias_;
   };
   using AliasWaiterList = folly::IntrusiveList<AliasWaiter, &AliasWaiter::hook>;
 
@@ -1719,7 +1713,6 @@ class MoQSession : public Subscriber,
   // Returns false if an extension rejected the SETUPs and closed the session.
   bool negotiateMessageParameters();
   void markSetupComplete();
-  void pruneBufferedSubgroups(TrackAlias alias);
   void scheduleGoawayTimeout(uint64_t timeoutMs);
   void cancelGoawayTimeout();
   void onGoawayTimeoutExpired();
@@ -1754,9 +1747,9 @@ class MoQSession : public Subscriber,
       exec_.get(),
       [this] { return awaitUniStreamCredit(); },
       cancellationSource_.getToken()};
-  // F14Node: moving an intrusive list head would relink every waiter.
-  folly::F14NodeMap<TrackAlias, AliasWaiterList, TrackAlias::hash>
-      bufferedSubgroups_;
+  // Read loops waiting for a track alias the session does not know yet, in
+  // arrival order.
+  AliasWaiterList aliasWaiters_;
 
   uint64_t closedRequests_{0};
   uint64_t maxConcurrentRequests_{100};

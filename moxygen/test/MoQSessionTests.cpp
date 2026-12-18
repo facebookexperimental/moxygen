@@ -2359,7 +2359,7 @@ CO_TEST_P_X(MoQUniControlTest, UniControlDataStreamBeforeSetup) {
       co_await clientSession_->setup(getClientSetup(initialMaxRequestID_));
 
   // Yield so the replayed data stream's read loop can execute and
-  // register its alias baton in bufferedSubgroups_
+  // register its alias baton in aliasWaiters_
   co_await folly::coro::co_reschedule_on_current_executor;
 
   // Subscribe so the client registers trackAlias=0. The buffered data
