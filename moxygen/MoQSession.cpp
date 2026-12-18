@@ -1856,7 +1856,8 @@ class MoQSession::TrackPublisherImpl : public MoQSession::PublisherImpl,
 
   void respondToRequestUpdates(RequestUpdateSequencer::Batch& batch) {
     auto existingRequestID = requestID_;
-    if (batch.result->hasError()) {
+    auto* updateOk = batch.result->get_pointer();
+    if (!updateOk) {
       // Only the newest update in a failed batch gets an error.
       auto updateErr = std::move(batch.result->error());
       XLOG(ERR) << "requestUpdate failed: " << updateErr.reasonPhrase
@@ -1872,7 +1873,7 @@ class MoQSession::TrackPublisherImpl : public MoQSession::PublisherImpl,
           .trackProperties = {}};
       if (updateRequestID == batch.newestRequestID) {
         reqOk.requestSpecificParams =
-            std::move(batch.result->value().requestSpecificParams);
+            std::move(updateOk->requestSpecificParams);
       }
       // On a resume the params already hold the track's largest, which can be
       // ahead of what this subscription delivered.
@@ -5943,8 +5944,10 @@ folly::coro::Task<void> MoQSession::handleSubscribe(
   if (cancelled || pubTracks_.find(requestID) == pubTracks_.end() ||
       pubTracks_.find(requestID)->second.get() != trackPublisher.get()) {
     // The subscriber cancelled before this handle was installed.
-    if (subscribeResult.hasValue() && subscribeResult->hasValue()) {
-      subscribeResult->value()->unsubscribe();
+    if (subscribeResult.hasValue()) {
+      if (auto* handle = subscribeResult->get_pointer()) {
+        (*handle)->unsubscribe();
+      }
     }
     if (!cancelled) {
       failJoiningDependencies(requestID);
@@ -5961,14 +5964,15 @@ folly::coro::Task<void> MoQSession::handleSubscribe(
         *replyContext);
     co_return;
   }
-  if (subscribeResult->hasError()) {
+  auto* handle = subscribeResult->get_pointer();
+  if (!handle) {
     XLOG(DBG1) << "Application subscribe error err="
                << subscribeResult->error().reasonPhrase;
     auto subErr = std::move(subscribeResult->error());
     subErr.requestID = requestID; // In case app got it wrong
     subscribeError(subErr, *replyContext);
   } else {
-    auto subHandle = std::move(subscribeResult->value());
+    auto subHandle = std::move(*handle);
     auto subOk = subHandle->subscribeOk();
     subOk.requestID = requestID;
 
@@ -6777,14 +6781,15 @@ folly::coro::Task<void> MoQSession::handlePublish(
     auto publishResult =
         subscribeHandler_->publish(std::move(publish), publishHandle);
 
-    if (publishResult.hasError()) {
+    auto* initiatorPtr = publishResult.get_pointer();
+    if (!initiatorPtr) {
       XLOG(DBG1) << "Application publish error err="
                  << publishResult.error().reasonPhrase;
       publishErr.errorCode = publishResult.error().errorCode;
       publishErr.reasonPhrase = publishResult.error().reasonPhrase;
     } else {
       // Extract the initiator and process reply with co_await
-      auto& initiator = publishResult.value();
+      auto& initiator = *initiatorPtr;
       // A ready consumer takes objects before the reply arrives.
       if (initiator.consumerReady &&
           !installPublishReceiveState(
@@ -6807,7 +6812,7 @@ folly::coro::Task<void> MoQSession::handlePublish(
         XLOG(ERR) << "Exception in publish reply ex="
                   << replyResult.exception().what().toStdString();
         publishErr.reasonPhrase = replyResult.exception().what().toStdString();
-      } else if (replyResult->hasError()) {
+      } else if (auto* replyOk = replyResult->get_pointer(); !replyOk) {
         publishErr.errorCode = replyResult->error().errorCode;
         publishErr.reasonPhrase = replyResult->error().reasonPhrase;
       } else {
@@ -6824,7 +6829,7 @@ folly::coro::Task<void> MoQSession::handlePublish(
         }
         // Ensure the PublishOk we send back corresponds to the inbound
         // publish request (requestID), not the republish's requestID.
-        auto pubOk = replyResult->value();
+        auto pubOk = *replyOk;
         pubOk.requestID = requestID;
         publishOk(pubOk, *replyContext);
         publishHandle->publishOkSent();
@@ -7232,14 +7237,15 @@ folly::coro::Task<void> MoQSession::handleFetch(
       // FETCH_CANCEL or session close already removed the request.
       co_return;
     }
-    if (dependencyResult->hasError()) {
+    auto* trackName = dependencyResult->get_pointer();
+    if (!trackName) {
       fetchPublisher->reset(ResetStreamErrorCode::INTERNAL_ERROR);
       auto fetchErr = std::move(dependencyResult->error());
       fetchErr.requestID = requestID;
       fetchError(fetchErr, *replyContext);
       co_return;
     }
-    fetch.fullTrackName = std::move(dependencyResult->value());
+    fetch.fullTrackName = std::move(*trackName);
     fetchPublisher->setFullTrackName(fetch.fullTrackName);
   }
   if (!fetchPublisher->getStreamPublisher() || !publishHandler_) {
@@ -7253,8 +7259,10 @@ folly::coro::Task<void> MoQSession::handleFetch(
       std::move(fetch), fetchPublisher->getStreamPublisher()));
   if (token.isCancellationRequested()) {
     // The fetch was cancelled before this handle was installed.
-    if (fetchResult.hasValue() && fetchResult->hasValue()) {
-      fetchResult->value()->fetchCancel();
+    if (fetchResult.hasValue()) {
+      if (auto* handle = fetchResult->get_pointer()) {
+        (*handle)->fetchCancel();
+      }
     }
     co_return;
   }
@@ -7279,14 +7287,15 @@ folly::coro::Task<void> MoQSession::handleFetch(
         *replyContext);
     co_return;
   }
-  if (fetchResult->hasError()) {
+  auto* handle = fetchResult->get_pointer();
+  if (!handle) {
     XLOG(DBG1) << "Application fetch error err="
                << fetchResult->error().reasonPhrase;
     auto fetchErr = std::move(fetchResult->error());
     fetchErr.requestID = requestID; // In case app got it wrong
     fetchError(fetchErr, *replyContext);
   } else {
-    auto fetchHandle = std::move(fetchResult->value());
+    auto fetchHandle = std::move(*handle);
     auto fetchOkMsg = fetchHandle->fetchOk();
     fetchOkMsg.requestID = requestID;
     if (!sendTrackProperties) {
@@ -7439,14 +7448,15 @@ folly::coro::Task<void> MoQSession::handleTrackStatus(
     retireRequestID(/*signalWriteLoop=*/false);
     co_return;
   }
-  if (trackStatusResult->hasError()) {
+  auto* ok = trackStatusResult->get_pointer();
+  if (!ok) {
     XLOG(DBG1) << "Application track status error err="
                << trackStatusResult->error().reasonPhrase;
     auto trackStatusErr = std::move(trackStatusResult->error());
     trackStatusErr.requestID = trackStatus.requestID;
     trackStatusError(trackStatusErr, *replyContext);
   } else {
-    auto trackStatOk = std::move(trackStatusResult->value());
+    auto trackStatOk = std::move(*ok);
     trackStatOk.requestID = trackStatus.requestID;
     if (!sendTrackProperties) {
       trackStatOk.trackProperties = Extensions{};
@@ -8216,7 +8226,8 @@ folly::coro::Task<Publisher::SubscribeResult> MoQSession::subscribe(
   auto subscribeResult = subscribeResultTry.value();
   XLOG(DBG1) << "Subscribe ready trackReceiveState=" << trackReceiveState
              << " requestID=" << reqID;
-  if (subscribeResult.hasError()) {
+  auto* ok = subscribeResult.get_pointer();
+  if (!ok) {
     endUnopenedFill(reqID);
     MOQ_SUBSCRIBER_STATS(
         subscriberStatsCallback_,
@@ -8227,7 +8238,7 @@ folly::coro::Task<Publisher::SubscribeResult> MoQSession::subscribe(
     MOQ_SUBSCRIBER_STATS(subscriberStatsCallback_, onSubscribeSuccess);
     MOQ_SUBSCRIBER_STATS(subscriberStatsCallback_, onSubscriptionBegin);
     auto handle = std::make_shared<ReceiverSubscriptionHandle>(
-        std::move(subscribeResult.value()),
+        std::move(*ok),
         trackAlias,
         shared_from_this(),
         std::move(control),
@@ -8772,7 +8783,8 @@ folly::coro::Task<Publisher::FetchResult> MoQSession::fetch(
   cancelGuard.dismiss();
   XLOG(DBG1) << __func__
              << " fetchReady trackReceiveState=" << trackReceiveState;
-  if (fetchResult.hasError()) {
+  auto* ok = fetchResult.get_pointer();
+  if (!ok) {
     XLOG(ERR) << fetchResult.error().reasonPhrase;
     MOQ_SUBSCRIBER_STATS(
         subscriberStatsCallback_, onFetchError, fetchResult.error().errorCode);
@@ -8780,7 +8792,7 @@ folly::coro::Task<Publisher::FetchResult> MoQSession::fetch(
   } else {
     MOQ_SUBSCRIBER_STATS(subscriberStatsCallback_, onFetchSuccess);
     auto handle = std::make_shared<ReceiverFetchHandle>(
-        std::move(fetchResult.value()), shared_from_this(), std::move(control));
+        std::move(*ok), shared_from_this(), std::move(control));
     handle->setTrackStats(trackReceiveState->trackStats());
     co_return handle;
   }
