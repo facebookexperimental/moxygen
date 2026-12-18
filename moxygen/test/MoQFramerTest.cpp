@@ -5882,7 +5882,7 @@ TEST_P(MoQFramerV16PlusTest, FetchObjectReservedBit0x80ReturnsError) {
   EXPECT_EQ(objParseResult.error(), ErrorCode::PROTOCOL_VIOLATION);
 }
 
-// Regression test: calculateExtensionVectorSize must account for delta-encoded
+// Regression test: the extension block length must account for delta-encoded
 // extension types.
 TEST_P(MoQFramerV16PlusTest, ExtensionBlockLengthWithDeltaEncoding) {
   folly::IOBufQueue writeBuf{folly::IOBufQueue::cacheChainLength()};
@@ -5941,9 +5941,9 @@ TEST_P(MoQFramerV16PlusTest, ExtensionBlockLengthWithDeltaEncoding) {
   EXPECT_EQ(objRes->value.extensions.getMutableExtensions()[2].intValue, 3);
 }
 
-// Verify calculateExtensionVectorSize matches actual written size for
+// Verify the extension block length prefix matches the actual written size for
 // delta-encoded extensions.
-TEST_P(MoQFramerV16PlusTest, CalculateExtensionVectorSizeMatchesWritten) {
+TEST_P(MoQFramerV16PlusTest, ExtensionBlockLengthMatchesWritten) {
   // Extensions with large types that benefit from delta encoding
   std::vector<Extension> exts = {
       Extension{100000, 42},

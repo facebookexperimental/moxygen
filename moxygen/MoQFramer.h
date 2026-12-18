@@ -1036,14 +1036,17 @@ class MoQFrameWriter {
       size_t& size,
       bool error) const noexcept;
 
+  void writeExtensionPair(
+      folly::IOBufQueue& writeBuf,
+      const Extension& ext,
+      uint64_t& previousType,
+      size_t& size,
+      bool& error) const noexcept;
+
   void writeKeyValuePairs(
       folly::IOBufQueue& writeBuf,
       const std::vector<Extension>& extensions,
       size_t& size,
-      bool& error) const noexcept;
-
-  size_t calculateExtensionVectorSize(
-      const std::vector<Extension>& extensions,
       bool& error) const noexcept;
 
   void writeTrackRequestParams(
@@ -1064,6 +1067,14 @@ class MoQFrameWriter {
       const Parameter& param,
       ParameterValueEncoding encoding,
       bool isExtension,
+      size_t& size,
+      bool& error) const noexcept;
+
+  // FILL_PARAMETERS, LARGEST_OBJECT or SUBSCRIPTION_FILTER behind a varint
+  // length. Any other key sets error.
+  void writeStructuredParamValue(
+      folly::IOBufQueue& writeBuf,
+      const Parameter& param,
       size_t& size,
       bool& error) const noexcept;
 

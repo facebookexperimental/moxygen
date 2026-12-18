@@ -679,8 +679,6 @@ bool datagramTypeIsStatus(uint64_t version, DatagramType streamType);
 bool datagramObjectIdZero(uint64_t version, DatagramType datagramType);
 bool datagramTypeEndOfGroup(uint64_t version, DatagramType datagramType);
 
-void writeSize(uint16_t* sizePtr, size_t size, bool& error, uint64_t versionIn);
-
 bool includeSetupParam(uint64_t version, uint64_t key);
 
 bool isPaddingStreamType(uint64_t version, uint64_t streamType) {
@@ -3729,18 +3727,20 @@ uint16_t* MoQFrameWriter::writeFrameHeader(
   return static_cast<uint16_t*>(res.first);
 }
 
-void writeSize(
-    uint16_t* sizePtr,
-    size_t size,
-    bool& error,
-    uint64_t versionIn) {
+// Fills in the 16-bit length that writeFrameHeader reserved and produces the
+// control frame's WriteResult.
+static WriteResult finishFrame(uint16_t* sizePtr, size_t size, bool error) {
   if (size > ((1 << 16) - 1)) {
     XLOG(ERR) << "Control message size exceeds max sz=" << size;
     error = true;
-    return;
+  } else {
+    uint16_t sizeVal = folly::Endian::big(uint16_t(size));
+    memcpy(sizePtr, &sizeVal, 2);
   }
-  uint16_t sizeVal = folly::Endian::big(uint16_t(size));
-  memcpy(sizePtr, &sizeVal, 2);
+  if (error) {
+    return folly::makeUnexpected(quic::TransportErrorCode::INTERNAL_ERROR);
+  }
+  return size;
 }
 
 void MoQFrameWriter::writeFullTrackName(
@@ -3852,11 +3852,7 @@ WriteResult writeSetup(
       writer.writeFixedString(writeBuf, param.asString, size, error);
     }
   }
-  writeSize(sizePtr, size, error, version);
-  if (error) {
-    return folly::makeUnexpected(quic::TransportErrorCode::INTERNAL_ERROR);
-  }
-  return size;
+  return finishFrame(sizePtr, size, error);
 }
 
 WriteResult writeClientSetup(
@@ -4002,6 +3998,29 @@ void MoQFrameWriter::setFetchGroupOrder(GroupOrder groupOrder) noexcept {
   fetchGroupOrder_ = groupOrder;
 }
 
+void MoQFrameWriter::writeExtensionPair(
+    folly::IOBufQueue& writeBuf,
+    const Extension& ext,
+    uint64_t& previousType,
+    size_t& size,
+    bool& error) const noexcept {
+  // Types are delta encoded; odd types carry length-prefixed bytes, even types
+  // a single varint.
+  writeVarint(writeBuf, ext.type - previousType, size, error);
+  previousType = ext.type;
+  if (!ext.isOddType()) {
+    writeVarint(writeBuf, ext.intValue, size, error);
+    return;
+  }
+  const auto dataLen =
+      ext.arrayValue ? ext.arrayValue->computeChainDataLength() : 0;
+  writeVarint(writeBuf, dataLen, size, error);
+  if (ext.arrayValue && !error) {
+    writeBuf.append(ext.arrayValue->clone());
+    size += dataLen;
+  }
+}
+
 void MoQFrameWriter::writeKeyValuePairs(
     folly::IOBufQueue& writeBuf,
     const std::vector<Extension>& extensions,
@@ -4010,33 +4029,7 @@ void MoQFrameWriter::writeKeyValuePairs(
   uint64_t previousType = 0;
   for (const auto& typeAndPosition : keyOrder(extensions)) {
     const auto& ext = extensions[typeAndPosition.second];
-    // Delta encode type
-    uint64_t typeToWrite = ext.type - previousType;
-    previousType = ext.type;
-    writeVarint(writeBuf, typeToWrite, size, error);
-    if (error) {
-      return;
-    }
-    if (ext.isOddType()) {
-      // odd = length prefix
-      if (ext.arrayValue) {
-        writeVarint(
-            writeBuf, ext.arrayValue->computeChainDataLength(), size, error);
-        if (error) {
-          return;
-        }
-        writeBuf.append(ext.arrayValue->clone());
-        size += ext.arrayValue->computeChainDataLength();
-      } else {
-        writeVarint(writeBuf, 0, size, error);
-      }
-    } else {
-      // even = single varint
-      writeVarint(writeBuf, ext.intValue, size, error);
-    }
-    if (error) {
-      return;
-    }
+    writeExtensionPair(writeBuf, ext, previousType, size, error);
   }
 }
 
@@ -4046,128 +4039,53 @@ void MoQFrameWriter::writeExtensions(
     size_t& size,
     bool& error,
     bool withLengthPrefix) const noexcept {
-  // Get immutable length, if any.
-  const bool hasImmutableBlob = !extensions.getImmutableExtensions().empty();
+  // The immutable extensions travel as one length-prefixed container value, so
+  // encode them first to learn that length.
+  const auto& immutableExtensions = extensions.getImmutableExtensions();
+  folly::IOBufQueue immutableBody{folly::IOBufQueue::cacheChainLength()};
   size_t immutableBodySize = 0;
-  if (hasImmutableBlob) {
-    immutableBodySize = calculateExtensionVectorSize(
-        extensions.getImmutableExtensions(), error);
-    if (error) {
-      return;
-    }
+  writeKeyValuePairs(
+      immutableBody, immutableExtensions, immutableBodySize, error);
+  if (error) {
+    return;
   }
 
   folly::IOBufQueue blockBuf{folly::IOBufQueue::cacheChainLength()};
   size_t blockSize = 0;
-
-  auto writeImmutableContainer = [&](uint64_t typeToWrite) {
-    writeVarint(blockBuf, typeToWrite, blockSize, error);
-    if (error) {
-      return;
-    }
+  uint64_t previousType = 0;
+  auto writeImmutableContainer = [&] {
+    writeVarint(
+        blockBuf, kImmutableExtensionType - previousType, blockSize, error);
+    previousType = kImmutableExtensionType;
     writeVarint(blockBuf, immutableBodySize, blockSize, error);
-    if (error) {
-      return;
+    if (!error) {
+      blockBuf.append(immutableBody.move());
+      blockSize += immutableBodySize;
     }
-    writeKeyValuePairs(
-        blockBuf, extensions.getImmutableExtensions(), blockSize, error);
   };
 
+  bool containerPending = !immutableExtensions.empty();
   const auto& mutableExtensions = extensions.getMutableExtensions();
-  uint64_t previousType = 0;
-  bool containerPlaced = false;
   for (const auto& typeAndPosition : keyOrder(mutableExtensions)) {
     const auto& ext = mutableExtensions[typeAndPosition.second];
-    // Do we need to prepend immutable before going further?
-    if (hasImmutableBlob && !containerPlaced &&
-        ext.type > kImmutableExtensionType) {
-      writeImmutableContainer(kImmutableExtensionType - previousType);
-      if (error) {
-        return;
-      }
-      previousType = kImmutableExtensionType;
-      containerPlaced = true;
+    if (containerPending && ext.type > kImmutableExtensionType) {
+      writeImmutableContainer();
+      containerPending = false;
     }
-
-    // Write the current mutable extension.
-    writeVarint(blockBuf, ext.type - previousType, blockSize, error);
-    if (error) {
-      return;
-    }
-    previousType = ext.type;
-    if (ext.isOddType()) {
-      auto dataLen =
-          ext.arrayValue ? ext.arrayValue->computeChainDataLength() : 0;
-      writeVarint(blockBuf, dataLen, blockSize, error);
-      if (error) {
-        return;
-      }
-      if (ext.arrayValue) {
-        blockBuf.append(ext.arrayValue->clone());
-        blockSize += dataLen;
-      }
-    } else {
-      writeVarint(blockBuf, ext.intValue, blockSize, error);
-      if (error) {
-        return;
-      }
-    }
+    writeExtensionPair(blockBuf, ext, previousType, blockSize, error);
   }
-
-  // Otherwise, immutable is at the end.
-  if (hasImmutableBlob && !containerPlaced) {
-    writeImmutableContainer(kImmutableExtensionType - previousType);
-    if (error) {
-      return;
-    }
+  if (containerPending) {
+    writeImmutableContainer();
   }
 
   if (withLengthPrefix) {
     writeVarint(writeBuf, blockSize, size, error);
-    if (error) {
-      return;
-    }
+  }
+  if (error) {
+    return;
   }
   writeBuf.append(blockBuf.move());
   size += blockSize;
-}
-
-size_t MoQFrameWriter::calculateExtensionVectorSize(
-    const std::vector<Extension>& extensions,
-    bool& error) const noexcept {
-  size_t size = 0;
-  if (error) {
-    return 0;
-  }
-
-  // Compute delta-encoded type sizes in the order writeKeyValuePairs writes.
-  uint64_t previousType = 0;
-  for (const auto& typeAndPosition : keyOrder(extensions)) {
-    const auto& ext = extensions[typeAndPosition.second];
-    uint64_t typeToSize = ext.type - previousType;
-    previousType = ext.type;
-    size += getVarintSize(typeToSize, error);
-    if (error) {
-      return 0;
-    }
-    if (ext.type & 0x1) {
-      // odd = length prefix
-      auto dataLen =
-          ext.arrayValue ? ext.arrayValue->computeChainDataLength() : 0;
-      size += getVarintSize(dataLen, error);
-      if (error) {
-        return 0;
-      }
-      size += dataLen;
-    } else {
-      // even = single varint
-      size += getVarintSize(ext.intValue, error);
-      if (error) {
-        return 0;
-      }
-    }
-  }
-  return size;
 }
 
 TrackRequestParameter getAuthParam(
@@ -4281,24 +4199,40 @@ void MoQFrameWriter::writeV18ParamValue(
         writeFixedString(writeBuf, param.asString, size, error);
         return;
       }
-      folly::IOBufQueue tmpBuf{folly::IOBufQueue::cacheChainLength()};
-      size_t tmpSize = 0;
-      if (isFill) {
-        writeFillParameters(tmpBuf, param.asFillParameters, tmpSize, error);
-      } else {
-        writeSubscriptionFilter(
-            tmpBuf,
-            toSubscriptionFilter(param.asLocationFilter),
-            tmpSize,
-            error);
-      }
-      if (!error) {
-        writeVarint(writeBuf, tmpSize, size, error);
-        writeBuf.append(tmpBuf.move());
-        size += tmpSize;
-      }
+      writeStructuredParamValue(writeBuf, param, size, error);
       return;
     }
+  }
+}
+
+void MoQFrameWriter::writeStructuredParamValue(
+    folly::IOBufQueue& writeBuf,
+    const Parameter& param,
+    size_t& size,
+    bool& error) const noexcept {
+  // Encode into a scratch queue first to learn the length prefix.
+  folly::IOBufQueue tmpBuf{folly::IOBufQueue::cacheChainLength()};
+  size_t tmpSize = 0;
+  switch (static_cast<TrackRequestParamKey>(param.key)) {
+    case TrackRequestParamKey::FILL_PARAMETERS:
+      writeFillParameters(tmpBuf, param.asFillParameters, tmpSize, error);
+      break;
+    case TrackRequestParamKey::LARGEST_OBJECT:
+      writeVarint(tmpBuf, param.largestObject->group, tmpSize, error);
+      writeVarint(tmpBuf, param.largestObject->object, tmpSize, error);
+      break;
+    case TrackRequestParamKey::SUBSCRIPTION_FILTER:
+      writeSubscriptionFilter(
+          tmpBuf, toSubscriptionFilter(param.asLocationFilter), tmpSize, error);
+      break;
+    default:
+      error = true;
+      break;
+  }
+  if (!error) {
+    writeVarint(writeBuf, tmpSize, size, error);
+    writeBuf.append(tmpBuf.move());
+    size += tmpSize;
   }
 }
 
@@ -4333,29 +4267,9 @@ void MoQFrameWriter::writeParamValue(
     return;
   }
 
-  if (param.key == subscriptionFilterKey) {
-    // Subscription filter key is odd, so it needs a length prefix.
-    // Write to a temporary buffer to compute the length first.
-    folly::IOBufQueue tmpBuf{folly::IOBufQueue::cacheChainLength()};
-    size_t tmpSize = 0;
-    writeSubscriptionFilter(
-        tmpBuf, toSubscriptionFilter(param.asLocationFilter), tmpSize, error);
-    if (!error) {
-      writeVarint(writeBuf, tmpSize, size, error);
-      writeBuf.append(tmpBuf.move());
-      size += tmpSize;
-    }
-  } else if (param.key == largestObjectKey) {
-    // Largest object key is odd, so it needs a length prefix.
-    folly::IOBufQueue tmpBuf{folly::IOBufQueue::cacheChainLength()};
-    size_t tmpSize = 0;
-    writeVarint(tmpBuf, param.largestObject->group, tmpSize, error);
-    writeVarint(tmpBuf, param.largestObject->object, tmpSize, error);
-    if (!error) {
-      writeVarint(writeBuf, tmpSize, size, error);
-      writeBuf.append(tmpBuf.move());
-      size += tmpSize;
-    }
+  if (param.key == subscriptionFilterKey || param.key == largestObjectKey) {
+    // Odd keys, so the structured value needs a length prefix.
+    writeStructuredParamValue(writeBuf, param, size, error);
   } else if (param.key == expiresKey || param.key == groupOrderKey) {
     writeVarint(writeBuf, param.asUint64, size, error);
   } else if (
@@ -4790,12 +4704,11 @@ WriteResult MoQFrameWriter::writeSubscribeRequest(
     return res;
   }
   size += *res;
-  writeSize(sizePtr, size, error, version_);
-  if (error) {
-    return folly::makeUnexpected(quic::TransportErrorCode::INTERNAL_ERROR);
+  res = finishFrame(sizePtr, size, error);
+  if (res) {
+    notifySent(&MoQFrameObserver::onSubscribe, subscribeRequest);
   }
-  notifySent(&MoQFrameObserver::onSubscribe, subscribeRequest);
-  return size;
+  return res;
 }
 
 WriteResult MoQFrameWriter::writeSubscribeRequestHelper(
@@ -4918,12 +4831,11 @@ WriteResult MoQFrameWriter::writeRequestUpdate(
   }
   writeTrackRequestParams(
       writeBuf, update.params, requestSpecificParams, size, error);
-  writeSize(sizePtr, size, error, version_);
-  if (error) {
-    return folly::makeUnexpected(quic::TransportErrorCode::INTERNAL_ERROR);
+  auto res = finishFrame(sizePtr, size, error);
+  if (res) {
+    notifySent(&MoQFrameObserver::onRequestUpdate, update);
   }
-  notifySent(&MoQFrameObserver::onRequestUpdate, update);
-  return size;
+  return res;
 }
 
 WriteResult MoQFrameWriter::writeSubscribeOk(
@@ -4938,13 +4850,12 @@ WriteResult MoQFrameWriter::writeSubscribeOk(
     return res;
   }
   size = *res;
-  writeSize(sizePtr, size, error, version_);
-  if (error) {
-    return folly::makeUnexpected(quic::TransportErrorCode::INTERNAL_ERROR);
+  res = finishFrame(sizePtr, size, error);
+  if (res) {
+    writeBuf.append(frameBuf.move());
+    notifySent(&MoQFrameObserver::onSubscribeOk, subscribeOk);
   }
-  writeBuf.append(frameBuf.move());
-  notifySent(&MoQFrameObserver::onSubscribeOk, subscribeOk);
-  return size;
+  return res;
 }
 
 WriteResult MoQFrameWriter::writeSubscribeOkHelper(
@@ -4997,11 +4908,7 @@ WriteResult MoQFrameWriter::writeSingleVarintFrame(
   bool error = false;
   auto sizePtr = writeFrameHeader(writeBuf, frameType, error);
   writeVarint(writeBuf, value, size, error);
-  writeSize(sizePtr, size, error, version_);
-  if (error) {
-    return folly::makeUnexpected(quic::TransportErrorCode::INTERNAL_ERROR);
-  }
-  return size;
+  return finishFrame(sizePtr, size, error);
 }
 
 WriteResult MoQFrameWriter::writeMaxRequestID(
@@ -5056,12 +4963,11 @@ WriteResult MoQFrameWriter::writePublishDone(
       error);
   writeVarint(writeBuf, publishDone.streamCount, size, error);
   writeFixedString(writeBuf, publishDone.reasonPhrase, size, error);
-  writeSize(sizePtr, size, error, version_);
-  if (error) {
-    return folly::makeUnexpected(quic::TransportErrorCode::INTERNAL_ERROR);
+  auto res = finishFrame(sizePtr, size, error);
+  if (res) {
+    notifySent(&MoQFrameObserver::onPublishDone, publishDone);
   }
-  notifySent(&MoQFrameObserver::onPublishDone, publishDone);
-  return size;
+  return res;
 }
 
 WriteResult MoQFrameWriter::writePublish(
@@ -5113,12 +5019,11 @@ WriteResult MoQFrameWriter::writePublish(
   // Write extensions
   writeExtensions(
       writeBuf, publish.extensions, size, error, /*withLengthPrefix=*/false);
-  writeSize(sizePtr, size, error, version_);
-  if (error) {
-    return folly::makeUnexpected(quic::TransportErrorCode::INTERNAL_ERROR);
+  auto res = finishFrame(sizePtr, size, error);
+  if (res) {
+    notifySent(&MoQFrameObserver::onPublish, publish);
   }
-  notifySent(&MoQFrameObserver::onPublish, publish);
-  return size;
+  return res;
 }
 
 WriteResult MoQFrameWriter::writePublishOk(
@@ -5142,13 +5047,12 @@ WriteResult MoQFrameWriter::writePublishOk(
       getPublishOkRequestSpecificParams(publishOk, majorVersion);
   writeTrackRequestParams(
       frameBuf, publishOk.params, requestSpecificParams, size, error);
-  writeSize(sizePtr, size, error, version_);
-  if (error) {
-    return folly::makeUnexpected(quic::TransportErrorCode::INTERNAL_ERROR);
+  auto res = finishFrame(sizePtr, size, error);
+  if (res) {
+    writeBuf.append(frameBuf.move());
+    notifySent(&MoQFrameObserver::onPublishOk, publishOk);
   }
-  writeBuf.append(frameBuf.move());
-  notifySent(&MoQFrameObserver::onPublishOk, publishOk);
-  return size;
+  return res;
 }
 
 WriteResult MoQFrameWriter::writePublishNamespace(
@@ -5161,12 +5065,11 @@ WriteResult MoQFrameWriter::writePublishNamespace(
   writeVarint(writeBuf, publishNamespace.requestID.value, size, error);
   writeTrackNamespace(writeBuf, publishNamespace.trackNamespace, size, error);
   writeTrackRequestParams(writeBuf, publishNamespace.params, {}, size, error);
-  writeSize(sizePtr, size, error, version_);
-  if (error) {
-    return folly::makeUnexpected(quic::TransportErrorCode::INTERNAL_ERROR);
+  auto res = finishFrame(sizePtr, size, error);
+  if (res) {
+    notifySent(&MoQFrameObserver::onPublishNamespace, publishNamespace);
   }
-  notifySent(&MoQFrameObserver::onPublishNamespace, publishNamespace);
-  return size;
+  return res;
 }
 
 WriteResult MoQFrameWriter::writePublishNamespaceOk(
@@ -5215,13 +5118,12 @@ WriteResult MoQFrameWriter::writeRequestOk(
           quic::TransportErrorCode::PROTOCOL_VIOLATION);
     }
   }
-  writeSize(sizePtr, size, error, version_);
-  if (error) {
-    return folly::makeUnexpected(quic::TransportErrorCode::INTERNAL_ERROR);
+  auto res = finishFrame(sizePtr, size, error);
+  if (res) {
+    writeBuf.append(frameBuf.move());
+    notifySent(&MoQFrameObserver::onRequestOk, requestOk);
   }
-  writeBuf.append(frameBuf.move());
-  notifySent(&MoQFrameObserver::onRequestOk, requestOk);
-  return size;
+  return res;
 }
 
 WriteResult MoQFrameWriter::writePublishNamespaceDone(
@@ -5236,12 +5138,11 @@ WriteResult MoQFrameWriter::writePublishNamespaceDone(
       << "RequestID required for PublishNamespaceDone";
   writeVarint(writeBuf, publishNamespaceDone.requestID->value, size, error);
 
-  writeSize(sizePtr, size, error, version_);
-  if (error) {
-    return folly::makeUnexpected(quic::TransportErrorCode::INTERNAL_ERROR);
+  auto res = finishFrame(sizePtr, size, error);
+  if (res) {
+    notifySent(&MoQFrameObserver::onPublishNamespaceDone, publishNamespaceDone);
   }
-  notifySent(&MoQFrameObserver::onPublishNamespaceDone, publishNamespaceDone);
-  return size;
+  return res;
 }
 
 WriteResult MoQFrameWriter::writePublishNamespaceCancel(
@@ -5262,13 +5163,12 @@ WriteResult MoQFrameWriter::writePublishNamespaceCancel(
       size,
       error);
   writeFixedString(writeBuf, publishNamespaceCancel.reasonPhrase, size, error);
-  writeSize(sizePtr, size, error, version_);
-  if (error) {
-    return folly::makeUnexpected(quic::TransportErrorCode::INTERNAL_ERROR);
+  auto res = finishFrame(sizePtr, size, error);
+  if (res) {
+    notifySent(
+        &MoQFrameObserver::onPublishNamespaceCancel, publishNamespaceCancel);
   }
-  notifySent(
-      &MoQFrameObserver::onPublishNamespaceCancel, publishNamespaceCancel);
-  return size;
+  return res;
 }
 
 WriteResult MoQFrameWriter::writeTrackStatus(
@@ -5284,12 +5184,11 @@ WriteResult MoQFrameWriter::writeTrackStatus(
     return res;
   }
   size += *res;
-  writeSize(sizePtr, size, error, version_);
-  if (error) {
-    return folly::makeUnexpected(quic::TransportErrorCode::INTERNAL_ERROR);
+  res = finishFrame(sizePtr, size, error);
+  if (res) {
+    notifySent(&MoQFrameObserver::onTrackStatus, trackStatus);
   }
-  notifySent(&MoQFrameObserver::onTrackStatus, trackStatus);
-  return size;
+  return res;
 }
 
 WriteResult MoQFrameWriter::writeTrackStatusOk(
@@ -5327,12 +5226,11 @@ WriteResult MoQFrameWriter::writeGoaway(
       writeVarint(writeBuf, goaway.requestID->value, size, error);
     }
   }
-  writeSize(sizePtr, size, error, version_);
-  if (error) {
-    return folly::makeUnexpected(quic::TransportErrorCode::INTERNAL_ERROR);
+  auto res = finishFrame(sizePtr, size, error);
+  if (res) {
+    notifySent(&MoQFrameObserver::onGoaway, goaway);
   }
-  notifySent(&MoQFrameObserver::onGoaway, goaway);
-  return size;
+  return res;
 }
 
 WriteResult MoQFrameWriter::writeSubscribeNamespace(
@@ -5370,12 +5268,11 @@ WriteResult MoQFrameWriter::writeSubscribeNamespace(
 
   writeTrackRequestParams(
       writeBuf, subscribeNamespace.params, requestSpecificParams, size, error);
-  writeSize(sizePtr, size, error, version_);
-  if (error) {
-    return folly::makeUnexpected(quic::TransportErrorCode::INTERNAL_ERROR);
+  auto res = finishFrame(sizePtr, size, error);
+  if (res) {
+    notifySent(&MoQFrameObserver::onSubscribeNamespace, subscribeNamespace);
   }
-  notifySent(&MoQFrameObserver::onSubscribeNamespace, subscribeNamespace);
-  return size;
+  return res;
 }
 
 WriteResult MoQFrameWriter::writeSubscribeTracks(
@@ -5408,12 +5305,11 @@ WriteResult MoQFrameWriter::writeSubscribeTracks(
   if (error) {
     return folly::makeUnexpected(quic::TransportErrorCode::INTERNAL_ERROR);
   }
-  writeSize(sizePtr, size, error, version_);
-  if (error) {
-    return folly::makeUnexpected(quic::TransportErrorCode::INTERNAL_ERROR);
+  auto res = finishFrame(sizePtr, size, error);
+  if (res) {
+    notifySent(&MoQFrameObserver::onSubscribeTracks, subscribeTracks);
   }
-  notifySent(&MoQFrameObserver::onSubscribeTracks, subscribeTracks);
-  return size;
+  return res;
 }
 
 WriteResult MoQFrameWriter::writePublishBlocked(
@@ -5426,12 +5322,11 @@ WriteResult MoQFrameWriter::writePublishBlocked(
   writeTrackNamespace(
       writeBuf, publishBlocked.trackNamespaceSuffix, size, error);
   writeFixedString(writeBuf, publishBlocked.trackName, size, error);
-  writeSize(sizePtr, size, error, version_);
-  if (error) {
-    return folly::makeUnexpected(quic::TransportErrorCode::INTERNAL_ERROR);
+  auto res = finishFrame(sizePtr, size, error);
+  if (res) {
+    notifySent(&MoQFrameObserver::onPublishBlocked, publishBlocked);
   }
-  notifySent(&MoQFrameObserver::onPublishBlocked, publishBlocked);
-  return size;
+  return res;
 }
 
 WriteResult MoQFrameWriter::writeSubscribeNamespaceOk(
@@ -5457,13 +5352,12 @@ WriteResult MoQFrameWriter::writeNamespace(
   if (carriesParams) {
     writeTrackRequestParams(frameBuf, ns.params, {}, size, error);
   }
-  writeSize(sizePtr, size, error, version_);
-  if (error) {
-    return folly::makeUnexpected(quic::TransportErrorCode::INTERNAL_ERROR);
+  auto res = finishFrame(sizePtr, size, error);
+  if (res) {
+    writeBuf.append(frameBuf.move());
+    notifySent(&MoQFrameObserver::onNamespace, ns);
   }
-  writeBuf.append(frameBuf.move());
-  notifySent(&MoQFrameObserver::onNamespace, ns);
-  return size;
+  return res;
 }
 
 WriteResult MoQFrameWriter::writeNamespaceDone(
@@ -5474,12 +5368,11 @@ WriteResult MoQFrameWriter::writeNamespaceDone(
   auto sizePtr = writeFrameHeader(writeBuf, FrameType::NAMESPACE_DONE, error);
   writeTrackNamespace(
       writeBuf, namespaceDone.trackNamespaceSuffix, size, error);
-  writeSize(sizePtr, size, error, version_);
-  if (error) {
-    return folly::makeUnexpected(quic::TransportErrorCode::INTERNAL_ERROR);
+  auto res = finishFrame(sizePtr, size, error);
+  if (res) {
+    notifySent(&MoQFrameObserver::onNamespaceDone, namespaceDone);
   }
-  notifySent(&MoQFrameObserver::onNamespaceDone, namespaceDone);
-  return size;
+  return res;
 }
 
 WriteResult MoQFrameWriter::writeFetch(
@@ -5548,12 +5441,11 @@ WriteResult MoQFrameWriter::writeFetch(
     return folly::makeUnexpected(quic::TransportErrorCode::INTERNAL_ERROR);
   }
 
-  writeSize(sizePtr, size, error, version_);
-  if (error) {
-    return folly::makeUnexpected(quic::TransportErrorCode::INTERNAL_ERROR);
+  auto res = finishFrame(sizePtr, size, error);
+  if (res) {
+    notifySent(&MoQFrameObserver::onFetch, fetch);
   }
-  notifySent(&MoQFrameObserver::onFetch, fetch);
-  return size;
+  return res;
 }
 
 WriteResult MoQFrameWriter::writeFetchCancel(
@@ -5592,13 +5484,12 @@ WriteResult MoQFrameWriter::writeFetchOk(
 
   writeExtensions(
       frameBuf, fetchOk.extensions, size, error, /*withLengthPrefix=*/false);
-  writeSize(sizePtr, size, error, version_);
-  if (error) {
-    return folly::makeUnexpected(quic::TransportErrorCode::INTERNAL_ERROR);
+  auto res = finishFrame(sizePtr, size, error);
+  if (res) {
+    writeBuf.append(frameBuf.move());
+    notifySent(&MoQFrameObserver::onFetchOk, fetchOk);
   }
-  writeBuf.append(frameBuf.move());
-  notifySent(&MoQFrameObserver::onFetchOk, fetchOk);
-  return size;
+  return res;
 }
 
 // Unified request error writing function
@@ -5650,12 +5541,11 @@ WriteResult MoQFrameWriter::writeRequestError(
     writeFullTrackName(writeBuf, redirect.fullTrackName, size, error);
   }
 
-  writeSize(sizePtr, size, error, version_);
-  if (error) {
-    return folly::makeUnexpected(quic::TransportErrorCode::INTERNAL_ERROR);
+  auto res = finishFrame(sizePtr, size, error);
+  if (res) {
+    notifySent(&MoQFrameObserver::onRequestError, requestError);
   }
-  notifySent(&MoQFrameObserver::onRequestError, requestError);
-  return size;
+  return res;
 }
 
 bool isValidSubgroupType(uint64_t version, uint64_t streamType) {
