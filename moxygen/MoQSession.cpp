@@ -7100,10 +7100,13 @@ void MoQSession::onFetchImpl(
     Fetch fetch,
     std::shared_ptr<ReplyContext> replyContext) {
   auto [standalone, joining] = fetchType(fetch);
-  auto logStr = (standalone)
-      ? fetch.fullTrackName.describe()
-      : folly::to<std::string>("joining=", joining->joiningRequestID->value);
-  XLOG(DBG1) << __func__ << " (" << logStr << ") sess=" << this;
+  if (standalone) {
+    XLOG(DBG1) << __func__ << " (" << fetch.fullTrackName.describe()
+               << ") sess=" << this;
+  } else {
+    XLOG(DBG1) << __func__ << " (joining=" << joining->joiningRequestID->value
+               << ") sess=" << this;
+  }
   const auto requestID = fetch.requestID;
 
   if (closeSessionIfRequestIDInvalid(requestID, false, true)) {
