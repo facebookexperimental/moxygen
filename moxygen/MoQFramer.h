@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <folly/CPortability.h>
 #include <folly/container/F14Map.h>
 #include <folly/io/Cursor.h>
 #include <folly/io/IOBufQueue.h>
@@ -1066,8 +1067,10 @@ class MoQFrameWriter {
 
   void resetWriterFetchContext() const noexcept;
 
+  // Always inlined so each caller's constant hook becomes a direct virtual
+  // call instead of an out-of-line member-pointer dispatch per message type.
   template <typename Msg>
-  void notifySent(
+  FOLLY_ALWAYS_INLINE void notifySent(
       void (MoQFrameObserver::*hook)(FrameDirection, uint64_t, const Msg&),
       const Msg& msg) const noexcept {
     if (frameObserver_) {

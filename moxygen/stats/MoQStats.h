@@ -6,8 +6,6 @@
 
 #pragma once
 
-#include <functional>
-
 #include <moxygen/MoQFramer.h>
 
 namespace moxygen {
@@ -241,19 +239,13 @@ class MoQSubscriberStatsCallback : public MoQStatsCallback {
 
 #define MOQ_PUBLISHER_STATS(publisherStatsCallback, method, ...) \
   if (publisherStatsCallback) {                                  \
-    std::invoke(                                                 \
-        &MoQPublisherStatsCallback::method,                      \
-        publisherStatsCallback,                                  \
-        ##__VA_ARGS__);                                          \
+    (publisherStatsCallback)->method(__VA_ARGS__);               \
   }                                                              \
   static_assert(true, "semicolon required")
 
 #define MOQ_SUBSCRIBER_STATS(subscriberStatsCallback, method, ...) \
   if (subscriberStatsCallback) {                                   \
-    std::invoke(                                                   \
-        &MoQSubscriberStatsCallback::method,                       \
-        subscriberStatsCallback,                                   \
-        ##__VA_ARGS__);                                            \
+    (subscriberStatsCallback)->method(__VA_ARGS__);                \
   }                                                                \
   static_assert(true, "semicolon required")
 

@@ -8,6 +8,7 @@
 
 #include "moxygen/MoQFramer.h"
 
+#include <folly/CPortability.h>
 #include <quic/common/CircularDeque.h>
 
 namespace moxygen {
@@ -228,8 +229,10 @@ class MoQControlCodec : public MoQCodec {
 
   using FrameDirection = MoQFrameObserver::Direction;
 
+  // Always inlined so each caller's constant hook becomes a direct virtual
+  // call instead of an out-of-line member-pointer dispatch per message type.
   template <typename Msg>
-  void notifyReceived(
+  FOLLY_ALWAYS_INLINE void notifyReceived(
       void (MoQFrameObserver::*hook)(FrameDirection, uint64_t, const Msg&),
       const Msg& msg) {
     if (frameObserver_) {

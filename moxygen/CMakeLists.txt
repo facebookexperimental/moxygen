@@ -64,6 +64,7 @@ moxygen_add_library(moxygen_moq_framer
     mvfst::mvfst_codec_types
     mvfst::mvfst_exception
     mvfst::mvfst_folly_utils
+    Folly::folly_c_portability
     Folly::folly_container_f14_hash
     Folly::folly_io_iobuf
     Folly::folly_logging_logging
@@ -77,6 +78,7 @@ moxygen_add_library(moxygen_moq_codec
   EXPORTED_DEPS
     moxygen_moq_framer
     mvfst::mvfst_common_circular_deque
+    Folly::folly_c_portability
 )
 
 moxygen_add_library(moxygen_moq_location
