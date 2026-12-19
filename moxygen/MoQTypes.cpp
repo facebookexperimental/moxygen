@@ -523,7 +523,8 @@ constexpr FrameType kExpiresFrames[] = {
     FrameType::SUBSCRIBE_OK,
     FrameType::PUBLISH,
     FrameType::PUBLISH_OK,
-    FrameType::REQUEST_OK};
+    FrameType::REQUEST_OK,
+    FrameType::FETCH_OK};
 
 constexpr FrameType kGroupOrderFrames[] = {
     FrameType::SUBSCRIBE,

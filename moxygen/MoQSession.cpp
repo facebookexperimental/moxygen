@@ -8387,8 +8387,7 @@ void MoQSession::requestUpdateOk(
               << existingRequestID << " sess=" << this;
     return;
   }
-  auto res = ctx->writer().writeRequestOk(
-      ctx->writeBuf(), requestOk, FrameType::REQUEST_OK);
+  auto res = ctx->writer().writeRequestUpdateOk(ctx->writeBuf(), requestOk);
   if (!res) {
     MOQ_SESSION_ERROR("writeRequestOk for REQUEST_UPDATE failed");
     return;
