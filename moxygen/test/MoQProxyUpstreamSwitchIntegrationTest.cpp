@@ -1980,15 +1980,10 @@ class MoQProxyJoinDuringSwitchTest : public MoQProxyGracefulSwitchTest {
     hubs_[1]->publishGroup(kTrack, 3);
     co_await settle();
   }
-
-  bool oldHubTakesRequests() const {
-    return getDraftMajorVersion(GetParam().version) < 18;
-  }
 };
 
-// While hub 0 goes away, the history comes from it if it still takes requests
-// (draft 16), and else from hub 1, the replacement. Through an edge proxy, the
-// edge's FETCH reaches whichever hub the pool picks, hub 1.
+// Hub 0 refuses new requests while it goes away, so the history comes from
+// hub 1, the replacement.
 TEST_P(
     MoQProxyJoinDuringSwitchTest,
     AJoinDuringASwitchGetsItsHistoryFromAHubThatTakesRequests) {
@@ -2000,10 +1995,9 @@ TEST_P(
     auto join = co_await joinViewer();
 
     expectWholeHistory(join);
-    const uint64_t hub = oldHubTakesRequests() && !edgeProxy_ ? 0 : 1;
-    expectHistoryFrom(join, hub);
-    EXPECT_EQ(hubs_[hub]->fetches(kTrack), 1);
-    EXPECT_EQ(hubs_[1 - hub]->fetches(kTrack), 0);
+    expectHistoryFrom(join, 1);
+    EXPECT_EQ(hubs_[0]->fetches(kTrack), 0);
+    EXPECT_EQ(hubs_[1]->fetches(kTrack), 1);
     co_await leaveAndExpectIdle();
   }));
 }
@@ -2011,8 +2005,8 @@ TEST_P(
 // Hub 0 refuses the FETCH before the proxy has a replacement: the FETCH waits
 // until hub 1 is one.
 TEST_P(MoQProxyJoinDuringSwitchTest, AJoinWaitsForTheReplacement) {
-  if (oldHubTakesRequests() || GetParam().hops == Hops::Two) {
-    GTEST_SKIP() << "the proxy's FETCH goes to hub 0 or through the pool";
+  if (GetParam().hops == Hops::Two) {
+    GTEST_SKIP() << "the proxy's FETCH goes through the pool";
   }
   run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
     switchDeadline_ = kLongDeadline;
@@ -2041,8 +2035,8 @@ TEST_P(MoQProxyJoinDuringSwitchTest, AJoinWaitsForTheReplacement) {
 TEST_P(
     MoQProxyJoinDuringSwitchTest,
     AJoinIsServedByTheReplacementBeforeItTakesOver) {
-  if (oldHubTakesRequests() || GetParam().hops == Hops::Two) {
-    GTEST_SKIP() << "the proxy's FETCH goes to hub 0 or through the pool";
+  if (GetParam().hops == Hops::Two) {
+    GTEST_SKIP() << "the proxy's FETCH goes through the pool";
   }
   run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
     co_await startWithHub0GoingAway(2, 4);
@@ -2068,8 +2062,8 @@ TEST_P(
 TEST_P(
     MoQProxyJoinDuringSwitchTest,
     AJoinRefusedByAReplacementGoingAwayWaitsForTheNext) {
-  if (oldHubTakesRequests() || GetParam().hops == Hops::Two) {
-    GTEST_SKIP() << "the proxy's FETCH goes to hub 0 or through the pool";
+  if (GetParam().hops == Hops::Two) {
+    GTEST_SKIP() << "the proxy's FETCH goes through the pool";
   }
   run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
     // The switch from hub 1 starts once it takes over, within its deadline.
@@ -2102,8 +2096,8 @@ TEST_P(
 TEST_P(
     MoQProxyJoinDuringSwitchTest,
     AJoinFailsWhenTheSwitchFindsNoReplacement) {
-  if (oldHubTakesRequests() || GetParam().hops == Hops::Two) {
-    GTEST_SKIP() << "the proxy's FETCH goes to hub 0 or through the pool";
+  if (GetParam().hops == Hops::Two) {
+    GTEST_SKIP() << "the proxy's FETCH goes through the pool";
   }
   run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
     switchDeadline_ = std::chrono::milliseconds(1000);

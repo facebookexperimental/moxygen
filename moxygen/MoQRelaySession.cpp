@@ -445,16 +445,6 @@ void MoQRelaySession::onRequestUpdate(RequestUpdate requestUpdate) {
       return;
     }
     retireRequestID(/*signalWriteLoop=*/true);
-    if (shouldRejectNewPeerRequestDueToGoaway()) {
-      XLOG(DBG1)
-          << "Rejecting publishNamespace request update, GOAWAY/draining sess="
-          << this;
-      requestUpdateError(
-          RequestError{
-              requestID, RequestErrorCode::GOING_AWAY, "Session going away"},
-          existingRequestID);
-      return;
-    }
     if (closeSessionIfRequestIDInvalid(
             existingRequestID, false, false, false)) {
       return;
@@ -471,16 +461,6 @@ void MoQRelaySession::onRequestUpdate(RequestUpdate requestUpdate) {
       return;
     }
     retireRequestID(/*signalWriteLoop=*/true);
-    if (shouldRejectNewPeerRequestDueToGoaway()) {
-      XLOG(DBG1)
-          << "Rejecting subscribeNamespace request update, GOAWAY/draining sess="
-          << this;
-      requestUpdateError(
-          RequestError{
-              requestID, RequestErrorCode::GOING_AWAY, "Session going away"},
-          existingRequestID);
-      return;
-    }
     if (closeSessionIfRequestIDInvalid(
             existingRequestID, false, false, false)) {
       return;
@@ -496,16 +476,6 @@ void MoQRelaySession::onRequestUpdate(RequestUpdate requestUpdate) {
       return;
     }
     retireRequestID(/*signalWriteLoop=*/true);
-    if (shouldRejectNewPeerRequestDueToGoaway()) {
-      XLOG(DBG1)
-          << "Rejecting subscribeTracks request update, GOAWAY/draining sess="
-          << this;
-      requestUpdateError(
-          RequestError{
-              requestID, RequestErrorCode::GOING_AWAY, "Session going away"},
-          existingRequestID);
-      return;
-    }
     if (closeSessionIfRequestIDInvalid(
             existingRequestID, false, false, false)) {
       return;
@@ -578,8 +548,12 @@ MoQRelaySession::sendRequestUpdateOnBidi(
     RequestUpdate reqUpdate,
     RequestID existingRequestID,
     std::shared_ptr<BidiStreamControl> control) {
-  if (auto refusal = refuseNewLocalRequest(/*allowedWhileDraining=*/true)) {
-    co_return folly::makeUnexpected(std::move(*refusal));
+  if (isClosed()) {
+    co_return folly::makeUnexpected(
+        RequestError{
+            failedLocalRequestID(),
+            RequestErrorCode::INTERNAL_ERROR,
+            "Session closed"});
   }
   // Draft 18+ carries the update on the subscription's own bidi request stream.
   // Pre-18 there are no per-request bidi streams, so it rides the shared
@@ -1073,9 +1047,7 @@ void MoQRelaySession::onPublishNamespaceImpl(
                << this;
     publishNamespaceError(
         PublishNamespaceError{
-            pubNs.requestID,
-            PublishNamespaceErrorCode::GOING_AWAY,
-            "Session going away"},
+            pubNs.requestID, goawayRequestErrorCode(), "Session going away"},
         *replyContext);
     return;
   }
@@ -1426,9 +1398,7 @@ void MoQRelaySession::onSubscribeNamespaceImpl(
                << this;
     subscribeNamespaceError(
         SubscribeNamespaceError{
-            sa.requestID,
-            SubscribeNamespaceErrorCode::GOING_AWAY,
-            "Session going away"},
+            sa.requestID, goawayRequestErrorCode(), "Session going away"},
         std::move(subNsReply));
     return;
   }

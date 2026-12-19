@@ -3924,7 +3924,6 @@ void MoQSession::goaway(Goaway goaway) {
       return;
     }
     const auto majorVersion = getDraftMajorVersion(negotiatedVersion_);
-    const bool draft18OrLater = majorVersion >= 18;
     if (majorVersion >= 18 && majorVersion < 22) {
       goaway.requestID = RequestID(nextPeerRequestIDForGoaway_);
     } else if (majorVersion >= 22) {
@@ -3935,7 +3934,8 @@ void MoQSession::goaway(Goaway goaway) {
       MOQ_SESSION_ERROR("writeGoaway failed");
       return;
     }
-    if (draft18OrLater && goaway.timeout > 0) {
+    // Draft 16 does not send the timeout, but the session still closes at it.
+    if (goaway.timeout > 0) {
       scheduleGoawayTimeout(goaway.timeout);
     }
     controlWriteEvent_.signal();
@@ -5816,7 +5816,7 @@ void MoQSession::onSubscribeImpl(
     XLOG(DBG1) << "Rejecting subscribe request, GOAWAY/draining sess=" << this;
     subscribeError(
         {subscribeRequest.requestID,
-         SubscribeErrorCode::GOING_AWAY,
+         goawayRequestErrorCode(),
          "Session going away"},
         *replyContext);
     return;
@@ -6115,17 +6115,6 @@ void MoQSession::onRequestUpdate(RequestUpdate requestUpdate) {
 
   // The update's own ID opens no request, so nothing else retires it.
   retireRequestID(/*signalWriteLoop=*/true);
-
-  if (shouldRejectNewPeerRequestDueToGoaway() &&
-      !(moqSettings_.acceptRequestUpdatesAfterReceivedGoaway && !draining_ &&
-        pubTracks_.contains(existingRequestID))) {
-    XLOG(DBG1) << "Rejecting request update, GOAWAY/draining sess=" << this;
-    requestUpdateError(
-        RequestError{
-            requestID, RequestErrorCode::GOING_AWAY, "Session going away"},
-        existingRequestID);
-    return;
-  }
 
   if (closeSessionIfRequestIDInvalid(existingRequestID, false, false, false)) {
     return;
@@ -6538,13 +6527,6 @@ class MoQSession::ReceiverSubscriptionHandle
     }
 
     requestUpdate.existingRequestID = subscribeOk_->requestID;
-    if (session->shouldFailNewLocalRequestDueToGoaway()) {
-      co_return folly::makeUnexpected(
-          RequestError{
-              MoQSession::failedLocalRequestID(),
-              RequestErrorCode::GOING_AWAY,
-              "Session received GOAWAY"});
-    }
     requestUpdate.requestID = session->getNextRequestID();
 
     // The update's fill is named by the update's request ID, so file its
@@ -6644,9 +6626,7 @@ void MoQSession::onPublishImpl(
     XLOG(DBG1) << "Rejecting publish request, GOAWAY/draining sess=" << this;
     publishError(
         PublishError{
-            publish.requestID,
-            PublishErrorCode::GOING_AWAY,
-            "Session going away"},
+            publish.requestID, goawayRequestErrorCode(), "Session going away"},
         *replyContext);
     return;
   }
@@ -7115,7 +7095,7 @@ void MoQSession::onFetchImpl(
   if (shouldRejectNewPeerRequestDueToGoaway()) {
     XLOG(DBG1) << "Rejecting fetch request, GOAWAY/draining sess=" << this;
     fetchError(
-        {fetch.requestID, FetchErrorCode::GOING_AWAY, "Session going away"},
+        {fetch.requestID, goawayRequestErrorCode(), "Session going away"},
         *replyContext);
     return;
   }
@@ -7376,9 +7356,7 @@ void MoQSession::onTrackStatusImpl(
     XLOG(DBG1) << "Rejecting track status request, GOAWAY/draining sess="
                << this;
     trackStatusError(
-        {trackStatus.requestID,
-         TrackStatusErrorCode::GOING_AWAY,
-         "Session going away"},
+        {trackStatus.requestID, goawayRequestErrorCode(), "Session going away"},
         *replyContext);
     return;
   }
@@ -9420,38 +9398,29 @@ bool MoQSession::closeSessionIfRequestIDInvalid(
 }
 
 bool MoQSession::shouldRejectNewPeerRequestDueToGoaway() const {
-  if (receivedGoaway_) {
-    return true;
-  }
-  return draining_ && getDraftMajorVersion(negotiatedVersion_) >= 18;
+  return receivedGoaway_ || draining_;
 }
 
-std::optional<RequestError> MoQSession::refuseNewLocalRequest(
-    bool allowedWhileDraining) const {
-  if (closed_ || (draining_ && !allowedWhileDraining)) {
+RequestErrorCode MoQSession::goawayRequestErrorCode() const {
+  return hasGoingAwayRequestError(negotiatedVersion_)
+      ? RequestErrorCode::GOING_AWAY
+      : RequestErrorCode::INTERNAL_ERROR;
+}
+
+std::optional<RequestError> MoQSession::refuseNewLocalRequest() const {
+  if (closed_ || draining_) {
     return RequestError{
         failedLocalRequestID(),
         RequestErrorCode::INTERNAL_ERROR,
         "draining/closed session"};
   }
-  if (shouldFailNewLocalRequestDueToGoaway()) {
+  if (receivedGoaway_) {
     return RequestError{
         failedLocalRequestID(),
         RequestErrorCode::GOING_AWAY,
         "Session received GOAWAY"};
   }
   return std::nullopt;
-}
-
-bool MoQSession::shouldFailNewLocalRequestDueToGoaway() const {
-  if (!receivedGoaway_) {
-    return false;
-  }
-  const auto majorVersion = getDraftMajorVersion(negotiatedVersion_);
-  // Draft 22 removed the cutoff Request ID. Drafts 18-21 still use its
-  // presence to confirm receipt of a valid GOAWAY.
-  return majorVersion >= 22 ||
-      (majorVersion >= 18 && receivedGoawayRequestID_.has_value());
 }
 
 void MoQSession::initializeVersionState() {
@@ -9600,7 +9569,7 @@ void MoQSession::onPublishNamespaceImpl(
     publishNamespaceError(
         PublishNamespaceError{
             publishNamespace.requestID,
-            PublishNamespaceErrorCode::GOING_AWAY,
+            goawayRequestErrorCode(),
             "Session going away"},
         *replyContext);
     return;
@@ -9707,7 +9676,7 @@ void MoQSession::onSubscribeNamespaceImpl(
     subscribeNamespaceError(
         SubscribeNamespaceError{
             subscribeNamespace.requestID,
-            SubscribeNamespaceErrorCode::GOING_AWAY,
+            goawayRequestErrorCode(),
             "Session going away"},
         *replyContext);
     return;

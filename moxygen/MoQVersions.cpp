@@ -149,6 +149,10 @@ bool useLocationFilter(uint64_t version) {
   return getDraftMajorVersion(version) >= 22;
 }
 
+bool hasGoingAwayRequestError(uint64_t version) {
+  return getDraftMajorVersion(version) >= 18;
+}
+
 std::string getSupportedVersionsString() {
   std::string result;
   for (size_t i = 0; i < kSupportedVersions.size(); ++i) {
