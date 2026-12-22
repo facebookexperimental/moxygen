@@ -25,7 +25,7 @@ class MoQQuicAddressResolver {
   // cancellation.
   // The timeout lets a backend abort its in-flight query; callers also enforce
   // the deadline by cancelling the returned task, which must unblock promptly.
-  virtual folly::coro::Task<quic::SocketAddress> resolveAddress(
+  virtual folly::coro::movable_task<quic::SocketAddress> resolveAddress(
       std::string host,
       uint16_t port,
       std::chrono::milliseconds timeout) = 0;

@@ -64,7 +64,7 @@ MoQChatClient::MoQChatClient(
                   ? samples::TransportType::QUIC
                   : samples::TransportType::WEB_TRANSPORT)) {}
 
-folly::coro::Task<void> MoQChatClient::run() noexcept {
+folly::coro::movable_task<void> MoQChatClient::run() noexcept {
   XLOG(INFO) << __func__;
   auto g =
       folly::makeGuard([func = __func__] { XLOG(INFO) << "exit " << func; });
@@ -119,7 +119,7 @@ folly::coro::Task<void> MoQChatClient::run() noexcept {
   XLOG(INFO) << __func__ << " done";
 }
 
-folly::coro::Task<Subscriber::PublishNamespaceResult>
+folly::coro::movable_task<Subscriber::PublishNamespaceResult>
 MoQChatClient::publishNamespace(
     PublishNamespace publishNamespace,
     std::shared_ptr<PublishNamespaceCallback>) {
@@ -212,7 +212,7 @@ void MoQChatClient::ChatNamespacePublishHandle::namespaceDoneMsg(
   client_->publishNamespaceDone(fullNs);
 }
 
-folly::coro::Task<Publisher::SubscribeResult> MoQChatClient::subscribe(
+folly::coro::movable_task<Publisher::SubscribeResult> MoQChatClient::subscribe(
     SubscribeRequest subscribeReq,
     std::shared_ptr<TrackConsumer> consumer) {
   XLOG(INFO) << "SubscribeRequest";
@@ -309,7 +309,7 @@ void MoQChatClient::handleInput(const std::string& input) {
   }
 }
 
-folly::coro::Task<void> MoQChatClient::subscribeToUser(
+folly::coro::movable_task<void> MoQChatClient::subscribeToUser(
     TrackNamespace trackNamespace) {
   XCHECK_GE(trackNamespace.size(), 5u);
   std::string username = trackNamespace[2];

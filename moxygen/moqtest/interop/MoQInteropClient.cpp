@@ -76,7 +76,7 @@ class SimpleSubscriptionHandle : public moxygen::SubscriptionHandle {
       moxygen::ResetStreamErrorCode /*code*/ =
           moxygen::ResetStreamErrorCode::CANCELLED) override {}
 
-  folly::coro::Task<RequestUpdateResult> requestUpdate(
+  folly::coro::movable_task<RequestUpdateResult> requestUpdate(
       moxygen::RequestUpdate /*reqUpdate*/) override {
     co_return folly::makeUnexpected(
         moxygen::RequestError{
@@ -89,7 +89,7 @@ class SimpleSubscriptionHandle : public moxygen::SubscriptionHandle {
 // Simple Publisher that accepts all subscriptions
 class SimplePublisher : public moxygen::Publisher {
  public:
-  folly::coro::Task<SubscribeResult> subscribe(
+  folly::coro::movable_task<SubscribeResult> subscribe(
       moxygen::SubscribeRequest sub,
       std::shared_ptr<moxygen::TrackConsumer> /*callback*/) override {
     moxygen::SubscribeOk ok;
@@ -149,7 +149,7 @@ class NamespaceEventRecorder final : public Publisher::NamespacePublishHandle {
 
 // folly::coro::Baton is not cancellation-aware: post it on cancellation so
 // a folly::coro::timeout around the wait can complete.
-folly::coro::Task<void> waitFor(folly::coro::Baton& event) {
+folly::coro::movable_task<void> waitFor(folly::coro::Baton& event) {
   auto token = co_await folly::coro::co_current_cancellation_token;
   folly::CancellationCallback onCancel(token, [&event] { event.post(); });
   co_await event;
@@ -158,7 +158,7 @@ folly::coro::Task<void> waitFor(folly::coro::Baton& event) {
   }
 }
 
-folly::coro::Task<std::shared_ptr<Publisher::SubscribeNamespaceHandle>>
+folly::coro::movable_task<std::shared_ptr<Publisher::SubscribeNamespaceHandle>>
 subscribeToNamespace(
     MoQClient& client,
     const TrackNamespace& prefix,
@@ -181,7 +181,7 @@ subscribeToNamespace(
   co_return std::move(response.value());
 }
 
-folly::coro::Task<std::shared_ptr<Subscriber::PublishNamespaceHandle>>
+folly::coro::movable_task<std::shared_ptr<Subscriber::PublishNamespaceHandle>>
 publishTrackNamespace(
     MoQClient& client,
     TrackNamespace trackNamespace,
@@ -247,7 +247,7 @@ MoQInteropClient::MoQInteropClient(
       alpns_(getMoqtProtocols(versions, /*useStandard=*/true)),
       moqExecutor_(std::make_unique<MoQFollyExecutorImpl>(evb)) {}
 
-folly::coro::Task<std::unique_ptr<MoQClient>>
+folly::coro::movable_task<std::unique_ptr<MoQClient>>
 MoQInteropClient::createAndSetupSession() {
   std::shared_ptr<fizz::CertificateVerifier> verifier;
   if (tlsDisableVerify_) {
@@ -272,7 +272,7 @@ MoQInteropClient::createAndSetupSession() {
   co_return std::move(moqClient);
 }
 
-folly::coro::Task<std::unique_ptr<MoQClient>>
+folly::coro::movable_task<std::unique_ptr<MoQClient>>
 MoQInteropClient::createAndSetupRelaySession() {
   std::shared_ptr<fizz::CertificateVerifier> verifier;
   if (tlsDisableVerify_) {
@@ -309,7 +309,7 @@ MoQInteropClient::createAndSetupRelaySession() {
   co_return std::move(moqClient);
 }
 
-folly::coro::Task<InteropTestResult> MoQInteropClient::testSetupOnly() {
+folly::coro::movable_task<InteropTestResult> MoQInteropClient::testSetupOnly() {
   InteropTestResult result;
   result.testName = "setup-only";
   auto start = std::chrono::steady_clock::now();
@@ -370,7 +370,8 @@ folly::coro::Task<InteropTestResult> MoQInteropClient::testSetupOnly() {
   co_return result;
 }
 
-folly::coro::Task<InteropTestResult> MoQInteropClient::testAnnounceOnly() {
+folly::coro::movable_task<InteropTestResult>
+MoQInteropClient::testAnnounceOnly() {
   InteropTestResult result;
   result.testName = "announce-only";
   auto start = std::chrono::steady_clock::now();
@@ -411,7 +412,8 @@ folly::coro::Task<InteropTestResult> MoQInteropClient::testAnnounceOnly() {
   co_return result;
 }
 
-folly::coro::Task<InteropTestResult> MoQInteropClient::testSubscribeError() {
+folly::coro::movable_task<InteropTestResult>
+MoQInteropClient::testSubscribeError() {
   InteropTestResult result;
   result.testName = "subscribe-error";
   auto start = std::chrono::steady_clock::now();
@@ -459,7 +461,8 @@ folly::coro::Task<InteropTestResult> MoQInteropClient::testSubscribeError() {
   co_return result;
 }
 
-folly::coro::Task<InteropTestResult> MoQInteropClient::testAnnounceSubscribe() {
+folly::coro::movable_task<InteropTestResult>
+MoQInteropClient::testAnnounceSubscribe() {
   InteropTestResult result;
   result.testName = "announce-subscribe";
   auto start = std::chrono::steady_clock::now();
@@ -547,7 +550,7 @@ folly::coro::Task<InteropTestResult> MoQInteropClient::testAnnounceSubscribe() {
   co_return result;
 }
 
-folly::coro::Task<InteropTestResult>
+folly::coro::movable_task<InteropTestResult>
 MoQInteropClient::testPublishNamespaceDone() {
   InteropTestResult result;
   result.testName = "publish-namespace-done";
@@ -594,7 +597,7 @@ MoQInteropClient::testPublishNamespaceDone() {
   co_return result;
 }
 
-folly::coro::Task<InteropTestResult>
+folly::coro::movable_task<InteropTestResult>
 MoQInteropClient::testPublishNamespaceMultiPublisherRetention() {
   InteropTestResult result;
   result.testName = "publish-namespace-multi-publisher-retention";
@@ -738,7 +741,7 @@ MoQInteropClient::testPublishNamespaceMultiPublisherRetention() {
   co_return result;
 }
 
-folly::coro::Task<InteropTestResult>
+folly::coro::movable_task<InteropTestResult>
 MoQInteropClient::testSubscribeBeforeAnnounce() {
   InteropTestResult result;
   result.testName = "subscribe-before-announce";
@@ -769,7 +772,7 @@ MoQInteropClient::testSubscribeBeforeAnnounce() {
         folly::coro::collectAllTry(
             subscriber->moqSession_->subscribe(std::move(sub), consumer),
             [this, &result, &publisher, &publishNamespaceHandle]()
-                -> folly::coro::Task<void> {
+                -> folly::coro::movable_task<void> {
               co_await folly::coro::sleep(std::chrono::milliseconds(500));
               publisher = co_await createAndSetupRelaySession();
               recordNegotiatedVersion(result, *publisher);

@@ -51,7 +51,8 @@ void MoQBroadcastDispatcher::dropBroadcast(const TrackNamespace& ns) {
   }
 }
 
-folly::coro::Task<Publisher::SubscribeResult> MoQBroadcastDispatcher::subscribe(
+folly::coro::movable_task<Publisher::SubscribeResult>
+MoQBroadcastDispatcher::subscribe(
     SubscribeRequest subReq,
     std::shared_ptr<TrackConsumer> consumer) {
   evb_.dcheckIsInEventBaseThread();
@@ -69,7 +70,7 @@ folly::coro::Task<Publisher::SubscribeResult> MoQBroadcastDispatcher::subscribe(
   co_return result;
 }
 
-folly::coro::Task<Publisher::FetchResult> MoQBroadcastDispatcher::fetch(
+folly::coro::movable_task<Publisher::FetchResult> MoQBroadcastDispatcher::fetch(
     Fetch fetch,
     std::shared_ptr<FetchConsumer> fetchCallback) {
   evb_.dcheckIsInEventBaseThread();

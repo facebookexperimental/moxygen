@@ -46,25 +46,26 @@ class MoQInteropClient {
   MoQInteropClient(const MoQInteropClient&) = delete;
   MoQInteropClient& operator=(const MoQInteropClient&) = delete;
 
-  folly::coro::Task<InteropTestResult> testSetupOnly();
+  folly::coro::movable_task<InteropTestResult> testSetupOnly();
 
-  folly::coro::Task<InteropTestResult> testAnnounceOnly();
+  folly::coro::movable_task<InteropTestResult> testAnnounceOnly();
 
-  folly::coro::Task<InteropTestResult> testSubscribeError();
+  folly::coro::movable_task<InteropTestResult> testSubscribeError();
 
-  folly::coro::Task<InteropTestResult> testAnnounceSubscribe();
+  folly::coro::movable_task<InteropTestResult> testAnnounceSubscribe();
 
-  folly::coro::Task<InteropTestResult> testPublishNamespaceDone();
+  folly::coro::movable_task<InteropTestResult> testPublishNamespaceDone();
 
-  folly::coro::Task<InteropTestResult>
+  folly::coro::movable_task<InteropTestResult>
   testPublishNamespaceMultiPublisherRetention();
 
-  folly::coro::Task<InteropTestResult> testSubscribeBeforeAnnounce();
+  folly::coro::movable_task<InteropTestResult> testSubscribeBeforeAnnounce();
 
  private:
-  folly::coro::Task<std::unique_ptr<MoQClient>> createAndSetupSession();
+  folly::coro::movable_task<std::unique_ptr<MoQClient>> createAndSetupSession();
 
-  folly::coro::Task<std::unique_ptr<MoQClient>> createAndSetupRelaySession();
+  folly::coro::movable_task<std::unique_ptr<MoQClient>>
+  createAndSetupRelaySession();
 
   folly::EventBase* evb_;
   proxygen::URL url_;

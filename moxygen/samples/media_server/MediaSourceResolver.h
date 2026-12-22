@@ -30,7 +30,7 @@ class MediaSourceResolver {
 
   // A per-track segment feed for (ns, trackName), including the catalog track.
   // nullptr if the namespace / backend is unknown or the track does not exist.
-  virtual folly::coro::Task<std::shared_ptr<SegmentSource>> openTrack(
+  virtual folly::coro::movable_task<std::shared_ptr<SegmentSource>> openTrack(
       const TrackNamespace& ns,
       const std::string& trackName) = 0;
 };

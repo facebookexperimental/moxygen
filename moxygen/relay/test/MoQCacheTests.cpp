@@ -327,7 +327,7 @@ class MoQCacheTest : public ::testing::Test {
     EXPECT_CALL(*upstream_, fetch(_, _))
         .WillOnce(
             [this, &entered](Fetch, std::shared_ptr<FetchConsumer> consumer)
-                -> folly::coro::Task<Publisher::FetchResult> {
+                -> folly::coro::movable_task<Publisher::FetchResult> {
               upstreamFetchConsumer_ = consumer;
               entered.post();
               auto [neverReplied, reply] =

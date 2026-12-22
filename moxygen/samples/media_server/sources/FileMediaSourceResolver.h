@@ -33,7 +33,7 @@ class FileMediaSourceResolver : public MediaSourceResolver {
       const std::vector<std::string>& fileAliases,
       bool paceObjects = false);
 
-  folly::coro::Task<std::shared_ptr<SegmentSource>> openTrack(
+  folly::coro::movable_task<std::shared_ptr<SegmentSource>> openTrack(
       const TrackNamespace& ns,
       const std::string& trackName) override;
 

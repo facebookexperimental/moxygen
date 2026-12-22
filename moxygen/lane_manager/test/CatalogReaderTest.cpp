@@ -165,7 +165,7 @@ class RecordingCatalogStats : public LaneManagerStatsCallback {
 class CatalogReaderTest : public testing::Test {
  protected:
   template <typename T>
-  T run(folly::coro::Task<T> task) {
+  T run(folly::coro::movable_task<T> task) {
     folly::RequestContextScopeGuard guard;
     folly::RequestContext::get()->setContextData(
         folly::RequestToken("moq_session"),
@@ -388,7 +388,7 @@ class CatalogReaderSnapshotTest : public CatalogReaderTest {
         .WillOnce(Invoke(this, &CatalogReaderSnapshotTest::recordFetchCancel));
   }
 
-  folly::coro::Task<Publisher::FetchResult> fetchSnapshot(
+  folly::coro::movable_task<Publisher::FetchResult> fetchSnapshot(
       Fetch fetch,
       std::shared_ptr<FetchConsumer> consumer) {
     EXPECT_TRUE(std::holds_alternative<StandaloneFetch>(fetch.args));
@@ -412,7 +412,7 @@ class CatalogReaderSnapshotTest : public CatalogReaderTest {
     co_return fetchHandle_;
   }
 
-  folly::coro::Task<bool> waitForFetchFinished() {
+  folly::coro::movable_task<bool> waitForFetchFinished() {
     co_await fetchFinished_.getFuture();
     co_return true;
   }
@@ -421,12 +421,13 @@ class CatalogReaderSnapshotTest : public CatalogReaderTest {
     fetchCancelled_.setValue();
   }
 
-  folly::coro::Task<bool> waitForFetchCancel() {
+  folly::coro::movable_task<bool> waitForFetchCancel() {
     co_await fetchCancelled_.getFuture();
     co_return true;
   }
 
-  folly::coro::Task<bool> waitUntilCancelled(folly::CancellationToken token) {
+  folly::coro::movable_task<bool> waitUntilCancelled(
+      folly::CancellationToken token) {
     auto result = co_await folly::coro::co_awaitTry(
         folly::coro::co_withCancellation(
             token, snapshot_.subscribe(kRequestID)));
@@ -434,7 +435,8 @@ class CatalogReaderSnapshotTest : public CatalogReaderTest {
     co_return result.hasException<folly::OperationCancelled>();
   }
 
-  folly::coro::Task<void> cancelAndPublish(folly::CancellationSource& source) {
+  folly::coro::movable_task<void> cancelAndPublish(
+      folly::CancellationSource& source) {
     co_await fetchStarted_.getFuture();
     source.requestCancellation();
     co_await initiatorFinished_.getFuture();
@@ -598,7 +600,7 @@ TEST_F(CatalogReaderTest, StartsJoiningFetchWhileSubscribeIsPending) {
       .WillOnce(
           [this, &fetchStarted, &subscribeCompleted](
               SubscribeRequest request, std::shared_ptr<TrackConsumer> consumer)
-              -> folly::coro::Task<Publisher::SubscribeResult> {
+              -> folly::coro::movable_task<Publisher::SubscribeResult> {
             recordAttempt(request);
             live_ = std::move(consumer);
             EXPECT_TRUE(live_->setTrackAlias(TrackAlias(1)).hasValue());
@@ -658,7 +660,7 @@ class CatalogReaderLiveFallbackTest : public CatalogReaderTest {
         .WillOnce(Invoke(this, &CatalogReaderLiveFallbackTest::rejectFetch));
   }
 
-  folly::coro::Task<Publisher::FetchResult> rejectFetch(
+  folly::coro::movable_task<Publisher::FetchResult> rejectFetch(
       const Fetch& fetch,
       std::shared_ptr<FetchConsumer>) {
     EXPECT_EQ(fetch.fullTrackName.trackName, "catalog");
@@ -669,7 +671,7 @@ class CatalogReaderLiveFallbackTest : public CatalogReaderTest {
         folly::makeUnexpected(std::move(error)));
   }
 
-  folly::coro::Task<void> publishAfterFetchRejection() {
+  folly::coro::movable_task<void> publishAfterFetchRejection() {
     co_await fetchRejected_.getFuture();
     co_await folly::coro::co_reschedule_on_current_executor;
     publish(kFbmsCatalog);
@@ -769,7 +771,7 @@ class CatalogReaderAcquisitionTest : public CatalogReaderTest {
             Invoke(this, &CatalogReaderAcquisitionTest::recordFetchCancel));
   }
 
-  folly::coro::Task<Publisher::FetchResult> pendingFetch(
+  folly::coro::movable_task<Publisher::FetchResult> pendingFetch(
       Fetch fetch,
       std::shared_ptr<FetchConsumer> consumer) {
     recordFetch(fetch);
@@ -790,24 +792,25 @@ class CatalogReaderAcquisitionTest : public CatalogReaderTest {
     co_return handle;
   }
 
-  folly::coro::Task<void> publishAfterFetchStarts() {
+  folly::coro::movable_task<void> publishAfterFetchStarts() {
     co_await fetchStarted_.getFuture();
     publish(kFbmsCatalog);
   }
 
-  folly::coro::Task<bool> waitUntilCancelled(folly::CancellationToken token) {
+  folly::coro::movable_task<bool> waitUntilCancelled(
+      folly::CancellationToken token) {
     auto result = co_await folly::coro::co_awaitTry(
         folly::coro::co_withCancellation(token, reader_.subscribe(kRequestID)));
     co_return result.hasException<folly::OperationCancelled>();
   }
 
-  folly::coro::Task<void> cancelAfterFetchStarts(
+  folly::coro::movable_task<void> cancelAfterFetchStarts(
       folly::CancellationSource& source) {
     co_await fetchStarted_.getFuture();
     source.requestCancellation();
   }
 
-  folly::coro::Task<void> closeAndReleaseFetch() {
+  folly::coro::movable_task<void> closeAndReleaseFetch() {
     co_await fetchStarted_.getFuture();
     reader_.close();
     EXPECT_TRUE(heldFetchConsumer_
@@ -816,7 +819,7 @@ class CatalogReaderAcquisitionTest : public CatalogReaderTest {
     fetchReleased_.setValue();
   }
 
-  folly::coro::Task<void> endCatalogAfterFetchStarts() {
+  folly::coro::movable_task<void> endCatalogAfterFetchStarts() {
     co_await fetchStarted_.getFuture();
     EXPECT_TRUE(live_
                     ->publishDone(
@@ -828,7 +831,7 @@ class CatalogReaderAcquisitionTest : public CatalogReaderTest {
                     .hasValue());
   }
 
-  folly::coro::Task<bool> waitForFetchFinished() {
+  folly::coro::movable_task<bool> waitForFetchFinished() {
     co_await fetchFinished_.getFuture();
     co_return true;
   }
@@ -837,7 +840,7 @@ class CatalogReaderAcquisitionTest : public CatalogReaderTest {
     fetchHandleCancelled_.setValue();
   }
 
-  folly::coro::Task<bool> waitForFetchHandleCancel() {
+  folly::coro::movable_task<bool> waitForFetchHandleCancel() {
     co_await fetchHandleCancelled_.getFuture();
     co_return true;
   }
@@ -1141,7 +1144,7 @@ TEST_F(CatalogReaderTest, WaitsForTheNextCatalogWhenTheFetchFails) {
   auto results =
       run(folly::coro::collectAll(
           reader_.subscribe(kRequestID),
-          folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+          folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
             co_await attemptStarted_.getFuture();
             publish(kFbmsCatalog);
             co_return;

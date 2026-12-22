@@ -82,7 +82,7 @@ class FizzHandshakeCb
   folly::exception_wrapper exception;
 };
 
-folly::coro::Task<folly::AsyncSocket::UniquePtr> connectTcp(
+folly::coro::movable_task<folly::AsyncSocket::UniquePtr> connectTcp(
     folly::EventBase* evb,
     const folly::SocketAddress& addr,
     std::chrono::milliseconds connectTimeout) {
@@ -100,7 +100,8 @@ folly::coro::Task<folly::AsyncSocket::UniquePtr> connectTcp(
   co_return std::move(asyncSocket);
 }
 
-folly::coro::Task<fizz::client::AsyncFizzClient::UniquePtr> fizzHandshake(
+folly::coro::movable_task<fizz::client::AsyncFizzClient::UniquePtr>
+fizzHandshake(
     folly::AsyncSocket::UniquePtr asyncSocket,
     std::shared_ptr<fizz::CertificateVerifier> verifier,
     std::string host,
@@ -139,7 +140,7 @@ class FollyQmuxTransportFactory final : public QmuxTransportFactory {
       std::shared_ptr<fizz::CertificateVerifier> verifier)
       : exec_(std::move(exec)), verifier_(std::move(verifier)) {}
 
-  folly::coro::Task<QmuxTransportConnectResult> createQmuxTransport(
+  folly::coro::movable_task<QmuxTransportConnectResult> createQmuxTransport(
       const proxygen::URL& url,
       std::chrono::milliseconds connectTimeout,
       const std::vector<std::string>& alpns) override {

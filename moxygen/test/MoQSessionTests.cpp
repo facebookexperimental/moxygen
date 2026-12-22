@@ -111,7 +111,7 @@ class SetupTokenCacheTest : public MoQSessionTest {
     return folly::Try<moxygen::Setup>(std::move(serverSetup));
   }
 
-  folly::coro::Task<Publisher::TrackStatusResult> validateTrackStatus(
+  folly::coro::movable_task<Publisher::TrackStatusResult> validateTrackStatus(
       TrackStatus request) {
     EXPECT_EQ(request.params.size(), 1);
     if (request.params.size() != 1) {
@@ -329,7 +329,7 @@ CO_TEST_P_X(DisabledTokenCacheTest, SendsFullTokenValues) {
   EXPECT_EQ(cacheSizeParam->asUint64, 0);
 
   auto validateToken = [](TrackStatus request)
-      -> folly::coro::Task<Publisher::TrackStatusResult> {
+      -> folly::coro::movable_task<Publisher::TrackStatusResult> {
     EXPECT_EQ(request.params.size(), 1);
     if (request.params.size() == 1) {
       const auto& token = request.params.at(0).asAuthToken;
@@ -739,7 +739,7 @@ class GoawayRequestRejectionTest : public MoQSessionTest {
     return keepAliveConsumer;
   }
 
-  folly::coro::Task<std::shared_ptr<Publisher::SubscriptionHandle>>
+  folly::coro::movable_task<std::shared_ptr<Publisher::SubscriptionHandle>>
   openServerSubscriptionToKeepDrainOpen(
       std::shared_ptr<TrackConsumer> keepAliveConsumer) {
     expectSubscribe(
@@ -766,7 +766,7 @@ class GoawayRequestRejectionTest : public MoQSessionTest {
   }
 
   template <typename StartRequest>
-  folly::coro::Task<void> expectInboundRequestRejectedAfterGoaway(
+  folly::coro::movable_task<void> expectInboundRequestRejectedAfterGoaway(
       const char* /* requestName */,
       StartRequest startRequest) {
     co_await setupMoQSession();
@@ -792,7 +792,7 @@ class GoawayRequestRejectionTest : public MoQSessionTest {
     folly::coro::Baton done;
     folly::coro::co_withExecutor(
         MoQExecutor_.get(),
-        folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+        folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
           errorCode = co_await startRequest();
           done.post();
         }))
@@ -817,7 +817,7 @@ class GoawayRequestRejectionTest : public MoQSessionTest {
   }
 
   template <typename StartRequest>
-  folly::coro::Task<void> expectLocalRequestRejectedAfterGoaway(
+  folly::coro::movable_task<void> expectLocalRequestRejectedAfterGoaway(
       const char* requestName,
       StartRequest startRequest) {
     co_await setupMoQSession();
@@ -857,7 +857,7 @@ INSTANTIATE_TEST_SUITE_P(
 
 CO_TEST_P_X(GoawayRequestRejectionTest, SentGoawayRejectsInboundSubscribe) {
   co_await expectInboundRequestRejectedAfterGoaway(
-      "SUBSCRIBE", [this]() -> folly::coro::Task<RequestErrorCode> {
+      "SUBSCRIBE", [this]() -> folly::coro::movable_task<RequestErrorCode> {
         auto result = co_await clientSession_->subscribe(
             getSubscribe(kTestTrackName), subscribeCallback_);
         EXPECT_TRUE(result.hasError());
@@ -870,7 +870,7 @@ CO_TEST_P_X(GoawayRequestRejectionTest, SentGoawayRejectsInboundSubscribe) {
 
 CO_TEST_P_X(GoawayRequestRejectionTest, SentGoawayRejectsInboundFetch) {
   co_await expectInboundRequestRejectedAfterGoaway(
-      "FETCH", [this]() -> folly::coro::Task<RequestErrorCode> {
+      "FETCH", [this]() -> folly::coro::movable_task<RequestErrorCode> {
         auto result = co_await clientSession_->fetch(
             getFetch({0, 0}, {0, 1}), fetchCallback_);
         EXPECT_TRUE(result.hasError());
@@ -883,7 +883,7 @@ CO_TEST_P_X(GoawayRequestRejectionTest, SentGoawayRejectsInboundFetch) {
 
 CO_TEST_P_X(GoawayRequestRejectionTest, SentGoawayRejectsInboundPublish) {
   co_await expectInboundRequestRejectedAfterGoaway(
-      "PUBLISH", [this]() -> folly::coro::Task<RequestErrorCode> {
+      "PUBLISH", [this]() -> folly::coro::movable_task<RequestErrorCode> {
         PublishRequest pub{
             RequestID(0),
             FullTrackName{TrackNamespace{{"test"}}, "test-track"},
@@ -908,7 +908,7 @@ CO_TEST_P_X(GoawayRequestRejectionTest, SentGoawayRejectsInboundPublish) {
 
 CO_TEST_P_X(GoawayRequestRejectionTest, SentGoawayRejectsInboundTrackStatus) {
   co_await expectInboundRequestRejectedAfterGoaway(
-      "TRACK_STATUS", [this]() -> folly::coro::Task<RequestErrorCode> {
+      "TRACK_STATUS", [this]() -> folly::coro::movable_task<RequestErrorCode> {
         auto result = co_await clientSession_->trackStatus(getTrackStatus());
         EXPECT_TRUE(result.hasError());
         if (!result.hasError()) {
@@ -922,7 +922,8 @@ CO_TEST_P_X(
     GoawayRequestRejectionTest,
     SentGoawayRejectsInboundPublishNamespace) {
   co_await expectInboundRequestRejectedAfterGoaway(
-      "PUBLISH_NAMESPACE", [this]() -> folly::coro::Task<RequestErrorCode> {
+      "PUBLISH_NAMESPACE",
+      [this]() -> folly::coro::movable_task<RequestErrorCode> {
         auto result =
             co_await clientSession_->publishNamespace(getPublishNamespace());
         EXPECT_TRUE(result.hasError());
@@ -937,7 +938,8 @@ CO_TEST_P_X(
     GoawayRequestRejectionTest,
     SentGoawayRejectsInboundSubscribeNamespace) {
   co_await expectInboundRequestRejectedAfterGoaway(
-      "SUBSCRIBE_NAMESPACE", [this]() -> folly::coro::Task<RequestErrorCode> {
+      "SUBSCRIBE_NAMESPACE",
+      [this]() -> folly::coro::movable_task<RequestErrorCode> {
         auto result = co_await clientSession_->subscribeNamespace(
             getSubscribeNamespace(), nullptr);
         EXPECT_TRUE(result.hasError());
@@ -950,7 +952,7 @@ CO_TEST_P_X(
 
 CO_TEST_P_X(GoawayRequestRejectionTest, ReceivedGoawayRejectsLocalSubscribe) {
   co_await expectLocalRequestRejectedAfterGoaway(
-      "SUBSCRIBE", [this]() -> folly::coro::Task<RequestErrorCode> {
+      "SUBSCRIBE", [this]() -> folly::coro::movable_task<RequestErrorCode> {
         auto result = co_await clientSession_->subscribe(
             getSubscribe(kTestTrackName), subscribeCallback_);
         EXPECT_TRUE(result.hasError());
@@ -963,7 +965,7 @@ CO_TEST_P_X(GoawayRequestRejectionTest, ReceivedGoawayRejectsLocalSubscribe) {
 
 CO_TEST_P_X(GoawayRequestRejectionTest, ReceivedGoawayRejectsLocalFetch) {
   co_await expectLocalRequestRejectedAfterGoaway(
-      "FETCH", [this]() -> folly::coro::Task<RequestErrorCode> {
+      "FETCH", [this]() -> folly::coro::movable_task<RequestErrorCode> {
         auto result = co_await clientSession_->fetch(
             getFetch({0, 0}, {0, 1}), fetchCallback_);
         EXPECT_TRUE(result.hasError());
@@ -976,7 +978,7 @@ CO_TEST_P_X(GoawayRequestRejectionTest, ReceivedGoawayRejectsLocalFetch) {
 
 CO_TEST_P_X(GoawayRequestRejectionTest, ReceivedGoawayRejectsLocalPublish) {
   co_await expectLocalRequestRejectedAfterGoaway(
-      "PUBLISH", [this]() -> folly::coro::Task<RequestErrorCode> {
+      "PUBLISH", [this]() -> folly::coro::movable_task<RequestErrorCode> {
         PublishRequest pub{
             RequestID(0),
             FullTrackName{TrackNamespace{{"test"}}, "test-track"},
@@ -997,7 +999,7 @@ CO_TEST_P_X(GoawayRequestRejectionTest, ReceivedGoawayRejectsLocalPublish) {
 
 CO_TEST_P_X(GoawayRequestRejectionTest, ReceivedGoawayRejectsLocalTrackStatus) {
   co_await expectLocalRequestRejectedAfterGoaway(
-      "TRACK_STATUS", [this]() -> folly::coro::Task<RequestErrorCode> {
+      "TRACK_STATUS", [this]() -> folly::coro::movable_task<RequestErrorCode> {
         auto result = co_await clientSession_->trackStatus(getTrackStatus());
         EXPECT_TRUE(result.hasError());
         if (!result.hasError()) {
@@ -1011,7 +1013,8 @@ CO_TEST_P_X(
     GoawayRequestRejectionTest,
     ReceivedGoawayRejectsLocalPublishNamespace) {
   co_await expectLocalRequestRejectedAfterGoaway(
-      "PUBLISH_NAMESPACE", [this]() -> folly::coro::Task<RequestErrorCode> {
+      "PUBLISH_NAMESPACE",
+      [this]() -> folly::coro::movable_task<RequestErrorCode> {
         auto result =
             co_await clientSession_->publishNamespace(getPublishNamespace());
         EXPECT_TRUE(result.hasError());
@@ -1026,7 +1029,8 @@ CO_TEST_P_X(
     GoawayRequestRejectionTest,
     ReceivedGoawayRejectsLocalSubscribeNamespace) {
   co_await expectLocalRequestRejectedAfterGoaway(
-      "SUBSCRIBE_NAMESPACE", [this]() -> folly::coro::Task<RequestErrorCode> {
+      "SUBSCRIBE_NAMESPACE",
+      [this]() -> folly::coro::movable_task<RequestErrorCode> {
         auto result = co_await clientSession_->subscribeNamespace(
             getSubscribeNamespace(), nullptr);
         EXPECT_TRUE(result.hasError());
@@ -1054,7 +1058,7 @@ CO_TEST_P_X(MoQSessionTest, LocalNamespaceRequestsFailAfterClose) {
 
 class GoawayTimeoutTest : public MoQSessionTest {
  protected:
-  folly::coro::Task<std::shared_ptr<Publisher::SubscriptionHandle>>
+  folly::coro::movable_task<std::shared_ptr<Publisher::SubscriptionHandle>>
   openPeerSubscription() {
     co_await setupMoQSession();
     expectSubscribe([](auto sub, auto /* pub */) -> TaskSubscribeResult {
@@ -1261,7 +1265,7 @@ class Draft18RequestStreamGoawayTest : public MoQSessionTest {
         .onRequestStreamGoaway(requestID, std::move(goaway));
   }
 
-  folly::coro::Task<std::shared_ptr<Publisher::SubscriptionHandle>>
+  folly::coro::movable_task<std::shared_ptr<Publisher::SubscriptionHandle>>
   openClientSubscription() {
     co_await setupMoQSession();
     expectSubscribe([](auto sub, auto /* pub */) -> TaskSubscribeResult {
@@ -2015,7 +2019,8 @@ class MoQBidiSetupGateTest : public MoQSessionTest {
     EXPECT_EQ(stream.response->dataWritten_, 0);
   }
 
-  folly::coro::Task<void> expectPublishReply(const PendingPublish& stream) {
+  folly::coro::movable_task<void> expectPublishReply(
+      const PendingPublish& stream) {
     for (int i = 0; i < 50 && stream.response->dataWritten_ == 0; ++i) {
       co_await folly::coro::co_reschedule_on_current_executor;
     }
@@ -2452,7 +2457,7 @@ CO_TEST_P_X(MoQUniControlTest, UnknownAliasResolvedThenRemovedAbandonsStream) {
   auto subscribeFuture =
       folly::coro::co_withExecutor(
           MoQExecutor_.get(),
-          folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+          folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
             auto result = co_await clientSession_->subscribe(
                 getSubscribe(kTestTrackName), subscribeCallback_);
             EXPECT_TRUE(result.hasValue());
@@ -3640,7 +3645,8 @@ class DummyMoQClientBase : public MoQClientBase {
   int connectQuicCalls{0};
 
  protected:
-  folly::coro::Task<std::shared_ptr<quic::QuicClientTransport>> connectQuic(
+  folly::coro::movable_task<std::shared_ptr<quic::QuicClientTransport>>
+  connectQuic(
       std::chrono::milliseconds /*timeoutMs*/,
       std::shared_ptr<fizz::CertificateVerifier> /*verifier*/,
       const std::vector<std::string>& /*alpns*/,

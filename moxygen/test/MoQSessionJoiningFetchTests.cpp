@@ -18,7 +18,7 @@ namespace {
 using namespace std::chrono_literals;
 
 // Resolves once the current coroutine's cancellation token is cancelled.
-folly::coro::Task<void> waitForCancellation() {
+folly::coro::movable_task<void> waitForCancellation() {
   auto token = co_await folly::coro::co_current_cancellation_token;
   folly::coro::Baton cancelled;
   folly::CancellationCallback callback(token, [&] { cancelled.post(); });
@@ -27,7 +27,7 @@ folly::coro::Task<void> waitForCancellation() {
 
 // Gives the sessions up to a second to make done() true.
 template <typename Predicate>
-folly::coro::Task<void> waitUntil(Predicate done) {
+folly::coro::movable_task<void> waitUntil(Predicate done) {
   for (int i = 0; i < 100 && !done(); ++i) {
     co_await folly::coro::sleep(10ms);
   }
@@ -544,7 +544,7 @@ CO_TEST_P_X(Draft18Test, JoiningFetchRunsBeforePublishOk) {
                 trackConsumer,
                 folly::coro::co_invoke(
                     [releasePublishOk, requestID = pub.requestID]()
-                        -> folly::coro::Task<
+                        -> folly::coro::movable_task<
                             folly::Expected<PublishOk, PublishError>> {
                       co_await *releasePublishOk;
                       co_return PublishOk{
@@ -575,7 +575,7 @@ CO_TEST_P_X(Draft18Test, JoiningFetchRunsBeforePublishOk) {
                      &eventBase_,
                      folly::coro::co_invoke(
                          [&, reply = std::move(publish->reply)]() mutable
-                             -> folly::coro::Task<void> {
+                             -> folly::coro::movable_task<void> {
                            EXPECT_TRUE((co_await std::move(reply)).hasValue());
                          }))
                      .start();
@@ -1324,7 +1324,7 @@ CO_TEST_P_X(MoQSessionTest, ConcurrentFetchesShareOneStreamCreditWaiter) {
   auto holdThenEnd = [](auto fetchPub,
                         folly::coro::Baton& waiting,
                         folly::coro::Baton& release,
-                        bool callTwice) -> folly::coro::Task<void> {
+                        bool callTwice) -> folly::coro::movable_task<void> {
     auto blocked =
         fetchPub->object(0, 0, 0, makeBuf(10), noExtensions(), false);
     EXPECT_TRUE(blocked.hasError());

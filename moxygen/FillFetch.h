@@ -26,9 +26,8 @@ std::optional<Fetch> makeFillFetch(
     uint8_t priority,
     const TrackRequestParameters& subscriptionParams);
 
-using FillFetchFn = folly::Function<folly::coro::Task<Publisher::FetchResult>(
-    Fetch,
-    std::shared_ptr<FetchConsumer>)>;
+using FillFetchFn = folly::Function<folly::coro::movable_task<
+    Publisher::FetchResult>(Fetch, std::shared_ptr<FetchConsumer>)>;
 
 // Serves a fill from `fetchFn`. The fill stream opens before this returns, so
 // that a PUBLISH_DONE sent right after counts it.

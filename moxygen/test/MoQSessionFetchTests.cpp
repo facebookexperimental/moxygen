@@ -1031,7 +1031,7 @@ CO_TEST_P_X(Draft18Test, FetchFailsOnPeerFinWithoutReply) {
   folly::coro::Baton done;
   folly::coro::co_withExecutor(
       MoQExecutor_.get(),
-      folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+      folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
         auto result = co_await clientSession_->fetch(
             getFetch({0, 0}, {0, 1}), fetchCallback_);
         if (result.hasError()) {
@@ -1074,7 +1074,7 @@ CO_TEST_P_X(Draft18Test, FetchFailsOnPeerResetWithoutReply) {
   folly::coro::Baton done;
   folly::coro::co_withExecutor(
       MoQExecutor_.get(),
-      folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+      folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
         auto result = co_await clientSession_->fetch(
             getFetch({0, 0}, {0, 1}), fetchCallback_);
         if (result.hasError()) {
@@ -1381,7 +1381,7 @@ CO_TEST_P_X(Draft18Test, FetchFailsOnPeerStopSendingWithoutReply) {
   folly::coro::Baton done;
   folly::coro::co_withExecutor(
       MoQExecutor_.get(),
-      folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+      folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
         auto result = co_await clientSession_->fetch(
             getFetch({0, 0}, {0, 1}), fetchCallback_);
         if (result.hasError()) {
@@ -1605,8 +1605,8 @@ class PendingUpdateFetchHandle : public Publisher::FetchHandle {
       ResetStreamErrorCode /*code*/ =
           ResetStreamErrorCode::CANCELLED) override {}
 
-  folly::coro::Task<folly::Expected<RequestOk, RequestError>> requestUpdate(
-      RequestUpdate update) override {
+  folly::coro::movable_task<folly::Expected<RequestOk, RequestError>>
+  requestUpdate(RequestUpdate update) override {
     updateArrived.post();
     co_await releaseReply;
     co_return RequestOk{.requestID = update.requestID};
@@ -1683,7 +1683,7 @@ CO_TEST_P_X(Draft18Test, DrainClosesSessionWhenEarlyCloseEndsLastFetch) {
   folly::coro::Baton done;
   folly::coro::co_withExecutor(
       MoQExecutor_.get(),
-      folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+      folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
         auto result = co_await clientSession_->fetch(
             getFetch({0, 0}, {0, 1}), fetchCallback_);
         EXPECT_TRUE(result.hasError());
@@ -2199,7 +2199,7 @@ CO_TEST_P_X(Draft22Test, FillArrivesBeforeSubscribeOk) {
       folly::coro::co_withExecutor(
           &eventBase_,
           folly::coro::co_invoke(
-              [&]() -> folly::coro::Task<Publisher::SubscribeResult> {
+              [&]() -> folly::coro::movable_task<Publisher::SubscribeResult> {
                 auto res = co_await clientSession_->subscribe(
                     subscribeWithFill(kTestTrackName, /*joiningStart=*/1),
                     subscribeCallback_);
@@ -2312,7 +2312,7 @@ CO_TEST_P_X(MoQSessionTest, NoSubscriptionEndForInFlightFetchAtClose) {
   folly::coro::Baton fetchReturned;
   folly::coro::co_withExecutor(
       MoQExecutor_.get(),
-      folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+      folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
         co_await clientSession_->fetch(
             getFetch({0, 0}, {0, 1}), fetchCallback_);
         fetchReturned.post();
@@ -2671,21 +2671,22 @@ CO_TEST_P_X(MoQSessionTest, FetchCancelledWhileFetchOkQueued) {
           clientSession_->subscribe(getSubscribe(kTestTrackName), consumerX))
           .start()
           .via(&eventBase_);
-  auto fetchY = folly::coro::co_withExecutor(
-                    &eventBase_,
-                    folly::coro::co_withCancellation(
-                        cancelY.getToken(),
-                        folly::coro::co_invoke(
-                            [&]() -> folly::coro::Task<Publisher::FetchResult> {
-                              auto res = co_await folly::coro::co_awaitTry(
-                                  clientSession_->fetch(
-                                      getFetch({0, 0}, {0, 1}), consumerY));
-                              yCallerResumed = true;
-                              trace += "[Y caller resumed] ";
-                              co_return std::move(res).value();
-                            })))
-                    .start()
-                    .via(&eventBase_);
+  auto fetchY =
+      folly::coro::co_withExecutor(
+          &eventBase_,
+          folly::coro::co_withCancellation(
+              cancelY.getToken(),
+              folly::coro::co_invoke(
+                  [&]() -> folly::coro::movable_task<Publisher::FetchResult> {
+                    auto res =
+                        co_await folly::coro::co_awaitTry(clientSession_->fetch(
+                            getFetch({0, 0}, {0, 1}), consumerY));
+                    yCallerResumed = true;
+                    trace += "[Y caller resumed] ";
+                    co_return std::move(res).value();
+                  })))
+          .start()
+          .via(&eventBase_);
   co_await serverSawX;
   co_await serverSawY;
 

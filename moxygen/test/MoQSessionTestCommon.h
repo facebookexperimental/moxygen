@@ -198,20 +198,20 @@ class MoQSessionTest : public testing::TestWithParam<VersionParams>,
       moxygen::Setup setup,
       const std::shared_ptr<MoQSession>&) override;
 
-  virtual folly::coro::Task<void> setupMoQSession();
-  virtual folly::coro::Task<void> setupMoQSessionForPublish(
+  virtual folly::coro::movable_task<void> setupMoQSession();
+  virtual folly::coro::movable_task<void> setupMoQSessionForPublish(
       uint64_t maxRequestID = 10);
 
   // Shared body for the PUBLISH REQUEST_UPDATE round-trip tests on both
   // MoQSessionTest and Draft18Test. okFailureMsg is logged if the REQUEST_OK
   // reply to the requestUpdate is missing.
-  folly::coro::Task<void> publishRequestUpdateRoundTrip(
+  folly::coro::movable_task<void> publishRequestUpdateRoundTrip(
       std::string_view okFailureMsg);
 
   folly::DrivableExecutor* getExecutor();
 
  protected:
-  using TaskFetchResult = folly::coro::Task<Publisher::FetchResult>;
+  using TaskFetchResult = folly::coro::movable_task<Publisher::FetchResult>;
   void expectFetch(
       const std::function<
           TaskFetchResult(Fetch, std::shared_ptr<FetchConsumer>)>& lambda,
@@ -235,7 +235,8 @@ class MoQSessionTest : public testing::TestWithParam<VersionParams>,
       std::shared_ptr<TrackConsumer> pub,
       std::optional<AbsoluteLocation> largest);
 
-  using TaskSubscribeResult = folly::coro::Task<Publisher::SubscribeResult>;
+  using TaskSubscribeResult =
+      folly::coro::movable_task<Publisher::SubscribeResult>;
 
   std::shared_ptr<moxygen::MockSubscriberStats> getSubscriberStatsCallback(
       MoQControlCodec::Direction direction);
@@ -279,11 +280,11 @@ class MoQSessionTest : public testing::TestWithParam<VersionParams>,
       std::shared_ptr<TrackConsumer> pub,
       std::shared_ptr<SubgroupConsumer> sgp,
       std::shared_ptr<MockSubgroupConsumer> sgc)>;
-  folly::coro::Task<void> publishValidationTest(
+  folly::coro::movable_task<void> publishValidationTest(
       TestLogicFn testLogic,
       TrackConsumer::BeginSubgroupOptions beginOptions = {});
 
-  folly::coro::Task<void> rescheduleN(int n);
+  folly::coro::movable_task<void> rescheduleN(int n);
 
   // Returns the stream ID of the nth (0-based) object uni stream on the server.
   // In draft 18, the server uses uni stream 2 for its outgoing control,

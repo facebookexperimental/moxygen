@@ -91,7 +91,8 @@ class SimpleSubscriptionHandle : public SubscriptionHandle {
       moxygen::ResetStreamErrorCode /*code*/ =
           moxygen::ResetStreamErrorCode::CANCELLED) override {}
 
-  folly::coro::Task<RequestUpdateResult> requestUpdate(RequestUpdate) override {
+  folly::coro::movable_task<RequestUpdateResult> requestUpdate(
+      RequestUpdate) override {
     co_return folly::makeUnexpected(
         RequestError{
             RequestID(0), RequestErrorCode::INTERNAL_ERROR, "Not supported"});
@@ -125,7 +126,7 @@ class PyMoQPublisher : public Subscriber,
         trackName_(std::move(trackName)),
         options_(options) {}
 
-  folly::coro::Task<int> run() noexcept {
+  folly::coro::movable_task<int> run() noexcept {
     try {
       std::vector<std::string> alpns =
           getDefaultMoqtProtocols(!options_.useLegacySetup);
@@ -221,7 +222,7 @@ class PyMoQPublisher : public Subscriber,
     }
   }
 
-  folly::coro::Task<PublishNamespaceResult> publishNamespace(
+  folly::coro::movable_task<PublishNamespaceResult> publishNamespace(
       PublishNamespace pubNs,
       std::shared_ptr<PublishNamespaceCallback>) override {
     co_return std::make_shared<PublishNamespaceHandle>(PublishNamespaceOk{

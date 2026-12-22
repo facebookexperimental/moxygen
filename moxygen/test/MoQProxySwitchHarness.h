@@ -90,7 +90,7 @@ class SwitchTestHub : public Publisher,
   SwitchTestHub(uint64_t id, std::shared_ptr<SwitchOrigin> origin)
       : id_(id), origin_(std::move(origin)) {}
 
-  folly::coro::Task<SubscribeResult> subscribe(
+  folly::coro::movable_task<SubscribeResult> subscribe(
       SubscribeRequest request,
       std::shared_ptr<TrackConsumer> consumer) override;
   // Answers a standalone FETCH with the objects of its range the hub has
@@ -98,7 +98,7 @@ class SwitchTestHub : public Publisher,
   // takes all of the end group. As a relay does, the hub serves up to the
   // largest object it has published, and FETCH_OK's exclusive end says where
   // the reply stops.
-  folly::coro::Task<FetchResult> fetch(
+  folly::coro::movable_task<FetchResult> fetch(
       Fetch fetch,
       std::shared_ptr<FetchConsumer> consumer) override;
 
@@ -231,7 +231,7 @@ class ScriptedUpstreamProvider : public MoQUpstreamProvider {
     return attempts_;
   }
 
-  folly::coro::Task<MoQUpstreamSessionResult> getSession(
+  folly::coro::movable_task<MoQUpstreamSessionResult> getSession(
       const FullTrackName& fullTrackName,
       const TrackRequestParameters& params,
       bool hasFallbackProvider) override;

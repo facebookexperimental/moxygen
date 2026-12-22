@@ -207,7 +207,7 @@ class SessionGoawayRecorder : public Subscriber {
 class SwitchOriginControlTest : public Test {
  protected:
   void SetUp() override {
-    run([&]() -> folly::coro::Task<void> {
+    run([&]() -> folly::coro::movable_task<void> {
       link_ = co_await links_.connect(hub_);
       link_->client->setSubscribeHandler(sessionGoaways_);
       hub_->attach(link_->server);
@@ -225,7 +225,7 @@ class SwitchOriginControlTest : public Test {
     drive();
   }
 
-  void run(folly::Function<folly::coro::Task<void>()> body) {
+  void run(folly::Function<folly::coro::movable_task<void>()> body) {
     folly::coro::blockingWait(body(), &eventBase_);
     drive();
   }

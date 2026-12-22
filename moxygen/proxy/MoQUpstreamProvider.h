@@ -40,7 +40,7 @@ class MoQUpstreamProvider {
   // session must share one MoQUpstreamGoaways. Complete promptly once the
   // task is cancelled: a proxy track waits for it before it gives up on an
   // upstream, so its viewers wait too.
-  virtual folly::coro::Task<MoQUpstreamSessionResult> getSession(
+  virtual folly::coro::movable_task<MoQUpstreamSessionResult> getSession(
       const FullTrackName& fullTrackName,
       const TrackRequestParameters& params,
       bool hasFallbackProvider /* used for logging/stats */) = 0;

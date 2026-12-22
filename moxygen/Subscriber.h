@@ -23,7 +23,7 @@
 //
 // And the remote peer will receive a callback
 //
-// folly::coro::Task<PublishNamespaceResult> publishNamespace(...) {
+// folly::coro::movable_task<PublishNamespaceResult> publishNamespace(...) {
 //   verify publishNamespace
 //   create PublishNamespaceHandle
 //   Fill in publishNamespaceOk
@@ -56,7 +56,7 @@ class Subscriber {
         ResetStreamErrorCode /*code*/ = ResetStreamErrorCode::CANCELLED) {}
 
     using RequestUpdateResult = folly::Expected<RequestOk, RequestError>;
-    virtual folly::coro::Task<RequestUpdateResult> requestUpdate(
+    virtual folly::coro::movable_task<RequestUpdateResult> requestUpdate(
         RequestUpdate reqUpdate) {
       co_return folly::makeUnexpected(
           RequestError{
@@ -92,7 +92,7 @@ class Subscriber {
   // Send/respond to PUBLISH_NAMESPACE
   using PublishNamespaceResult = folly::
       Expected<std::shared_ptr<PublishNamespaceHandle>, PublishNamespaceError>;
-  virtual folly::coro::Task<PublishNamespaceResult> publishNamespace(
+  virtual folly::coro::movable_task<PublishNamespaceResult> publishNamespace(
       PublishNamespace pubNs,
       std::shared_ptr<PublishNamespaceCallback> = nullptr) {
     return folly::coro::makeTask<PublishNamespaceResult>(folly::makeUnexpected(
@@ -105,7 +105,7 @@ class Subscriber {
   // Result of a PUBLISH request containing consumer and async reply
   struct PublishConsumerAndReplyTask {
     std::shared_ptr<TrackConsumer> consumer;
-    folly::coro::Task<folly::Expected<PublishOk, PublishError>> reply;
+    folly::coro::movable_task<folly::Expected<PublishOk, PublishError>> reply;
     // True if consumer can be used before reply completes.
     bool consumerReady{false};
   };

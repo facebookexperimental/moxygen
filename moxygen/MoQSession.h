@@ -320,9 +320,9 @@ class MoQSession : public Subscriber,
       std::string newSessionUri,
       std::chrono::milliseconds timeout);
 
-  folly::coro::Task<Setup> setup(Setup setup);
+  folly::coro::movable_task<Setup> setup(Setup setup);
   folly::Expected<folly::Unit, quic::TransportErrorCode> sendSetup(Setup setup);
-  folly::coro::Task<Setup> awaitPeerSetup();
+  folly::coro::movable_task<Setup> awaitPeerSetup();
 
   void setMaxConcurrentRequests(uint64_t maxConcurrent);
 
@@ -340,14 +340,14 @@ class MoQSession : public Subscriber,
 
   static std::string getMoQTImplementationString(uint64_t version);
 
-  folly::coro::Task<TrackStatusResult> trackStatus(
+  folly::coro::movable_task<TrackStatusResult> trackStatus(
       TrackStatus trackStatus) override;
 
-  folly::coro::Task<SubscribeResult> subscribe(
+  folly::coro::movable_task<SubscribeResult> subscribe(
       SubscribeRequest sub,
       std::shared_ptr<TrackConsumer> callback) override;
 
-  folly::coro::Task<FetchResult> fetch(
+  folly::coro::movable_task<FetchResult> fetch(
       Fetch fetch,
       std::shared_ptr<FetchConsumer> fetchy) override;
 
@@ -355,7 +355,7 @@ class MoQSession : public Subscriber,
     SubscribeResult subscribeResult;
     FetchResult fetchResult;
   };
-  folly::coro::Task<JoinResult> join(
+  folly::coro::movable_task<JoinResult> join(
       SubscribeRequest subscribe,
       std::shared_ptr<TrackConsumer> subscribeCallback,
       uint64_t joiningStart,
@@ -770,7 +770,7 @@ class MoQSession : public Subscriber,
       proxygen::WebTransport::StreamData initialData) noexcept;
 
   // Used to tease apart the control stream from subscribe namespace streams.
-  folly::coro::Task<void> bidiStreamDemuxer(
+  folly::coro::movable_task<void> bidiStreamDemuxer(
       ReadHandleRef readHandle,
       proxygen::WebTransport::StreamWriteHandle* writeHandle) noexcept;
 
@@ -834,7 +834,7 @@ class MoQSession : public Subscriber,
 
   // Serves a subscription's fill below draft 22, as a standalone FETCH for an
   // absolute range and a Joining FETCH otherwise.
-  folly::coro::Task<void> sendFetchForFill(
+  folly::coro::movable_task<void> sendFetchForFill(
       std::shared_ptr<MoQSession> session,
       RequestID subscribeID,
       SubscribeRequest sub,
@@ -966,10 +966,10 @@ class MoQSession : public Subscriber,
   const SessionId id_{makeSessionId()};
   std::optional<uint64_t> mlogSessionId_;
 
-  folly::coro::Task<void> controlWriteLoop(
+  folly::coro::movable_task<void> controlWriteLoop(
       proxygen::WebTransport::StreamWriteHandle* writeHandle);
 
-  folly::coro::Task<void> dataStreamReadLoop(
+  folly::coro::movable_task<void> dataStreamReadLoop(
       std::shared_ptr<MoQSession> session,
       ReadHandleRef readHandle,
       proxygen::WebTransport::StreamData initialBufferedData = {
@@ -987,7 +987,7 @@ class MoQSession : public Subscriber,
 
   void replayBufferedUniStreams();
 
-  folly::coro::Task<void> handlePreSetupUniStream(
+  folly::coro::movable_task<void> handlePreSetupUniStream(
       std::shared_ptr<MoQSession> session,
       ReadHandleRef readHandle);
 
@@ -1016,7 +1016,7 @@ class MoQSession : public Subscriber,
       Priority subPriority,
       GroupOrder groupOrder);
 
-  folly::coro::Task<void> handleTrackStatus(
+  folly::coro::movable_task<void> handleTrackStatus(
       TrackStatus trackStatus,
       std::shared_ptr<ReplyContext> replyContext);
   void trackStatusOk(
@@ -1026,7 +1026,7 @@ class MoQSession : public Subscriber,
       const TrackStatusError& trackStatusError,
       ReplyContext& replyContext);
 
-  folly::coro::Task<void> handleSubscribe(
+  folly::coro::movable_task<void> handleSubscribe(
       SubscribeRequest sub,
       std::shared_ptr<TrackPublisherImpl> trackPublisher,
       std::shared_ptr<ReplyContext> replyContext);
@@ -1064,7 +1064,7 @@ class MoQSession : public Subscriber,
   class JoiningDependencyTimeout;
   using JoiningDependencyResult = folly::Expected<FullTrackName, FetchError>;
 
-  folly::coro::Task<void> handleFetch(
+  folly::coro::movable_task<void> handleFetch(
       Fetch fetch,
       std::shared_ptr<FetchPublisherImpl> fetchPublisher,
       std::shared_ptr<ReplyContext> replyContext,
@@ -1102,7 +1102,7 @@ class MoQSession : public Subscriber,
   void onFetchStalled(RequestID requestID);
 
   class ReceiverSubscriptionHandle;
-  folly::coro::Task<void> handlePublish(
+  folly::coro::movable_task<void> handlePublish(
       PublishRequest publish,
       std::shared_ptr<ReceiverSubscriptionHandle> publishHandle,
       std::shared_ptr<ReplyContext> replyContext);
@@ -1226,7 +1226,7 @@ class MoQSession : public Subscriber,
       const RequestUpdate& reqUpdate,
       const std::shared_ptr<BidiStreamControl>& control = nullptr);
 
-  folly::coro::Task<void> controlReadLoop(
+  folly::coro::movable_task<void> controlReadLoop(
       ReadHandleRef readHandle,
       proxygen::WebTransport::StreamData initialData,
       std::unique_ptr<MoQControlCodec> codec = nullptr,
@@ -1301,15 +1301,15 @@ class MoQSession : public Subscriber,
   // registered until the handler returns, whichever path it takes.
   void spawnInboundHandler(
       RequestID requestID,
-      folly::coro::Task<void> handler);
+      folly::coro::movable_task<void> handler);
   // Starts task on the session executor under token. onDone runs when the task
   // ends, however it ends.
   void startDetached(
       folly::CancellationToken token,
-      folly::coro::Task<void> task);
+      folly::coro::movable_task<void> task);
   void startDetached(
       folly::CancellationToken token,
-      folly::coro::Task<void> task,
+      folly::coro::movable_task<void> task,
       folly::Function<void()> onDone);
   // Returns whether a handler was still running.
   bool cancelInboundRequest(RequestID requestID);

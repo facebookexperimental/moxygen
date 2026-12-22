@@ -24,7 +24,7 @@ CO_TEST_P_X(Draft22Test, TrackStatusOmitsUnrequestedTrackProperties) {
   EXPECT_CALL(*serverPublisher, trackStatus(_))
       .WillOnce(
           [](TrackStatus request)
-              -> folly::coro::Task<Publisher::TrackStatusResult> {
+              -> folly::coro::movable_task<Publisher::TrackStatusResult> {
             EXPECT_FALSE(request.includeProperties);
             auto ok = makeTrackStatusOkResult(request, AbsoluteLocation{0, 0});
             ok.trackProperties.insertMutableExtension(
@@ -53,7 +53,7 @@ CO_TEST_P_X(TrackStatusTest, TrackStatusOk) {
       .WillOnce(
           testing::Invoke(
               [](TrackStatus request)
-                  -> folly::coro::Task<Publisher::TrackStatusResult> {
+                  -> folly::coro::movable_task<Publisher::TrackStatusResult> {
                 co_return makeTrackStatusOkResult(
                     request, AbsoluteLocation{0, 0});
               }));
@@ -69,7 +69,7 @@ CO_TEST_P_X(TrackStatusTest, FailedWriteDoesNotReachPeer) {
   EXPECT_CALL(*serverPublisher, trackStatus(_))
       .WillOnce(
           [](TrackStatus request)
-              -> folly::coro::Task<Publisher::TrackStatusResult> {
+              -> folly::coro::movable_task<Publisher::TrackStatusResult> {
             co_return makeTrackStatusOkResult(request, AbsoluteLocation{0, 0});
           });
 
@@ -97,7 +97,7 @@ CO_TEST_P_X(Draft16TrackStatusTest, TrackStatusExceptionReleasesRequestID) {
       .WillOnce(
           testing::Invoke(
               [](TrackStatus)
-                  -> folly::coro::Task<Publisher::TrackStatusResult> {
+                  -> folly::coro::movable_task<Publisher::TrackStatusResult> {
                 co_yield folly::coro::co_error(
                     std::runtime_error("trackStatus exploded"));
               }));
@@ -120,13 +120,14 @@ CO_TEST_P_X(Draft18Test, TrackStatusExceptionReleasesBidiStreamCredit) {
   EXPECT_CALL(*clientSubscriberStatsCallback_, onTrackStatus()).Times(2);
   EXPECT_CALL(*serverPublisher, trackStatus(_))
       .WillOnce(
-          [](TrackStatus) -> folly::coro::Task<Publisher::TrackStatusResult> {
+          [](TrackStatus)
+              -> folly::coro::movable_task<Publisher::TrackStatusResult> {
             co_yield folly::coro::co_error(
                 std::runtime_error("trackStatus exploded"));
           })
       .WillOnce(
           [](TrackStatus request)
-              -> folly::coro::Task<Publisher::TrackStatusResult> {
+              -> folly::coro::movable_task<Publisher::TrackStatusResult> {
             co_return makeTrackStatusOkResult(request, AbsoluteLocation{0, 0});
           });
 
@@ -150,7 +151,7 @@ CO_TEST_P_X(TrackStatusTest, TrackStatusWithAuthorizationToken) {
       .WillOnce(
           testing::Invoke(
               [](TrackStatus request)
-                  -> folly::coro::Task<Publisher::TrackStatusResult> {
+                  -> folly::coro::movable_task<Publisher::TrackStatusResult> {
                 EXPECT_EQ(request.params.size(), 5);
                 auto verifyParam = [](const auto& param,
                                       const std::string& expectedTokenValue) {
@@ -204,7 +205,7 @@ CO_TEST_P_X(TrackStatusTest, TrackStatusPublisherException) {
       .WillRepeatedly(
           testing::Invoke(
               [](TrackStatus)
-                  -> folly::coro::Task<Publisher::TrackStatusResult> {
+                  -> folly::coro::movable_task<Publisher::TrackStatusResult> {
                 throw std::runtime_error("publisher exploded");
                 co_return makeTrackStatusOkResult({}, AbsoluteLocation{0, 0});
               }));
@@ -453,7 +454,7 @@ CO_TEST_P_X(Draft18Test, TrackStatusFailsOnPeerFinWithoutReply) {
   EXPECT_CALL(*serverPublisher, trackStatus(_))
       .WillOnce(
           [&](TrackStatus request)
-              -> folly::coro::Task<Publisher::TrackStatusResult> {
+              -> folly::coro::movable_task<Publisher::TrackStatusResult> {
             serverSawRequest.post();
             co_await releaseHandler;
             co_return makeTrackStatusOkResult(request);
@@ -463,7 +464,7 @@ CO_TEST_P_X(Draft18Test, TrackStatusFailsOnPeerFinWithoutReply) {
   folly::coro::Baton done;
   folly::coro::co_withExecutor(
       MoQExecutor_.get(),
-      folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+      folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
         auto result = co_await clientSession_->trackStatus(getTrackStatus());
         if (result.hasError()) {
           errorCode = result.error().errorCode;

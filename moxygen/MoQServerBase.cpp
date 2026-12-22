@@ -39,7 +39,7 @@ std::shared_ptr<MoQSession> MoQServerBase::createSession(
       authTokenCacheEnabled_);
 }
 
-folly::coro::Task<void> MoQServerBase::handleClientSession(
+folly::coro::movable_task<void> MoQServerBase::handleClientSession(
     std::shared_ptr<MoQSession> clientSession) {
   // Keep the server alive through the co_await so the terminateClientSession
   // virtual dispatch is safe even if the caller's shared_ptr has been dropped.

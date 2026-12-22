@@ -50,12 +50,12 @@ class ManagedSubscription final
   ManagedSubscription(ManagedSubscription&&) = delete;
   ManagedSubscription& operator=(ManagedSubscription&&) = delete;
 
-  folly::coro::Task<SubscribeResult> subscribe();
-  folly::coro::Task<Publisher::FetchResult> subscribeWithJoiningFetch(
+  folly::coro::movable_task<SubscribeResult> subscribe();
+  folly::coro::movable_task<Publisher::FetchResult> subscribeWithJoiningFetch(
       RequestID downstreamRequestID,
       std::shared_ptr<FetchConsumer> consumer,
       FetchType fetchType);
-  folly::coro::Task<Publisher::FetchResult> subscribeWithJoiningFetch(
+  folly::coro::movable_task<Publisher::FetchResult> subscribeWithJoiningFetch(
       Fetch fetch,
       std::shared_ptr<FetchConsumer> consumer);
   void unsubscribe();
@@ -117,15 +117,15 @@ class ManagedSubscription final
   void startAttempts(std::chrono::milliseconds delay);
   std::chrono::milliseconds nextRetryDelay(
       std::optional<std::chrono::milliseconds> retryInterval = std::nullopt);
-  folly::coro::Task<std::optional<GroupOrder>> waitUntilFetchable();
-  folly::coro::Task<Publisher::FetchResult> fetchWhenReady(
+  folly::coro::movable_task<std::optional<GroupOrder>> waitUntilFetchable();
+  folly::coro::movable_task<Publisher::FetchResult> fetchWhenReady(
       Fetch fetch,
       std::shared_ptr<FetchConsumer> consumer,
       bool useSubscriptionGroupOrder);
-  folly::coro::Task<Publisher::FetchResult> issueJoiningFetch(
+  folly::coro::movable_task<Publisher::FetchResult> issueJoiningFetch(
       Fetch fetch,
       std::shared_ptr<FetchConsumer> consumer);
-  static folly::coro::Task<void> runAttempts(
+  static folly::coro::movable_task<void> runAttempts(
       std::shared_ptr<ManagedSubscription> self,
       std::chrono::milliseconds delay);
 

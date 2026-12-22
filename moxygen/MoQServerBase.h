@@ -113,7 +113,7 @@ class MoQServerBase : public MoQSession::ServerSetupCallback,
       std::shared_ptr<MoQExecutor> executor);
 
   // Coroutine to handle client session lifecycle
-  folly::coro::Task<void> handleClientSession(
+  folly::coro::movable_task<void> handleClientSession(
       std::shared_ptr<MoQSession> clientSession);
 
   // Create a logger from the factory if one is set

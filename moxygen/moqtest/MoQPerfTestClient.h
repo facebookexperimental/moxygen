@@ -43,8 +43,8 @@ class SubscriberState {
   SubscriberState(SubscriberState&&) = delete;
   SubscriberState& operator=(SubscriberState&&) = delete;
 
-  folly::coro::Task<void> connect();
-  folly::coro::Task<void> subscribe(
+  folly::coro::movable_task<void> connect();
+  folly::coro::movable_task<void> subscribe(
       const MoQTestParameters& params,
       uint32_t deliveryTimeoutMs);
 
@@ -114,7 +114,7 @@ class MoQPerfTestClient {
   ~MoQPerfTestClient() = default;
 
   // Run the performance test
-  folly::coro::Task<void> run();
+  folly::coro::movable_task<void> run();
 
   struct TestResults {
     size_t subscribersReached{0}; // peak
@@ -145,7 +145,7 @@ class MoQPerfTestClient {
 
  private:
   // Add a new subscriber
-  folly::coro::Task<void> addSubscriber();
+  folly::coro::movable_task<void> addSubscriber();
 
   // Configuration
   folly::EventBase* evb_;

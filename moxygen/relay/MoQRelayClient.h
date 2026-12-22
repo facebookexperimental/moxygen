@@ -38,7 +38,7 @@ class MoQRelayClient {
     }
   }
 
-  folly::coro::Task<void> setup(
+  folly::coro::movable_task<void> setup(
       std::shared_ptr<Publisher> publisher,
       std::shared_ptr<Subscriber> subscriber,
       std::chrono::milliseconds connectTimeout = std::chrono::seconds(5),
@@ -55,7 +55,7 @@ class MoQRelayClient {
         alpns);
   }
 
-  folly::coro::Task<void> connectAndSendSetup(
+  folly::coro::movable_task<void> connectAndSendSetup(
       std::shared_ptr<Publisher> publisher,
       std::shared_ptr<Subscriber> subscriber,
       std::chrono::milliseconds connectTimeout = std::chrono::seconds(5),
@@ -72,11 +72,11 @@ class MoQRelayClient {
         alpns);
   }
 
-  folly::coro::Task<Setup> awaitSetupComplete() {
+  folly::coro::movable_task<Setup> awaitSetupComplete() {
     return moqClient_->awaitSetupComplete();
   }
 
-  folly::coro::Task<void> run(
+  folly::coro::movable_task<void> run(
       std::shared_ptr<Publisher> publisher,
       std::vector<TrackNamespace> namespaces) {
     try {

@@ -45,7 +45,7 @@ const std::string kCatalog = R"({"tracks":[
 // Serves the catalog as object {0,0} and each lane live from group 41.
 class Origin : public Publisher {
  public:
-  folly::coro::Task<SubscribeResult> subscribe(
+  folly::coro::movable_task<SubscribeResult> subscribe(
       SubscribeRequest request,
       std::shared_ptr<TrackConsumer> consumer) override {
     const TrackAlias alias{request.requestID.value};
@@ -59,7 +59,7 @@ class Origin : public Publisher {
     co_return std::make_shared<NiceMock<MockSubscriptionHandle>>(std::move(ok));
   }
 
-  folly::coro::Task<FetchResult> fetch(
+  folly::coro::movable_task<FetchResult> fetch(
       Fetch fetch,
       std::shared_ptr<FetchConsumer> consumer) override {
     if (fetch.fullTrackName.trackName != "catalog") {
@@ -82,7 +82,7 @@ class FixedUpstreamProvider : public MoQUpstreamProvider {
   explicit FixedUpstreamProvider(std::shared_ptr<MoQSession> session)
       : session_(std::move(session)) {}
 
-  folly::coro::Task<MoQUpstreamSessionResult> getSession(
+  folly::coro::movable_task<MoQUpstreamSessionResult> getSession(
       const FullTrackName&,
       const TrackRequestParameters&,
       bool) override {
@@ -100,7 +100,7 @@ class PausedRetryPublisher
   PausedRetryPublisher(std::shared_ptr<Publisher> proxy, MoQExecutor& executor)
       : proxy_(std::move(proxy)), executor_(executor) {}
 
-  folly::coro::Task<SubscribeResult> subscribe(
+  folly::coro::movable_task<SubscribeResult> subscribe(
       SubscribeRequest request,
       std::shared_ptr<TrackConsumer> consumer) override {
     if (request.fullTrackName.trackName == "video1" &&
@@ -136,7 +136,7 @@ class PausedRetryPublisher
     co_return result;
   }
 
-  folly::coro::Task<FetchResult> fetch(
+  folly::coro::movable_task<FetchResult> fetch(
       Fetch fetch,
       std::shared_ptr<FetchConsumer> consumer) override {
     if (fetch.fullTrackName.trackName != "catalog") {
@@ -168,7 +168,7 @@ class ObservedPublisher : public Publisher {
   explicit ObservedPublisher(std::shared_ptr<Publisher> publisher)
       : publisher_(std::move(publisher)) {}
 
-  folly::coro::Task<SubscribeResult> subscribe(
+  folly::coro::movable_task<SubscribeResult> subscribe(
       SubscribeRequest request,
       std::shared_ptr<TrackConsumer> consumer) override {
     if (request.fullTrackName.trackName == "video1") {
@@ -185,7 +185,7 @@ class ObservedPublisher : public Publisher {
     co_return result;
   }
 
-  folly::coro::Task<FetchResult> fetch(
+  folly::coro::movable_task<FetchResult> fetch(
       Fetch fetch,
       std::shared_ptr<FetchConsumer> consumer) override {
     fetchArrived.setValue();
@@ -378,11 +378,12 @@ class LaneManagerIntegrationTest : public testing::Test,
              eventBase_.getNotificationQueueSize() > 0);
   }
 
-  void run(folly::coro::Task<void> body) {
+  void run(folly::coro::movable_task<void> body) {
     folly::coro::blockingWait(std::move(body), &eventBase_);
   }
 
-  folly::coro::Task<Link*> connect(std::shared_ptr<Publisher> publisher) {
+  folly::coro::movable_task<Link*> connect(
+      std::shared_ptr<Publisher> publisher) {
     auto link = std::make_unique<Link>();
     std::tie(link->clientWt, link->serverWt) =
         FakeSharedWebTransport::makeSharedWebTransport();
@@ -421,14 +422,14 @@ class LaneManagerIntegrationTest : public testing::Test,
     co_return links_.back().get();
   }
 
-  folly::coro::Task<void> startProxy() {
+  folly::coro::movable_task<void> startProxy() {
     auto* upstream = co_await connect(origin_);
     proxy_ = MoQProxy::create(
         {std::make_shared<FixedUpstreamProvider>(upstream->client)});
   }
 
   // A viewer session whose publish handler is a router over the proxy.
-  folly::coro::Task<Link*> connectViewer(
+  folly::coro::movable_task<Link*> connectViewer(
       uint64_t groupsPerLane = 10,
       LaneManagerAbrOptions abr = {}) {
     co_return co_await connect(
@@ -442,14 +443,14 @@ class LaneManagerIntegrationTest : public testing::Test,
   }
 
   template <typename Predicate>
-  folly::coro::Task<bool> waitUntil(Predicate predicate) {
+  folly::coro::movable_task<bool> waitUntil(Predicate predicate) {
     for (int i = 0; i < 2000 && !predicate(); i++) {
       co_await folly::coro::co_reschedule_on_current_executor;
     }
     co_return predicate();
   }
 
-  folly::coro::Task<void> checkTrackEndDrains(
+  folly::coro::movable_task<void> checkTrackEndDrains(
       bool virtualTrack,
       bool closeProxy = false) {
     co_await startProxy();
@@ -555,7 +556,7 @@ class LaneManagerIntegrationTest : public testing::Test,
 };
 
 TEST_F(LaneManagerIntegrationTest, VirtualSubscribeServesTheLaneWithItsInit) {
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     co_await startProxy();
     auto* viewer = co_await connectViewer();
     auto recorder = std::make_shared<Recorder>();
@@ -579,9 +580,9 @@ TEST_F(LaneManagerIntegrationTest, VirtualSubscribeServesTheLaneWithItsInit) {
 }
 
 TEST_F(LaneManagerIntegrationTest, UpstreamCloseBeforeSubscribeOkRecoversLane) {
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     struct ReconnectingProvider : MoQUpstreamProvider {
-      folly::coro::Task<MoQUpstreamSessionResult> getSession(
+      folly::coro::movable_task<MoQUpstreamSessionResult> getSession(
           const FullTrackName& track,
           const TrackRequestParameters&,
           bool) override {
@@ -602,7 +603,7 @@ TEST_F(LaneManagerIntegrationTest, UpstreamCloseBeforeSubscribeOkRecoversLane) {
         .WillOnce(
             [upstream](
                 SubscribeRequest request,
-                auto) -> folly::coro::Task<Publisher::SubscribeResult> {
+                auto) -> folly::coro::movable_task<Publisher::SubscribeResult> {
               EXPECT_EQ(request.fullTrackName.trackName, "video1");
               upstream->client->close(SessionCloseErrorCode::NO_ERROR);
               co_return folly::makeUnexpected(
@@ -666,7 +667,7 @@ TEST_F(
 // Viewer A warms video0 at the proxy under its own alias; viewer B then joins
 // the virtual track: history from the proxy's cache, then live.
 TEST_F(LaneManagerIntegrationTest, JoinsTheVirtualTrackOnAWarmLane) {
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     co_await startProxy();
     auto* a = co_await connectViewer();
     auto warm = std::make_shared<Recorder>();
@@ -709,7 +710,7 @@ TEST_F(LaneManagerIntegrationTest, JoinsTheVirtualTrackOnAWarmLane) {
 // The policy moves the viewer to video1 after two groups, so video1's group 43
 // replaces video0's.
 TEST_F(LaneManagerIntegrationTest, SwitchesLanesAtAGroupBoundary) {
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     co_await startProxy();
     auto* viewer = co_await connectViewer(/*groupsPerLane=*/2);
     auto recorder = std::make_shared<Recorder>();
@@ -738,7 +739,7 @@ TEST_F(LaneManagerIntegrationTest, SwitchesLanesAtAGroupBoundary) {
 }
 
 TEST_F(LaneManagerIntegrationTest, DescribedLanesReachTheViewer) {
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     co_await startProxy();
     LaneManagerAbrOptions abr;
     abr.describeLanes = true;
@@ -793,7 +794,7 @@ class TerminalLaneManagerIntegrationTest : public LaneManagerIntegrationTest {
   };
 
   void terminalCase(bool hold, StreamEnd end) {
-    run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+    run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
       co_await startProxy();
       auto policy = std::make_shared<TerminalPolicy>(hold);
       LaneManagerAbrOptions abr;
@@ -935,7 +936,7 @@ TEST_F(
 TEST_F(
     LaneManagerIntegrationTest,
     PendingJoiningFetchSurvivesVirtualUnsubscribe) {
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     co_await startProxy();
     auto retry = std::make_shared<PausedRetryPublisher>(proxy_, *executor_);
     auto observed =
@@ -1011,7 +1012,7 @@ TEST_F(
 }
 
 TEST_F(LaneManagerIntegrationTest, WarmStandbyPartialGroupCannotCommit) {
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     co_await startProxy();
     auto* warmer = co_await connect(proxy_);
     // Warm the source first so both catalog candidates are immediately ready.
@@ -1087,7 +1088,7 @@ TEST_F(LaneManagerIntegrationTest, WarmStandbyPartialGroupCannotCommit) {
 }
 
 TEST_F(LaneManagerIntegrationTest, HeldStreamCancellationRemainsLocal) {
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     co_await startProxy();
     auto holdCancelled = std::make_shared<folly::coro::SharedPromise<void>>();
     LaneManagerAbrOptions abr;
@@ -1163,7 +1164,7 @@ TEST_F(LaneManagerIntegrationTest, HeldStreamCancellationRemainsLocal) {
 }
 
 TEST_F(LaneManagerIntegrationTest, FormerLiveTrackEndDrainsItsAcceptedStream) {
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     co_await startProxy();
     auto outcome = std::make_shared<std::optional<SwitchOutcome>>();
     auto commits = std::make_shared<size_t>(0);

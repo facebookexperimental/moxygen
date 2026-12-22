@@ -145,7 +145,7 @@ ManagedSubscription::~ManagedSubscription() {
   unsubscribe();
 }
 
-folly::coro::Task<ManagedSubscription::SubscribeResult>
+folly::coro::movable_task<ManagedSubscription::SubscribeResult>
 ManagedSubscription::subscribe() {
   if (state_ == State::Idle) {
     startAttempts(0ms);
@@ -176,7 +176,7 @@ ManagedSubscription::subscribe() {
   }
 }
 
-folly::coro::Task<Publisher::FetchResult>
+folly::coro::movable_task<Publisher::FetchResult>
 ManagedSubscription::subscribeWithJoiningFetch(
     RequestID downstreamRequestID,
     std::shared_ptr<FetchConsumer> consumer,
@@ -200,14 +200,15 @@ ManagedSubscription::subscribeWithJoiningFetch(
       std::move(fetch), std::move(consumer), true);
 }
 
-folly::coro::Task<Publisher::FetchResult>
+folly::coro::movable_task<Publisher::FetchResult>
 ManagedSubscription::subscribeWithJoiningFetch(
     Fetch fetch,
     std::shared_ptr<FetchConsumer> consumer) {
   return fetchWhenReady(std::move(fetch), std::move(consumer), false);
 }
 
-folly::coro::Task<Publisher::FetchResult> ManagedSubscription::fetchWhenReady(
+folly::coro::movable_task<Publisher::FetchResult>
+ManagedSubscription::fetchWhenReady(
     Fetch fetch,
     std::shared_ptr<FetchConsumer> consumer,
     bool useSubscriptionGroupOrder) {
@@ -247,7 +248,7 @@ folly::coro::Task<Publisher::FetchResult> ManagedSubscription::fetchWhenReady(
       std::move(fetch), std::move(consumer));
 }
 
-folly::coro::Task<std::optional<GroupOrder>>
+folly::coro::movable_task<std::optional<GroupOrder>>
 ManagedSubscription::waitUntilFetchable() {
   if (state_ == State::Idle) {
     startAttempts(0ms);
@@ -287,7 +288,7 @@ ManagedSubscription::waitUntilFetchable() {
   }
 }
 
-folly::coro::Task<Publisher::FetchResult>
+folly::coro::movable_task<Publisher::FetchResult>
 ManagedSubscription::issueJoiningFetch(
     Fetch fetch,
     std::shared_ptr<FetchConsumer> consumer) {
@@ -422,7 +423,7 @@ std::chrono::milliseconds ManagedSubscription::nextRetryDelay(
   return retryBackoff_.nextDelay(retryInterval);
 }
 
-folly::coro::Task<void> ManagedSubscription::runAttempts(
+folly::coro::movable_task<void> ManagedSubscription::runAttempts(
     std::shared_ptr<ManagedSubscription> self,
     std::chrono::milliseconds delay) {
   auto finished = folly::makeGuard([&] { self->attemptInFlight_ = false; });

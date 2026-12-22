@@ -166,7 +166,7 @@ int main(int argc, char** argv) {
 
   // Each track parks in publishTrack until the peer turns forwarding on, so
   // publish them concurrently rather than serially.
-  std::vector<folly::coro::Task<void>> publishes;
+  std::vector<folly::coro::movable_task<void>> publishes;
   publishes.reserve(tracks.size());
   for (size_t i = 0; i < tracks.size(); i++) {
     XLOG(INFO) << "PUBLISH " << tracks[i].first.trackNamespace;
@@ -179,7 +179,7 @@ int main(int argc, char** argv) {
       &evb,
       folly::coro::co_invoke(
           [&publishes, &relayClient, &signalHandler, &anyFailed]()
-              -> folly::coro::Task<void> {
+              -> folly::coro::movable_task<void> {
             auto results =
                 co_await folly::coro::collectAllTryRange(std::move(publishes));
             for (const auto& result : results) {

@@ -52,7 +52,7 @@ class MoQCache {
   //
   // MoQCache internally coalesces multiple concurrent upstream requests for the
   // same object.
-  folly::coro::Task<Publisher::FetchResult> fetch(
+  folly::coro::movable_task<Publisher::FetchResult> fetch(
       Fetch fetch,
       std::shared_ptr<FetchConsumer> consumer,
       std::shared_ptr<Publisher> upstream);
@@ -365,14 +365,14 @@ class MoQCache {
   CacheEntry*
   getCachedObjectMaybe(CacheTrack& track, AbsoluteLocation obj, TimePoint now);
 
-  folly::coro::Task<Publisher::FetchResult> fetchImpl(
+  folly::coro::movable_task<Publisher::FetchResult> fetchImpl(
       std::shared_ptr<FetchHandle> fetchHandle,
       Fetch fetch,
       std::shared_ptr<CacheTrack> track,
       std::shared_ptr<FetchConsumer> consumer,
       std::shared_ptr<Publisher> upstream);
 
-  folly::coro::Task<Publisher::FetchResult> fetchUpstream(
+  folly::coro::movable_task<Publisher::FetchResult> fetchUpstream(
       std::shared_ptr<MoQCache::FetchHandle> fetchHandle,
       const AbsoluteLocation& fetchStart,
       const AbsoluteLocation& fetchEnd,
@@ -382,9 +382,8 @@ class MoQCache {
       std::shared_ptr<FetchConsumer> consumer,
       std::shared_ptr<Publisher> upstream);
 
-  folly::coro::Task<folly::Expected<folly::Unit, FetchError>> handleBlocked(
-      std::shared_ptr<FetchConsumer> consumer,
-      const Fetch& fetch);
+  folly::coro::movable_task<folly::Expected<folly::Unit, FetchError>>
+  handleBlocked(std::shared_ptr<FetchConsumer> consumer, const Fetch& fetch);
 
   // A FETCH response has no END_OF_TRACK object, so the FETCH_OK flag is the
   // only way a fetch learns the track ended inside the range.

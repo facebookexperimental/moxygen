@@ -222,7 +222,7 @@ class LaneManagerTest : public testing::Test {
             });
   }
 
-  folly::coro::Task<Publisher::SubscribeResult> answerSubscribe(
+  folly::coro::movable_task<Publisher::SubscribeResult> answerSubscribe(
       SubscribeRequest request,
       std::shared_ptr<TrackConsumer> consumer) {
     upstreamSubscriptions_.push_back(request.fullTrackName);
@@ -289,7 +289,7 @@ class LaneManagerTest : public testing::Test {
   }
 
   template <typename Predicate>
-  folly::coro::Task<bool> waitUntil(Predicate predicate) {
+  folly::coro::movable_task<bool> waitUntil(Predicate predicate) {
     const auto token = co_await folly::coro::co_current_cancellation_token;
     while (!predicate()) {
       if (token.isCancellationRequested()) {
@@ -328,7 +328,7 @@ class LaneManagerTest : public testing::Test {
         subgroupId, folly::IOBuf::copyBuffer(lane), noExtensions(), true);
   }
 
-  folly::coro::Task<Publisher::FetchResult> holdFetch(
+  folly::coro::movable_task<Publisher::FetchResult> holdFetch(
       Fetch fetch,
       std::shared_ptr<FetchConsumer> consumer,
       std::shared_ptr<folly::coro::SharedPromise<void>> started,
@@ -340,7 +340,7 @@ class LaneManagerTest : public testing::Test {
     co_return std::make_shared<MockFetchHandle>(FetchOk{});
   }
 
-  folly::coro::Task<void> unsubscribeWithPendingFetch(
+  folly::coro::movable_task<void> unsubscribeWithPendingFetch(
       std::shared_ptr<Publisher::SubscriptionHandle> video,
       folly::coro::SharedPromise<void>& fetchStarted,
       folly::coro::SharedPromise<void>& releaseFetch,
@@ -416,7 +416,7 @@ class LaneManagerCatalogTerminalTest : public LaneManagerTest {
     return catalogTerminals_.size() >= count;
   }
 
-  folly::coro::Task<Publisher::FetchResult> answerCatalogWithoutObject(
+  folly::coro::movable_task<Publisher::FetchResult> answerCatalogWithoutObject(
       const Fetch& fetch,
       std::shared_ptr<FetchConsumer> /*consumer*/) {
     upstreamFetches_.push_back(fetch.fullTrackName);
@@ -424,7 +424,7 @@ class LaneManagerCatalogTerminalTest : public LaneManagerTest {
     return folly::coro::makeTask<Publisher::FetchResult>(emptyCatalogFetch_);
   }
 
-  folly::coro::Task<
+  folly::coro::movable_task<
       std::tuple<Publisher::SubscribeResult, Publisher::FetchResult>>
   endCatalogBeforeInitialReady() {
     auto request = SubscribeRequest::make(FullTrackName{kBroadcast, "r--abr"});
@@ -577,7 +577,7 @@ class LaneManagerCatalogFetchFallbackTest : public LaneManagerTest {
             this, &LaneManagerCatalogFetchFallbackTest::acceptLaneFetch));
   }
 
-  folly::coro::Task<Publisher::FetchResult> rejectCatalogFetch(
+  folly::coro::movable_task<Publisher::FetchResult> rejectCatalogFetch(
       Fetch fetch,
       std::shared_ptr<FetchConsumer>) {
     EXPECT_EQ(fetch.fullTrackName.trackName, "catalog");
@@ -592,7 +592,7 @@ class LaneManagerCatalogFetchFallbackTest : public LaneManagerTest {
             "fetch unsupported"});
   }
 
-  folly::coro::Task<Publisher::FetchResult> acceptLaneFetch(
+  folly::coro::movable_task<Publisher::FetchResult> acceptLaneFetch(
       Fetch fetch,
       std::shared_ptr<FetchConsumer> consumer) {
     EXPECT_EQ(fetch.fullTrackName.trackName, "video0");
@@ -603,7 +603,7 @@ class LaneManagerCatalogFetchFallbackTest : public LaneManagerTest {
         std::make_shared<MockFetchHandle>(FetchOk{}));
   }
 
-  folly::coro::Task<Publisher::SubscribeResult> subscribeRole(
+  folly::coro::movable_task<Publisher::SubscribeResult> subscribeRole(
       Role role,
       RequestID requestID) {
     auto request = SubscribeRequest::make(FullTrackName{kBroadcast, "r--abr"});
@@ -611,7 +611,8 @@ class LaneManagerCatalogFetchFallbackTest : public LaneManagerTest {
     return manager_->subscribe(std::move(request), client_, role, policy_);
   }
 
-  folly::coro::Task<Publisher::FetchResult> fetchVideo(RequestID requestID) {
+  folly::coro::movable_task<Publisher::FetchResult> fetchVideo(
+      RequestID requestID) {
     Fetch fetch(requestID, RequestID(1), 0, FetchType::RELATIVE_JOINING);
     fetch.fullTrackName = FullTrackName{kBroadcast, "r--abr"};
     return manager_->fetch(
@@ -620,7 +621,7 @@ class LaneManagerCatalogFetchFallbackTest : public LaneManagerTest {
         Role::Video);
   }
 
-  folly::coro::Task<Publisher::FetchResult> fetchBeforeLiveCatalog() {
+  folly::coro::movable_task<Publisher::FetchResult> fetchBeforeLiveCatalog() {
     co_await catalogFetchStarted_.getFuture();
     EXPECT_CALL(*handles_.at("catalog"), unsubscribe(testing::_)).Times(0);
     auto fetching =
@@ -785,7 +786,8 @@ class LaneManagerCatalogAdditionsTest : public LaneManagerTest {
             &LaneManagerCatalogAdditionsTest::answerUnavailableInitialLanes));
   }
 
-  folly::coro::Task<Publisher::SubscribeResult> answerUnavailableInitialLanes(
+  folly::coro::movable_task<Publisher::SubscribeResult>
+  answerUnavailableInitialLanes(
       SubscribeRequest request,
       std::shared_ptr<TrackConsumer> consumer) {
     const auto name = request.fullTrackName.trackName;
@@ -810,7 +812,7 @@ class LaneManagerCatalogAdditionsTest : public LaneManagerTest {
         retryingInitial_->state() == ManagedSubscription::State::RetryWaiting;
   }
 
-  folly::coro::Task<void> addHealthyLaneWhenOriginalsUnavailable() {
+  folly::coro::movable_task<void> addHealthyLaneWhenOriginalsUnavailable() {
     if (co_await waitUntil(
             std::bind_front(
                 &LaneManagerCatalogAdditionsTest::originalCandidatesUnavailable,
@@ -819,7 +821,8 @@ class LaneManagerCatalogAdditionsTest : public LaneManagerTest {
     }
   }
 
-  folly::coro::Task<void> replaceInitialCohort(bool publishBeforeUpdate) {
+  folly::coro::movable_task<void> replaceInitialCohort(
+      bool publishBeforeUpdate) {
     if (!co_await waitUntil(
             std::bind_front(
                 &LaneManagerCatalogAdditionsTest::originalCandidatesUnavailable,
@@ -983,7 +986,7 @@ TEST_F(
   holdInitialCandidates();
   EXPECT_CALL(*proxy_, subscribe(_, _)).Times(4);
   EXPECT_CALL(*policy_, initialLane(_)).WillOnce(Return("video0"));
-  auto releaseSelected = [this]() -> folly::coro::Task<void> {
+  auto releaseSelected = [this]() -> folly::coro::movable_task<void> {
     co_await addHealthyLaneWhenOriginalsUnavailable();
     EXPECT_TRUE(co_await waitUntil([this] { return laneReady("video2"); }));
     publish("video2", 6);
@@ -1571,7 +1574,7 @@ class LaneManagerChurnTest : public LaneManagerTest {
   }
 
  protected:
-  folly::coro::Task<Publisher::SubscribeResult> answerGatedSubscribe(
+  folly::coro::movable_task<Publisher::SubscribeResult> answerGatedSubscribe(
       SubscribeRequest request,
       std::shared_ptr<TrackConsumer> consumer) {
     std::shared_ptr<SubscribeGate> gate;
@@ -2710,7 +2713,7 @@ class LaneManagerLaneExceptionTest : public LaneManagerTest {
                 this, &LaneManagerLaneExceptionTest::answerWithException));
   }
 
-  folly::coro::Task<Publisher::SubscribeResult> answerWithException(
+  folly::coro::movable_task<Publisher::SubscribeResult> answerWithException(
       SubscribeRequest request,
       std::shared_ptr<TrackConsumer> consumer) {
     if (request.fullTrackName.trackName != "catalog") {
@@ -2724,7 +2727,8 @@ class LaneManagerLaneExceptionTest : public LaneManagerTest {
     co_return co_await answerSubscribe(std::move(request), std::move(consumer));
   }
 
-  folly::coro::Task<folly::Try<Publisher::SubscribeResult>> startVideo() {
+  folly::coro::movable_task<folly::Try<Publisher::SubscribeResult>>
+  startVideo() {
     auto request = SubscribeRequest::make(FullTrackName{kBroadcast, "r--abr"});
     request.requestID = 1;
     co_return co_await folly::coro::co_awaitTry(
@@ -2837,7 +2841,7 @@ class LaneManagerEarlyDataTest : public LaneManagerTest {
         });
   }
 
-  folly::coro::Task<Publisher::SubscribeResult> answerWithEarlyData(
+  folly::coro::movable_task<Publisher::SubscribeResult> answerWithEarlyData(
       SubscribeRequest request,
       std::shared_ptr<TrackConsumer> consumer) {
     const auto name = request.fullTrackName.trackName;
@@ -2863,7 +2867,7 @@ class LaneManagerEarlyDataTest : public LaneManagerTest {
     co_return result;
   }
 
-  folly::coro::Task<void> releaseReplies(bool acceptEarly) {
+  folly::coro::movable_task<void> releaseReplies(bool acceptEarly) {
     co_await earlyData_;
     if (removeEarlyLane_) {
       auto update = lanes_.at("catalog")->beginSubgroup(6, 0, 0, {});
@@ -2944,7 +2948,7 @@ TEST_F(LaneManagerEarlyDataTest, EarlyFailureSurvivesReplacementRetry) {
             return lanes.find("video0") ? std::optional(planTo("video0", 10s))
                                         : std::nullopt;
           });
-  auto endEarly = [this]() -> folly::coro::Task<void> {
+  auto endEarly = [this]() -> folly::coro::movable_task<void> {
     co_await earlyData_;
     EXPECT_TRUE(
         lanes_.at("video1")
@@ -3000,7 +3004,7 @@ TEST_F(LaneManagerEarlyDataTest, EarlyFailureSurvivesReplacementRetry) {
 TEST_F(LaneManagerEarlyDataTest, EarlyRecoveryRestoresTheLiveLaneState) {
   ON_CALL(*policy_, initialLane(_)).WillByDefault(Return("video1"));
   EXPECT_CALL(*policy_, select(_, _, _, _, _)).Times(0);
-  auto recoverEarly = [this]() -> folly::coro::Task<void> {
+  auto recoverEarly = [this]() -> folly::coro::movable_task<void> {
     co_await earlyData_;
     auto source =
         std::dynamic_pointer_cast<ManagedSubscription>(lanes_.at("video1"));
@@ -3057,7 +3061,7 @@ TEST_F(LaneManagerEarlyDataTest, ReadyBackupDoesNotCompleteStartup) {
   sendEarlyData_ = false;
   EXPECT_CALL(*policy_, initialLane(_)).WillOnce(Return("video0"));
   bool completed = false;
-  auto start = [&]() -> folly::coro::Task<Publisher::SubscribeResult> {
+  auto start = [&]() -> folly::coro::movable_task<Publisher::SubscribeResult> {
     // Named locals: gcc 11 mishandles temporaries in a co_await expression.
     auto request = SubscribeRequest::make(FullTrackName{kBroadcast, "r--abr"});
     auto subscribe =
@@ -3066,7 +3070,7 @@ TEST_F(LaneManagerEarlyDataTest, ReadyBackupDoesNotCompleteStartup) {
     completed = true;
     co_return result;
   };
-  auto release = [&]() -> folly::coro::Task<void> {
+  auto release = [&]() -> folly::coro::movable_task<void> {
     co_await earlyData_;
     acceptEarly_.post();
     auto backup =
@@ -3565,7 +3569,8 @@ class ManagedSubscriptionRetirementTest : public LaneManagerTest {
     evb_.loop();
   }
 
-  folly::coro::Task<ManagedSubscription::SubscribeResult> startManaged() {
+  folly::coro::movable_task<ManagedSubscription::SubscribeResult>
+  startManaged() {
     auto request = SubscribeRequest::make(FullTrackName{kBroadcast, "audio0"});
     request.requestID = 1;
     managed_ = std::make_shared<ManagedSubscription>(
@@ -3594,7 +3599,7 @@ class ManagedSubscriptionRetirementTest : public LaneManagerTest {
             Invoke(this, &ManagedSubscriptionRetirementTest::answerDuplicate));
   }
 
-  folly::coro::Task<Publisher::SubscribeResult> answerDuplicate(
+  folly::coro::movable_task<Publisher::SubscribeResult> answerDuplicate(
       SubscribeRequest request,
       std::shared_ptr<TrackConsumer> consumer) {
     auto result =
@@ -3776,7 +3781,7 @@ TEST_F(ManagedSubscriptionRetirementTest, ExplicitZeroInternalErrorIsTerminal) {
   EXPECT_CALL(*proxy_, subscribe(_, _))
       .WillOnce(
           [](SubscribeRequest request,
-             auto) -> folly::coro::Task<Publisher::SubscribeResult> {
+             auto) -> folly::coro::movable_task<Publisher::SubscribeResult> {
             co_return folly::makeUnexpected(
                 SubscribeError{
                     request.requestID,
@@ -5340,7 +5345,7 @@ TEST_F(LaneManagerTest, JoiningFetchWaitsForTheInitialLane) {
   request.requestID = 1;
   Fetch fetch(RequestID(3), RequestID(1), 0, FetchType::RELATIVE_JOINING);
   fetch.fullTrackName = FullTrackName{kBroadcast, "r--abr"};
-  auto release = [this]() -> folly::coro::Task<void> {
+  auto release = [this]() -> folly::coro::movable_task<void> {
     EXPECT_FALSE(laneFetch_);
     heldReply_.post();
     co_return;
@@ -5365,7 +5370,7 @@ TEST_F(LaneManagerTest, JoiningFetchFailsWhenItsSubscribeFails) {
   request.requestID = 1;
   Fetch fetch(RequestID(3), RequestID(1), 0, FetchType::RELATIVE_JOINING);
   fetch.fullTrackName = FullTrackName{kBroadcast, "r--abr"};
-  auto release = [this]() -> folly::coro::Task<void> {
+  auto release = [this]() -> folly::coro::movable_task<void> {
     heldReply_.post();
     co_return;
   };
@@ -5492,7 +5497,7 @@ TEST_F(
       .WillByDefault(
           [this](
               SubscribeRequest request, std::shared_ptr<TrackConsumer> consumer)
-              -> folly::coro::Task<Publisher::SubscribeResult> {
+              -> folly::coro::movable_task<Publisher::SubscribeResult> {
             const bool source = request.fullTrackName.trackName == "video1";
             const SubscribeError error{
                 request.requestID,

@@ -25,7 +25,7 @@ class PerfSubscriptionHandle : public Publisher::SubscriptionHandle {
     cancellationSource_->requestCancellation();
   }
 
-  folly::coro::Task<RequestUpdateResult> requestUpdate(
+  folly::coro::movable_task<RequestUpdateResult> requestUpdate(
       RequestUpdate reqUpdate) override {
     co_return folly::makeUnexpected(
         RequestError{
@@ -50,7 +50,7 @@ class PerfFetchHandle : public Publisher::FetchHandle {
     cancellationSource_->requestCancellation();
   }
 
-  folly::coro::Task<RequestUpdateResult> requestUpdate(
+  folly::coro::movable_task<RequestUpdateResult> requestUpdate(
       RequestUpdate reqUpdate) override {
     co_return folly::makeUnexpected(
         RequestError{
@@ -67,11 +67,11 @@ class MoQPerfServer : public moxygen::Publisher, public moxygen::MoQServer {
  public:
   MoQPerfServer(std::string cert, std::string key);
 
-  folly::coro::Task<SubscribeResult> subscribe(
+  folly::coro::movable_task<SubscribeResult> subscribe(
       SubscribeRequest subscribeRequest,
       std::shared_ptr<TrackConsumer> callback) override;
 
-  folly::coro::Task<FetchResult> fetch(
+  folly::coro::movable_task<FetchResult> fetch(
       Fetch fetch,
       std::shared_ptr<FetchConsumer> callback) override;
 
@@ -82,10 +82,10 @@ class MoQPerfServer : public moxygen::Publisher, public moxygen::MoQServer {
       std::shared_ptr<moxygen::MoQSession> /* clientSession */) override {}
 
  private:
-  folly::coro::Task<void> writeLoop(
+  folly::coro::movable_task<void> writeLoop(
       std::shared_ptr<TrackConsumer> trackConsumer,
       SubscribeRequest req);
-  folly::coro::Task<void> writeLoopFetch(
+  folly::coro::movable_task<void> writeLoopFetch(
       std::shared_ptr<FetchConsumer> fetchConsumer,
       Fetch req);
 

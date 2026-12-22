@@ -213,14 +213,14 @@ struct HeldAnswer {
   folly::coro::Baton release;
 };
 
-folly::coro::Task<Publisher::SubscribeResult> answerWhenReleased(
+folly::coro::movable_task<Publisher::SubscribeResult> answerWhenReleased(
     std::shared_ptr<Publisher::SubscriptionHandle> handle,
     folly::coro::Baton& release) {
   co_await release;
   co_return handle;
 }
 
-std::function<folly::coro::Task<Publisher::SubscribeResult>(
+std::function<folly::coro::movable_task<Publisher::SubscribeResult>(
     const SubscribeRequest&,
     std::shared_ptr<TrackConsumer>)>
 subscribeThrough(
@@ -229,7 +229,7 @@ subscribeThrough(
     HeldAnswer* held = nullptr) {
   return [forwarder, sessionId, held](
              const SubscribeRequest& sub, std::shared_ptr<TrackConsumer> pub)
-             -> folly::coro::Task<Publisher::SubscribeResult> {
+             -> folly::coro::movable_task<Publisher::SubscribeResult> {
     std::shared_ptr<Publisher::SubscriptionHandle> handle =
         forwarder->addSubscriber(sessionId, sub, std::move(pub));
     if (!held) {
@@ -1823,7 +1823,7 @@ CO_TEST_P_X(Draft18Test, SubscribeFailsOnPeerFinWithoutReply) {
   folly::coro::Baton done;
   folly::coro::co_withExecutor(
       MoQExecutor_.get(),
-      folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+      folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
         auto result = co_await clientSession_->subscribe(
             getSubscribe(kTestTrackName), subscribeCallback_);
         if (result.hasError()) {
@@ -1868,7 +1868,7 @@ CO_TEST_P_X(Draft18Test, SubscribeFailsOnPeerResetWithoutReply) {
   folly::coro::Baton done;
   folly::coro::co_withExecutor(
       MoQExecutor_.get(),
-      folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+      folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
         auto result = co_await clientSession_->subscribe(
             getSubscribe(kTestTrackName), subscribeCallback_);
         if (result.hasError()) {
@@ -1912,7 +1912,7 @@ CO_TEST_P_X(Draft18Test, SubscribeFailsOnPeerStopSendingWithoutReply) {
   folly::coro::Baton done;
   folly::coro::co_withExecutor(
       MoQExecutor_.get(),
-      folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+      folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
         auto result = co_await clientSession_->subscribe(
             getSubscribe(kTestTrackName), subscribeCallback_);
         if (result.hasError()) {
@@ -2321,7 +2321,8 @@ CO_TEST_P_X(MoQSessionTest, SubscribeCancelledWhileSubscribeOkQueued) {
           folly::coro::co_withCancellation(
               cancelY.getToken(),
               folly::coro::co_invoke(
-                  [&]() -> folly::coro::Task<Publisher::SubscribeResult> {
+                  [&]()
+                      -> folly::coro::movable_task<Publisher::SubscribeResult> {
                     auto res = co_await folly::coro::co_awaitTry(
                         clientSession_->subscribe(
                             getSubscribe(trackY), consumerY));

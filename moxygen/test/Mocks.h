@@ -280,8 +280,8 @@ class MockSubscriptionHandle : public SubscriptionHandle {
 
   // For async methods like requestUpdate, we can't use MOCK_METHOD directly
   // Instead, provide a delegating implementation
-  folly::coro::Task<folly::Expected<RequestOk, RequestError>> requestUpdate(
-      RequestUpdate update) override {
+  folly::coro::movable_task<folly::Expected<RequestOk, RequestError>>
+  requestUpdate(RequestUpdate update) override {
     requestUpdateCalled(update);
     co_return requestUpdateResult();
   }
@@ -301,8 +301,8 @@ class MockFetchHandle : public Publisher::FetchHandle {
 
   MOCK_METHOD(void, fetchCancel, (ResetStreamErrorCode), (override));
 
-  folly::coro::Task<folly::Expected<RequestOk, RequestError>> requestUpdate(
-      RequestUpdate update) override {
+  folly::coro::movable_task<folly::Expected<RequestOk, RequestError>>
+  requestUpdate(RequestUpdate update) override {
     requestUpdateCalled(update);
     co_return requestUpdateResult();
   }
@@ -322,8 +322,8 @@ class MockSubscribeNamespaceHandle
 
   MOCK_METHOD(void, unsubscribeNamespace, (ResetStreamErrorCode), (override));
 
-  folly::coro::Task<folly::Expected<RequestOk, RequestError>> requestUpdate(
-      RequestUpdate update) override {
+  folly::coro::movable_task<folly::Expected<RequestOk, RequestError>>
+  requestUpdate(RequestUpdate update) override {
     requestUpdateCalled(update);
     co_return requestUpdateResult();
   }
@@ -342,8 +342,8 @@ class MockPublishNamespaceHandle : public Subscriber::PublishNamespaceHandle {
 
   MOCK_METHOD(void, publishNamespaceDone, (ResetStreamErrorCode), (override));
 
-  folly::coro::Task<folly::Expected<RequestOk, RequestError>> requestUpdate(
-      RequestUpdate update) override {
+  folly::coro::movable_task<folly::Expected<RequestOk, RequestError>>
+  requestUpdate(RequestUpdate update) override {
     requestUpdateCalled(update);
     co_return requestUpdateResult();
   }
@@ -362,8 +362,8 @@ class MockSubscribeTracksHandle : public Publisher::SubscribeTracksHandle {
 
   MOCK_METHOD(void, unsubscribeTracks, (ResetStreamErrorCode), (override));
 
-  folly::coro::Task<folly::Expected<RequestOk, RequestError>> requestUpdate(
-      RequestUpdate update) override {
+  folly::coro::movable_task<folly::Expected<RequestOk, RequestError>>
+  requestUpdate(RequestUpdate update) override {
     requestUpdateCalled(update);
     co_return requestUpdateResult();
   }
@@ -400,31 +400,31 @@ class MockNamespacePublishHandle : public Publisher::NamespacePublishHandle {
 class MockPublisher : public Publisher {
  public:
   MOCK_METHOD(
-      folly::coro::Task<TrackStatusResult>,
+      folly::coro::movable_task<TrackStatusResult>,
       trackStatus,
       (TrackStatus),
       (override));
 
   MOCK_METHOD(
-      folly::coro::Task<SubscribeResult>,
+      folly::coro::movable_task<SubscribeResult>,
       subscribe,
       (SubscribeRequest, std::shared_ptr<TrackConsumer>),
       (override));
 
   MOCK_METHOD(
-      folly::coro::Task<FetchResult>,
+      folly::coro::movable_task<FetchResult>,
       fetch,
       (Fetch, std::shared_ptr<FetchConsumer>),
       (override));
 
   MOCK_METHOD(
-      folly::coro::Task<SubscribeNamespaceResult>,
+      folly::coro::movable_task<SubscribeNamespaceResult>,
       subscribeNamespace,
       (SubscribeNamespace, std::shared_ptr<NamespacePublishHandle>),
       (override));
 
   MOCK_METHOD(
-      folly::coro::Task<SubscribeTracksResult>,
+      folly::coro::movable_task<SubscribeTracksResult>,
       subscribeTracks,
       (SubscribeTracks, std::shared_ptr<TracksPublishHandle>),
       (override));
@@ -441,7 +441,7 @@ class MockSubscriber : public Subscriber {
       (override));
 
   MOCK_METHOD(
-      folly::coro::Task<PublishNamespaceResult>,
+      folly::coro::movable_task<PublishNamespaceResult>,
       publishNamespace,
       (PublishNamespace, std::shared_ptr<PublishNamespaceCallback>),
       (override));

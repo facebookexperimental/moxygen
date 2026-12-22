@@ -93,7 +93,7 @@ MoQPerfClient::MoQPerfClient(
       connectTimeout_(connectTimeout),
       transactionTimeout_(transactionTimeout) {}
 
-folly::coro::Task<void> MoQPerfClient::connect() {
+folly::coro::movable_task<void> MoQPerfClient::connect() {
   co_await moqClient_.setupMoQSession(
       connectTimeout_,
       transactionTimeout_,
@@ -102,7 +102,7 @@ folly::coro::Task<void> MoQPerfClient::connect() {
       quic::TransportSettings());
 }
 
-folly::coro::Task<MoQSession::SubscribeResult> MoQPerfClient::subscribe(
+folly::coro::movable_task<MoQSession::SubscribeResult> MoQPerfClient::subscribe(
     std::shared_ptr<MoQPerfClientTrackConsumer> trackConsumer,
     MoQPerfParams params) {
   // Validate the params
@@ -132,7 +132,7 @@ folly::coro::Task<MoQSession::SubscribeResult> MoQPerfClient::subscribe(
   co_return subscribeResult;
 }
 
-folly::coro::Task<MoQSession::FetchResult> MoQPerfClient::fetch(
+folly::coro::movable_task<MoQSession::FetchResult> MoQPerfClient::fetch(
     std::shared_ptr<MoQPerfClientFetchConsumer> fetchConsumer,
     MoQPerfParams params) {
   // Validate the params

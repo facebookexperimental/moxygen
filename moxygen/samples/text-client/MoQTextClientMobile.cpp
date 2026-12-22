@@ -90,7 +90,7 @@ class PreResolvedAddressResolver final : public MoQQuicAddressResolver {
   explicit PreResolvedAddressResolver(quic::SocketAddress address)
       : address_(std::move(address)) {}
 
-  folly::coro::Task<quic::SocketAddress> resolveAddress(
+  folly::coro::movable_task<quic::SocketAddress> resolveAddress(
       std::string /*host*/,
       uint16_t /*port*/,
       std::chrono::milliseconds /*timeout*/) override {
@@ -227,7 +227,7 @@ class MoQTextClientMobile
     return publishResponse;
   }
 
-  folly::coro::Task<void> run(SubscribeRequest sub) noexcept {
+  folly::coro::movable_task<void> run(SubscribeRequest sub) noexcept {
     XLOG(INFO) << __func__;
     auto g =
         folly::makeGuard([func = __func__] { XLOG(INFO) << "exit " << func; });
@@ -356,7 +356,7 @@ class MoQTextClientMobile
     XLOG(INFO) << __func__ << " done";
   }
 
-  folly::coro::Task<PublishNamespaceResult> publishNamespace(
+  folly::coro::movable_task<PublishNamespaceResult> publishNamespace(
       PublishNamespace publishNamespace,
       std::shared_ptr<PublishNamespaceCallback>) override {
     XLOG(INFO) << "PublishNamespace ns=" << publishNamespace.trackNamespace;

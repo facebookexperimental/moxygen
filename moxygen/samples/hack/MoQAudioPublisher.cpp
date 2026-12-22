@@ -42,7 +42,7 @@ class LocalSubscriptionHandle : public SubscriptionHandle {
   void unsubscribe(
       ResetStreamErrorCode /*code*/ =
           ResetStreamErrorCode::CANCELLED) override {}
-  folly::coro::Task<RequestUpdateResult> requestUpdate(
+  folly::coro::movable_task<RequestUpdateResult> requestUpdate(
       RequestUpdate reqUpdate) override {
     co_return folly::makeUnexpected(
         RequestError{
@@ -130,7 +130,7 @@ bool MoQAudioPublisher::setup(
     co_withExecutor(
         evb,
         folly::coro::co_invoke(
-            [selfWeak, selfPub, ns]() -> folly::coro::Task<void> {
+            [selfWeak, selfPub, ns]() -> folly::coro::movable_task<void> {
               auto selfOwner = selfWeak.lock();
               if (!selfOwner) {
                 co_return;
@@ -165,7 +165,7 @@ bool MoQAudioPublisher::setup(
   return true;
 }
 
-folly::coro::Task<void> MoQAudioPublisher::initialAudioPublish(
+folly::coro::movable_task<void> MoQAudioPublisher::initialAudioPublish(
     std::shared_ptr<MoQSession> session,
     FullTrackName ftn) {
   PublishRequest pub;
@@ -194,7 +194,7 @@ folly::coro::Task<void> MoQAudioPublisher::initialAudioPublish(
         evbThread_->getEventBaseKeepAlive(),
         folly::coro::co_invoke(
             [selfWeak, replyTask = std::move(replyTask)]() mutable
-                -> folly::coro::Task<void> {
+                -> folly::coro::movable_task<void> {
               try {
                 auto reply = co_await std::move(replyTask);
                 if (reply.hasError()) {
@@ -216,7 +216,8 @@ folly::coro::Task<void> MoQAudioPublisher::initialAudioPublish(
   co_return;
 }
 
-folly::coro::Task<Publisher::SubscribeResult> MoQAudioPublisher::subscribe(
+folly::coro::movable_task<Publisher::SubscribeResult>
+MoQAudioPublisher::subscribe(
     SubscribeRequest sub,
     std::shared_ptr<TrackConsumer> callback) {
   if (sub.fullTrackName == audioForwarder_.fullTrackName()) {

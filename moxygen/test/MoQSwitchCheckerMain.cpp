@@ -123,7 +123,7 @@ std::optional<std::vector<milliseconds>> parseJoinTimes(
   return joinTimes;
 }
 
-folly::coro::Task<void> sleepUntil(Clock::time_point deadline) {
+folly::coro::movable_task<void> sleepUntil(Clock::time_point deadline) {
   if (const auto now = Clock::now(); now < deadline) {
     co_await folly::coro::sleep(
         std::chrono::duration_cast<milliseconds>(deadline - now));
@@ -148,7 +148,7 @@ class CheckerRun {
 
   // Each join starts on time, however long earlier ones take to connect and
   // subscribe.
-  folly::coro::Task<folly::dynamic> run() {
+  folly::coro::movable_task<folly::dynamic> run() {
     for (int i = 0; i < FLAGS_viewers; i++) {
       if (auto session = co_await connect()) {
         co_await checker_.addViewers(std::move(session));
@@ -179,7 +179,7 @@ class CheckerRun {
   }
 
  private:
-  folly::coro::Task<void> join() {
+  folly::coro::movable_task<void> join() {
     if (auto session = co_await connect()) {
       co_await checker_.addJoiners(std::move(session));
     }
@@ -193,7 +193,7 @@ class CheckerRun {
     }
   }
 
-  folly::coro::Task<std::shared_ptr<MoQSession>> connect() {
+  folly::coro::movable_task<std::shared_ptr<MoQSession>> connect() {
     // Named locals: gcc 11 mishandles temporaries in a co_await expression.
     quic::TransportSettings transportSettings;
     transportSettings.orderedReadCallbacks = true;
@@ -310,22 +310,23 @@ int main(int argc, char* argv[]) {
   auto report = folly::coro::blockingWait(
       folly::coro::co_withExecutor(
           std::move(workerEvbKeepAlive),
-          folly::coro::co_invoke([&]() -> folly::coro::Task<folly::dynamic> {
-            SwitchChecker checker(
-                SwitchTrackShape{
-                    .objectsPerGroup = FLAGS_objects_per_group,
-                    .subgroupsPerGroup = FLAGS_subgroups_per_group,
-                    .delivery = *delivery},
-                std::move(options));
-            CheckerRun run(
-                std::make_shared<MoQFollyExecutorImpl>(&workerEvb),
-                url,
-                *transport,
-                *alpns,
-                std::move(*joinTimes),
-                checker);
-            co_return co_await run.run();
-          })));
+          folly::coro::co_invoke(
+              [&]() -> folly::coro::movable_task<folly::dynamic> {
+                SwitchChecker checker(
+                    SwitchTrackShape{
+                        .objectsPerGroup = FLAGS_objects_per_group,
+                        .subgroupsPerGroup = FLAGS_subgroups_per_group,
+                        .delivery = *delivery},
+                    std::move(options));
+                CheckerRun run(
+                    std::make_shared<MoQFollyExecutorImpl>(&workerEvb),
+                    url,
+                    *transport,
+                    *alpns,
+                    std::move(*joinTimes),
+                    checker);
+                co_return co_await run.run();
+              })));
 
   const auto json = folly::toPrettyJson(report) + "\n";
   if (FLAGS_report.empty()) {

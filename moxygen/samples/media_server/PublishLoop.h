@@ -36,7 +36,7 @@ std::chrono::steady_clock::time_point objectReleaseTime(
 //  - the ambient cancellation token is cancelled (the stack was torn down
 //    because its last subscriber left) -> unwind WITHOUT publishDone; the
 //    forwarder is being dropped anyway.
-folly::coro::Task<void> runPublishLoop(
+folly::coro::movable_task<void> runPublishLoop(
     std::shared_ptr<SegmentSource> source,
     std::shared_ptr<MoQForwarder> forwarder,
     folly::Executor* executor,

@@ -50,7 +50,7 @@ class CatalogReader {
   // Every call completes once the first catalog is read, or with false when
   // acquisition fails, the request ends, or the reader is closed. Throws
   // folly::FutureTimeout if no catalog arrives within `firstCatalogWait`.
-  folly::coro::Task<bool> subscribe(
+  folly::coro::movable_task<bool> subscribe(
       RequestID requestID,
       TrackRequestParameters params = TrackRequestParameters{
           FrameType::SUBSCRIBE});
@@ -85,21 +85,21 @@ class CatalogReader {
   void startSubscription(
       RequestID requestID,
       const TrackRequestParameters& params);
-  static folly::coro::Task<void> fetchInitialCatalog(
+  static folly::coro::movable_task<void> fetchInitialCatalog(
       std::shared_ptr<Acquisition> acquisition,
       std::shared_ptr<Callback> callback,
       RequestID requestID);
-  static folly::coro::Task<folly::Expected<folly::Unit, FetchError>>
+  static folly::coro::movable_task<folly::Expected<folly::Unit, FetchError>>
   fetchInitialCatalogAttempt(
       std::shared_ptr<Acquisition> acquisition,
       std::shared_ptr<Callback> callback,
       RequestID requestID);
-  static folly::coro::Task<void> fetchSnapshot(
+  static folly::coro::movable_task<void> fetchSnapshot(
       std::shared_ptr<Publisher> proxy,
       std::shared_ptr<Acquisition> acquisition,
       std::shared_ptr<Callback> callback,
       Fetch fetch);
-  static folly::coro::Task<void> waitForSnapshot(
+  static folly::coro::movable_task<void> waitForSnapshot(
       std::shared_ptr<Acquisition> acquisition,
       std::shared_ptr<Callback> callback,
       RequestID requestID);

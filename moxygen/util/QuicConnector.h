@@ -28,7 +28,7 @@ namespace moxygen {
 
 class QuicConnector {
  public:
-  static folly::coro::Task<std::shared_ptr<quic::QuicClientTransport>>
+  static folly::coro::movable_task<std::shared_ptr<quic::QuicClientTransport>>
   connectQuic(
       folly::EventBase* eventBase,
       folly::SocketAddress connectAddr,
@@ -42,7 +42,7 @@ class QuicConnector {
       std::shared_ptr<fizz::client::CertManager> clientCertificates = nullptr);
 
   // The supplied context owns certificate verification, ALPN and PSK policy.
-  static folly::coro::Task<std::shared_ptr<quic::QuicClientTransport>>
+  static folly::coro::movable_task<std::shared_ptr<quic::QuicClientTransport>>
   connectQuicWithContext(
       folly::EventBase* eventBase,
       folly::SocketAddress connectAddr,

@@ -15,7 +15,7 @@
 
 namespace moxygen {
 
-folly::coro::Task<void> MoQClientBase::connectAndSendSetup(
+folly::coro::movable_task<void> MoQClientBase::connectAndSendSetup(
     std::chrono::milliseconds connect_timeout,
     std::chrono::milliseconds transaction_timeout,
     std::shared_ptr<Publisher> publishHandler,
@@ -73,7 +73,7 @@ folly::coro::Task<void> MoQClientBase::connectAndSendSetup(
       std::move(subscribeHandler));
 }
 
-folly::coro::Task<Setup> MoQClientBase::awaitSetupComplete() {
+folly::coro::movable_task<Setup> MoQClientBase::awaitSetupComplete() {
   auto moqHandshakeStart = std::chrono::steady_clock::now();
 
   auto result =
@@ -111,7 +111,7 @@ folly::coro::Task<Setup> MoQClientBase::awaitSetupComplete() {
   co_return std::move(*result);
 }
 
-folly::coro::Task<void> MoQClientBase::setupMoQSession(
+folly::coro::movable_task<void> MoQClientBase::setupMoQSession(
     std::chrono::milliseconds connect_timeout,
     std::chrono::milliseconds transaction_timeout,
     std::shared_ptr<Publisher> publishHandler,

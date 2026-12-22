@@ -245,7 +245,7 @@ CatalogReader::~CatalogReader() {
   close();
 }
 
-folly::coro::Task<bool> CatalogReader::subscribe(
+folly::coro::movable_task<bool> CatalogReader::subscribe(
     RequestID requestID,
     TrackRequestParameters params) {
   auto acquisition = acquisition_;
@@ -306,7 +306,7 @@ void CatalogReader::startSubscription(
       .start();
 }
 
-folly::coro::Task<void> CatalogReader::fetchInitialCatalog(
+folly::coro::movable_task<void> CatalogReader::fetchInitialCatalog(
     std::shared_ptr<Acquisition> acquisition,
     std::shared_ptr<Callback> callback,
     RequestID requestID) {
@@ -358,7 +358,7 @@ folly::coro::Task<void> CatalogReader::fetchInitialCatalog(
   }
 }
 
-folly::coro::Task<folly::Expected<folly::Unit, FetchError>>
+folly::coro::movable_task<folly::Expected<folly::Unit, FetchError>>
 CatalogReader::fetchInitialCatalogAttempt(
     std::shared_ptr<Acquisition> acquisition,
     std::shared_ptr<Callback> callback,
@@ -382,7 +382,7 @@ CatalogReader::fetchInitialCatalogAttempt(
   co_return folly::unit;
 }
 
-folly::coro::Task<void> CatalogReader::fetchSnapshot(
+folly::coro::movable_task<void> CatalogReader::fetchSnapshot(
     std::shared_ptr<Publisher> proxy,
     std::shared_ptr<Acquisition> acquisition,
     std::shared_ptr<Callback> callback,
@@ -432,7 +432,7 @@ folly::coro::Task<void> CatalogReader::fetchSnapshot(
   acquisition->fetch = std::move(fetched->value());
 }
 
-folly::coro::Task<void> CatalogReader::waitForSnapshot(
+folly::coro::movable_task<void> CatalogReader::waitForSnapshot(
     std::shared_ptr<Acquisition> acquisition,
     std::shared_ptr<Callback> callback,
     RequestID requestID) {

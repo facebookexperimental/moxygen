@@ -39,7 +39,8 @@ class MoQClient : public MoQClientBase {
   ~MoQClient() override;
 
  protected:
-  folly::coro::Task<std::shared_ptr<quic::QuicClientTransport>> connectQuic(
+  folly::coro::movable_task<std::shared_ptr<quic::QuicClientTransport>>
+  connectQuic(
       std::chrono::milliseconds timeoutMs,
       std::shared_ptr<fizz::CertificateVerifier> verifier,
       const std::vector<std::string>& alpns,

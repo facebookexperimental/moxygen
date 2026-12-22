@@ -144,8 +144,8 @@ class MoQForwarder : public TrackConsumer {
 
     void onPublishOk(const PublishOk& pubOk);
 
-    folly::coro::Task<folly::Expected<RequestOk, RequestError>> requestUpdate(
-        RequestUpdate requestUpdate) override;
+    folly::coro::movable_task<folly::Expected<RequestOk, RequestError>>
+    requestUpdate(RequestUpdate requestUpdate) override;
 
     // The fill ends at `largest`. Later objects reach the subscriber live.
     void requestFill(

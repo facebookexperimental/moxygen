@@ -36,7 +36,7 @@ namespace {
 // Runs connect() as moqperf's main does: inside a coroutine on the client's
 // event base. The client is a parameter, so this frame owns it until the
 // setup ends; a lambda's captures would die with the lambda.
-folly::coro::Task<folly::Try<void>> connectWithinTenSeconds(
+folly::coro::movable_task<folly::Try<void>> connectWithinTenSeconds(
     std::shared_ptr<MoQPerfClient> client) {
   co_return co_await folly::coro::co_awaitTry(
       folly::coro::timeout(client->connect(), 10s));

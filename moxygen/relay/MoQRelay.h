@@ -46,28 +46,29 @@ class MoQRelay : public std::enable_shared_from_this<MoQRelay>,
     replaceDuplicateSubscriptions_ = replace;
   }
 
-  folly::coro::Task<SubscribeResult> subscribe(
+  folly::coro::movable_task<SubscribeResult> subscribe(
       std::shared_ptr<MoQSession> session,
       SubscribeRequest subReq,
       std::shared_ptr<TrackConsumer> consumer);
 
-  folly::coro::Task<FetchResult> fetch(
+  folly::coro::movable_task<FetchResult> fetch(
       std::shared_ptr<MoQSession> session,
       Fetch fetch,
       std::shared_ptr<FetchConsumer> consumer);
 
-  folly::coro::Task<SubscribeNamespaceResult> subscribeNamespace(
+  folly::coro::movable_task<SubscribeNamespaceResult> subscribeNamespace(
       std::shared_ptr<MoQSession> session,
       SubscribeNamespace subNs,
       std::shared_ptr<Publisher::NamespacePublishHandle>
           namespacePublishHandle);
 
-  folly::coro::Task<SubscribeTracksResult> subscribeTracks(
+  folly::coro::movable_task<SubscribeTracksResult> subscribeTracks(
       std::shared_ptr<MoQSession> session,
       SubscribeTracks subTracks,
       std::shared_ptr<Publisher::TracksPublishHandle> tracksPublishHandle);
 
-  folly::coro::Task<Subscriber::PublishNamespaceResult> publishNamespace(
+  folly::coro::movable_task<Subscriber::PublishNamespaceResult>
+  publishNamespace(
       std::shared_ptr<MoQSession> session,
       PublishNamespace pubNs,
       std::shared_ptr<Subscriber::PublishNamespaceCallback> callback);
@@ -77,7 +78,7 @@ class MoQRelay : public std::enable_shared_from_this<MoQRelay>,
       PublishRequest pubReq,
       std::shared_ptr<Publisher::SubscriptionHandle> handle);
 
-  folly::coro::Task<Publisher::TrackStatusResult> trackStatus(
+  folly::coro::movable_task<Publisher::TrackStatusResult> trackStatus(
       std::shared_ptr<MoQSession> session,
       TrackStatus req);
 
@@ -90,28 +91,30 @@ class MoQRelay : public std::enable_shared_from_this<MoQRelay>,
     explicit SessionHandler(std::shared_ptr<MoQRelay> relay)
         : relay_(std::move(relay)) {}
 
-    folly::coro::Task<Publisher::SubscribeResult> subscribe(
+    folly::coro::movable_task<Publisher::SubscribeResult> subscribe(
         SubscribeRequest subReq,
         std::shared_ptr<TrackConsumer> consumer) override;
 
-    folly::coro::Task<Publisher::FetchResult> fetch(
+    folly::coro::movable_task<Publisher::FetchResult> fetch(
         Fetch fetch,
         std::shared_ptr<FetchConsumer> consumer) override;
 
-    folly::coro::Task<Publisher::SubscribeNamespaceResult> subscribeNamespace(
+    folly::coro::movable_task<Publisher::SubscribeNamespaceResult>
+    subscribeNamespace(
         SubscribeNamespace subAnn,
         std::shared_ptr<NamespacePublishHandle> namespacePublishHandle)
         override;
 
-    folly::coro::Task<Publisher::SubscribeTracksResult> subscribeTracks(
+    folly::coro::movable_task<Publisher::SubscribeTracksResult> subscribeTracks(
         SubscribeTracks subTracks,
         std::shared_ptr<TracksPublishHandle> tracksPublishHandle =
             nullptr) override;
 
-    folly::coro::Task<Publisher::TrackStatusResult> trackStatus(
+    folly::coro::movable_task<Publisher::TrackStatusResult> trackStatus(
         TrackStatus req) override;
 
-    folly::coro::Task<Subscriber::PublishNamespaceResult> publishNamespace(
+    folly::coro::movable_task<Subscriber::PublishNamespaceResult>
+    publishNamespace(
         PublishNamespace ann,
         std::shared_ptr<Subscriber::PublishNamespaceCallback> callback)
         override;
@@ -155,7 +158,7 @@ class MoQRelay : public std::enable_shared_from_this<MoQRelay>,
       relay_->publishNamespaceDone(trackNamespace_, sessionId_);
     }
 
-    folly::coro::Task<RequestUpdateResult> requestUpdate(
+    folly::coro::movable_task<RequestUpdateResult> requestUpdate(
         RequestUpdate reqUpdate) override {
       co_return folly::makeUnexpected(
           RequestError{
@@ -363,13 +366,13 @@ class MoQRelay : public std::enable_shared_from_this<MoQRelay>,
     bool isPublish{false};
   };
 
-  folly::coro::Task<Publisher::SubscribeResult>
+  folly::coro::movable_task<Publisher::SubscribeResult>
   subscribeToExistingRelaySubscription(
       SubscribeRequest subReq,
       std::shared_ptr<TrackConsumer> consumer,
       std::shared_ptr<MoQSession> downstreamSession);
 
-  folly::coro::Task<Publisher::SubscribeResult>
+  folly::coro::movable_task<Publisher::SubscribeResult>
   subscribeToFirstRelaySubscription(
       SubscribeRequest subReq,
       std::shared_ptr<TrackConsumer> consumer,
@@ -384,7 +387,7 @@ class MoQRelay : public std::enable_shared_from_this<MoQRelay>,
       std::shared_ptr<TrackConsumer> consumer,
       Fetch fetch) override;
 
-  folly::coro::Task<void> publishToSession(
+  folly::coro::movable_task<void> publishToSession(
       std::shared_ptr<MoQSession> session,
       std::shared_ptr<MoQForwarder> forwarder,
       bool forward,
@@ -432,15 +435,15 @@ class MoQRelay : public std::enable_shared_from_this<MoQRelay>,
       const std::shared_ptr<Publisher::TracksPublishHandle>&
           tracksPublishHandle) const;
 
-  folly::coro::Task<void> doSubscribeUpdate(
+  folly::coro::movable_task<void> doSubscribeUpdate(
       std::shared_ptr<Publisher::SubscriptionHandle> handle,
       bool forward);
 
-  folly::coro::Task<void> doPublishForwardUpdate(
+  folly::coro::movable_task<void> doPublishForwardUpdate(
       std::shared_ptr<Publisher::SubscriptionHandle> handle,
       bool forward);
 
-  folly::coro::Task<void> doNewGroupRequestUpdate(
+  folly::coro::movable_task<void> doNewGroupRequestUpdate(
       std::shared_ptr<Publisher::SubscriptionHandle> handle,
       uint64_t newGroupRequestValue);
 

@@ -91,7 +91,7 @@ void MoQTestClient::shutdown() {
   doneBaton_.post();
 }
 
-folly::coro::Task<void> MoQTestClient::doSubscribeUpdate(
+folly::coro::movable_task<void> MoQTestClient::doSubscribeUpdate(
     std::shared_ptr<Publisher::SubscriptionHandle> handle,
     RequestUpdate update) {
   auto result = co_await handle->requestUpdate(std::move(update));
@@ -115,7 +115,8 @@ void MoQTestClient::subscribeUpdate(SubscribeUpdate update) {
   }
 }
 
-folly::coro::Task<std::unique_ptr<MoQClientBase>> MoQTestClient::connectSession(
+folly::coro::movable_task<std::unique_ptr<MoQClientBase>>
+MoQTestClient::connectSession(
     const std::string& versions,
     std::shared_ptr<Publisher> publishHandler,
     std::shared_ptr<Subscriber> subscribeHandler) {
@@ -143,7 +144,7 @@ folly::coro::Task<std::unique_ptr<MoQClientBase>> MoQTestClient::connectSession(
   co_return client;
 }
 
-folly::coro::Task<void> MoQTestClient::connect(
+folly::coro::movable_task<void> MoQTestClient::connect(
     folly::EventBase* /*evb*/,
     const std::string& versions) {
   // Register as the subscribe handler so a relay-forwarded PUBLISH lands in
@@ -156,7 +157,7 @@ folly::coro::Task<void> MoQTestClient::connect(
   co_return;
 }
 
-folly::coro::Task<moxygen::TrackNamespace> MoQTestClient::subscribe(
+folly::coro::movable_task<moxygen::TrackNamespace> MoQTestClient::subscribe(
     MoQTestParameters params) {
   auto trackNamespace = convertMoqTestParamToTrackNamespace(params);
   if (trackNamespace.hasError()) {
@@ -240,7 +241,7 @@ Subscriber::PublishResult MoQTestClient::publish(
       /*consumerReady=*/true};
 }
 
-folly::coro::Task<void> MoQTestClient::subscribeTracks(
+folly::coro::movable_task<void> MoQTestClient::subscribeTracks(
     const TrackNamespace& trackNamespace) {
   auto relaySession =
       std::dynamic_pointer_cast<MoQRelaySession>(moqClient_->moqSession_);
@@ -267,7 +268,7 @@ folly::coro::Task<void> MoQTestClient::subscribeTracks(
   subscribeTracksHandle_ = res.value();
 }
 
-folly::coro::Task<moxygen::TrackNamespace> MoQTestClient::publishTrack(
+folly::coro::movable_task<moxygen::TrackNamespace> MoQTestClient::publishTrack(
     MoQTestParameters params,
     const std::string& versions,
     PublishOrder order) {
@@ -355,7 +356,7 @@ folly::coro::Task<moxygen::TrackNamespace> MoQTestClient::publishTrack(
   co_return trackNamespace.value();
 }
 
-folly::coro::Task<moxygen::TrackNamespace> MoQTestClient::fetch(
+folly::coro::movable_task<moxygen::TrackNamespace> MoQTestClient::fetch(
     MoQTestParameters params,
     std::optional<StandaloneFetch> range) {
   auto trackNamespace = convertMoqTestParamToTrackNamespace(params);
@@ -412,7 +413,7 @@ folly::coro::Task<moxygen::TrackNamespace> MoQTestClient::fetch(
   co_return trackNamespace.value();
 }
 
-folly::coro::Task<moxygen::TrackNamespace> MoQTestClient::join(
+folly::coro::movable_task<moxygen::TrackNamespace> MoQTestClient::join(
     MoQTestParameters params,
     int64_t joinStart) {
   auto trackNamespace = convertMoqTestParamToTrackNamespace(params);
@@ -1421,7 +1422,7 @@ bool MoQTestClient::validateDatagramObjects(const ObjectHeader& header) {
   return true;
 }
 
-folly::coro::Task<void> MoQTestClient::trackStatus(TrackStatus req) {
+folly::coro::movable_task<void> MoQTestClient::trackStatus(TrackStatus req) {
   co_await moqClient_->moqSession_->trackStatus(req);
 }
 

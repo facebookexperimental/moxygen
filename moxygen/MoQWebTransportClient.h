@@ -42,7 +42,7 @@ class MoQWebTransportClient : public MoQClient {
     connectTarget_ = ConnectTarget{std::move(address), std::move(serverName)};
   }
 
-  folly::coro::Task<void> setupMoQSession(
+  folly::coro::movable_task<void> setupMoQSession(
       std::chrono::milliseconds connect_timeout,
       std::chrono::milliseconds transaction_timeout,
       std::shared_ptr<Publisher> publishHandler,

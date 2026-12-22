@@ -73,13 +73,15 @@ class SwitchChecker {
   SwitchChecker(SwitchTrackShape shape, SwitchCheckerOptions options);
 
   // A viewer of each track, on session.
-  folly::coro::Task<void> addViewers(std::shared_ptr<MoQSession> session);
+  folly::coro::movable_task<void> addViewers(
+      std::shared_ptr<MoQSession> session);
   // A joiner of each track, on session: it subscribes, then a joining FETCH
   // gets its history, from joinGroups groups before its start group up to its
   // start. Returns once subscribed; the history arrives in the background.
   // On a draft with FETCH filling instead, such as draft 22, a joiner only
   // watches, and its history is reported as skipped.
-  folly::coro::Task<void> addJoiners(std::shared_ptr<MoQSession> session);
+  folly::coro::movable_task<void> addJoiners(
+      std::shared_ptr<MoQSession> session);
   // A viewer that couldn't connect.
   void addConnectError(std::string error);
   // Where the report's times count from, besides the checker's creation.
@@ -108,7 +110,7 @@ class SwitchChecker {
   // Waits for every joiner's FETCH reply. Close the sessions first to cut
   // short the replies still pending. Call it once, last, before the checker
   // goes away.
-  folly::coro::Task<void> join();
+  folly::coro::movable_task<void> join();
 
  private:
   struct Viewer {
@@ -128,11 +130,11 @@ class SwitchChecker {
     std::optional<std::string> historySkipped;
   };
 
-  folly::coro::Task<Viewer*> subscribe(
+  folly::coro::movable_task<Viewer*> subscribe(
       const std::shared_ptr<MoQSession>& session,
       const FullTrackName& track,
       bool joiner);
-  folly::coro::Task<void> fetchHistory(
+  folly::coro::movable_task<void> fetchHistory(
       std::shared_ptr<MoQSession> session,
       Viewer& joiner);
   // Everything the origins have published, as far as the viewers can tell;

@@ -114,13 +114,13 @@ class MoQQmuxServer : public MoQServerBase {
     folly::Baton<> done;
   };
 
-  folly::coro::Task<void> handleAccept(
+  folly::coro::movable_task<void> handleAccept(
       folly::EventBase* workerEvb,
       folly::AsyncTransport::UniquePtr asyncSocket,
       WorkerShutdownState* state);
 
   // Called by dispatchExternallyFedSession after doing some synchronous work.
-  folly::coro::Task<void> handleExternallyFedSession(
+  folly::coro::movable_task<void> handleExternallyFedSession(
       WorkerShutdownState* state,
       folly::AsyncTransport::UniquePtr fizzCompletedTransport,
       std::string negotiatedAlpn,
@@ -132,7 +132,7 @@ class MoQQmuxServer : public MoQServerBase {
   // handleClientSession. Caller owns the inflight-count + cancellation
   // wrapping. qmuxTimeout is the remaining handshake budget for QMUX
   // specifically (caller computes it; must be > 0ms).
-  folly::coro::Task<void> runQmuxAndSession(
+  folly::coro::movable_task<void> runQmuxAndSession(
       folly::EventBase* workerEvb,
       folly::AsyncTransport::UniquePtr fizzCompletedTransport,
       std::string negotiatedAlpn,

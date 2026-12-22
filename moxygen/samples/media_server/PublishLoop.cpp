@@ -57,7 +57,9 @@ Extension makeFakeBandwidthEstimateExtension(uint64_t sampleIndex) {
 
 // Writes one object onto an open subgroup; on BLOCKED, waits for stream credit.
 // Returns false if the subgroup errored and should be dropped.
-folly::coro::Task<bool> writeObject(SubgroupConsumer& sg, MediaObject obj) {
+folly::coro::movable_task<bool> writeObject(
+    SubgroupConsumer& sg,
+    MediaObject obj) {
   auto res = sg.object(
       obj.object,
       std::move(obj.payload),
@@ -109,7 +111,7 @@ std::chrono::milliseconds maxPublishDelay(const SubgroupBatch& batch) {
   return delay;
 }
 
-folly::coro::Task<void> sleepUntil(
+folly::coro::movable_task<void> sleepUntil(
     std::chrono::steady_clock::time_point deadline) {
   const auto now = std::chrono::steady_clock::now();
   if (now < deadline) {
@@ -118,7 +120,7 @@ folly::coro::Task<void> sleepUntil(
   }
 }
 
-folly::coro::Task<uint64_t> publishSubgroup(
+folly::coro::movable_task<uint64_t> publishSubgroup(
     SubgroupBatch batch,
     const std::shared_ptr<SegmentSource>& source,
     const std::shared_ptr<MoQForwarder>& forwarder,
@@ -180,7 +182,7 @@ folly::coro::Task<uint64_t> publishSubgroup(
   co_return published;
 }
 
-folly::coro::Task<void> publishDelayed(
+folly::coro::movable_task<void> publishDelayed(
     SubgroupBatch batch,
     std::shared_ptr<SegmentSource> source,
     std::shared_ptr<MoQForwarder> forwarder,
@@ -204,7 +206,7 @@ folly::coro::Task<void> publishDelayed(
   }
 }
 
-folly::coro::Task<void> dispatchSubgroup(
+folly::coro::movable_task<void> dispatchSubgroup(
     SubgroupBatch batch,
     const std::shared_ptr<SegmentSource>& source,
     const std::shared_ptr<MoQForwarder>& forwarder,
@@ -243,7 +245,7 @@ std::chrono::steady_clock::time_point objectReleaseTime(
   return object.publishAt.value_or(subgroupOpenedAt) + object.publishDelay;
 }
 
-folly::coro::Task<void> runPublishLoop(
+folly::coro::movable_task<void> runPublishLoop(
     std::shared_ptr<SegmentSource> source,
     std::shared_ptr<MoQForwarder> forwarder,
     folly::Executor* executor,

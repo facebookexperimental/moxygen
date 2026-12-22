@@ -100,7 +100,7 @@ class MoQRelaySession::PublisherPublishNamespaceHandle
     }
   }
 
-  folly::coro::Task<RequestUpdateResult> requestUpdate(
+  folly::coro::movable_task<RequestUpdateResult> requestUpdate(
       RequestUpdate reqUpdate) override {
     co_return folly::makeUnexpected(
         RequestError{
@@ -149,7 +149,7 @@ class MoQRelaySession::SubscribeNamespaceHandle
     }
   }
 
-  folly::coro::Task<RequestUpdateResult> requestUpdate(
+  folly::coro::movable_task<RequestUpdateResult> requestUpdate(
       RequestUpdate reqUpdate) override {
     if (!session_) {
       co_return folly::makeUnexpected(
@@ -210,7 +210,7 @@ class MoQRelaySession::SubscribeTracksHandle
     session_.reset();
   }
 
-  folly::coro::Task<RequestUpdateResult> requestUpdate(
+  folly::coro::movable_task<RequestUpdateResult> requestUpdate(
       RequestUpdate reqUpdate) override {
     auto session = session_.lock();
     if (!session) {
@@ -508,7 +508,7 @@ void MoQRelaySession::handlePublishNamespaceRequestUpdate(
                pubNsHandle = std::move(pubNsHandle),
                update = std::move(requestUpdate),
                existingRequestID,
-               updateRequestID]() mutable -> folly::coro::Task<void> {
+               updateRequestID]() mutable -> folly::coro::movable_task<void> {
                 co_await folly::coro::co_safe_point;
                 // Call the handle's requestUpdate
                 auto updateResult = co_await co_awaitTry(co_withCancellation(
@@ -543,7 +543,7 @@ void MoQRelaySession::handlePublishNamespaceRequestUpdate(
       .start();
 }
 
-folly::coro::Task<folly::Expected<RequestOk, RequestError>>
+folly::coro::movable_task<folly::Expected<RequestOk, RequestError>>
 MoQRelaySession::sendRequestUpdateOnBidi(
     RequestUpdate reqUpdate,
     RequestID existingRequestID,
@@ -642,7 +642,7 @@ void MoQRelaySession::handleSubscribeNamespaceRequestUpdate(
                subscribeNamespaceHandle = std::move(subscribeNamespaceHandle),
                update = std::move(requestUpdate),
                existingRequestID,
-               updateRequestID]() mutable -> folly::coro::Task<void> {
+               updateRequestID]() mutable -> folly::coro::movable_task<void> {
                 co_await folly::coro::co_safe_point;
                 // Call the handle's requestUpdate
                 auto updateResult = co_await co_awaitTry(co_withCancellation(
@@ -744,7 +744,7 @@ void MoQRelaySession::handleSubscribeTracksRequestUpdate(
                subscribeTracksHandle = std::move(subscribeTracksHandle),
                update = std::move(requestUpdate),
                existingRequestID,
-               updateRequestID]() mutable -> folly::coro::Task<void> {
+               updateRequestID]() mutable -> folly::coro::movable_task<void> {
                 co_await folly::coro::co_safe_point;
                 // Call the handle's requestUpdate
                 auto updateResult = co_await co_awaitTry(co_withCancellation(
@@ -781,7 +781,7 @@ void MoQRelaySession::handleSubscribeTracksRequestUpdate(
 }
 
 // PublishNamespace publisher methods
-folly::coro::Task<Subscriber::PublishNamespaceResult>
+folly::coro::movable_task<Subscriber::PublishNamespaceResult>
 MoQRelaySession::publishNamespace(
     PublishNamespace pubNs,
     std::shared_ptr<PublishNamespaceCallback> publishNamespaceCallback) {
@@ -1068,7 +1068,7 @@ void MoQRelaySession::onPublishNamespaceImpl(
       handlePublishNamespace(std::move(pubNs), std::move(replyContext)));
 }
 
-folly::coro::Task<void> MoQRelaySession::handlePublishNamespace(
+folly::coro::movable_task<void> MoQRelaySession::handlePublishNamespace(
     PublishNamespace publishNamespace,
     std::shared_ptr<ReplyContext> replyContext) {
   co_await folly::coro::co_safe_point;
@@ -1286,7 +1286,7 @@ class SubTracksStreamCallback : public MoQControlCodec::ControlCallback {
 };
 
 // SubscribeNamespace subscriber methods
-folly::coro::Task<Publisher::SubscribeNamespaceResult>
+folly::coro::movable_task<Publisher::SubscribeNamespaceResult>
 MoQRelaySession::subscribeNamespace(
     SubscribeNamespace sa,
     std::shared_ptr<NamespacePublishHandle> namespacePublishHandle) {
@@ -1469,7 +1469,7 @@ class MoQNamespacePublishHandle : public Publisher::NamespacePublishHandle {
   MessageParameterExtensions extensions_;
 };
 
-folly::coro::Task<void> MoQRelaySession::handleSubscribeNamespace(
+folly::coro::movable_task<void> MoQRelaySession::handleSubscribeNamespace(
     SubscribeNamespace subNs,
     std::shared_ptr<SubNSReply> subNsReply) {
   co_await folly::coro::co_safe_point;
@@ -1649,7 +1649,7 @@ class NamespaceBackedSubscribeTracksHandle
     inner_->unsubscribeNamespace(code);
   }
 
-  folly::coro::Task<RequestUpdateResult> requestUpdate(
+  folly::coro::movable_task<RequestUpdateResult> requestUpdate(
       RequestUpdate reqUpdate) override {
     co_return folly::makeUnexpected(
         RequestError{
@@ -1664,7 +1664,7 @@ class NamespaceBackedSubscribeTracksHandle
 } // namespace
 
 // Draft 18+: SUBSCRIBE_TRACKS subscriber methods
-folly::coro::Task<Publisher::SubscribeTracksResult>
+folly::coro::movable_task<Publisher::SubscribeTracksResult>
 MoQRelaySession::subscribeTracks(
     SubscribeTracks subTracks,
     std::shared_ptr<TracksPublishHandle> tracksPublishHandle) {
@@ -1803,7 +1803,7 @@ void MoQRelaySession::onSubscribeTracksImpl(
       handleSubscribeTracks(subTracks, std::move(subTracksReply)));
 }
 
-folly::coro::Task<void> MoQRelaySession::handleSubscribeTracks(
+folly::coro::movable_task<void> MoQRelaySession::handleSubscribeTracks(
     SubscribeTracks subTracks,
     std::shared_ptr<SubscribeTracksReply> subTracksReply) {
   co_await folly::coro::co_safe_point;

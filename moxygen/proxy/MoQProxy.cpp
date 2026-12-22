@@ -69,7 +69,7 @@ class UpstreamJoiningFetchHandle final : public Publisher::FetchHandle {
     session_.reset();
   }
 
-  folly::coro::Task<RequestUpdateResult> requestUpdate(
+  folly::coro::movable_task<RequestUpdateResult> requestUpdate(
       RequestUpdate requestUpdate) override {
     co_return folly::makeUnexpected(
         RequestError{
@@ -98,7 +98,8 @@ template <
     typename Operation,
     typename Cleanup,
     typename... Args>
-folly::coro::Task<folly::Expected<Result, RequestError>> MoQProxy::tryUpstreams(
+folly::coro::movable_task<folly::Expected<Result, RequestError>>
+MoQProxy::tryUpstreams(
     RequestID requestID,
     const FullTrackName& fullTrackName,
     const TrackRequestParameters& params,
@@ -238,7 +239,7 @@ MoQProxy::~MoQProxy() {
   close();
 }
 
-folly::coro::Task<Publisher::SubscribeResult> MoQProxy::subscribe(
+folly::coro::movable_task<Publisher::SubscribeResult> MoQProxy::subscribe(
     SubscribeRequest subscribeRequest,
     std::shared_ptr<TrackConsumer> consumer) {
   auto self = shared_from_this();
@@ -267,7 +268,7 @@ folly::coro::Task<Publisher::SubscribeResult> MoQProxy::subscribe(
   co_return result;
 }
 
-folly::coro::Task<Publisher::FetchResult> MoQProxy::fetch(
+folly::coro::movable_task<Publisher::FetchResult> MoQProxy::fetch(
     Fetch fetch,
     std::shared_ptr<FetchConsumer> consumer) {
   auto self = shared_from_this();
@@ -282,7 +283,8 @@ folly::coro::Task<Publisher::FetchResult> MoQProxy::fetch(
   co_return co_await joiningFetch(std::move(fetch), std::move(consumer));
 }
 
-folly::coro::Task<Publisher::FetchResult> MoQProxy::forwardStandaloneFetch(
+folly::coro::movable_task<Publisher::FetchResult>
+MoQProxy::forwardStandaloneFetch(
     Fetch fetch,
     std::shared_ptr<FetchConsumer> consumer) {
   const auto requestID = fetch.requestID;
@@ -375,7 +377,7 @@ folly::coro::Task<Publisher::FetchResult> MoQProxy::forwardStandaloneFetch(
   co_return folly::makeUnexpected(std::move(failure));
 }
 
-folly::coro::Task<Publisher::FetchResult> MoQProxy::joiningFetch(
+folly::coro::movable_task<Publisher::FetchResult> MoQProxy::joiningFetch(
     Fetch fetch,
     std::shared_ptr<FetchConsumer> consumer) {
   const auto requestID = fetch.requestID;
@@ -549,7 +551,7 @@ folly::coro::Task<Publisher::FetchResult> MoQProxy::joiningFetch(
       std::move(track), std::move(fetch), *range, std::move(consumer));
 }
 
-folly::coro::Task<Publisher::FetchResult> MoQProxy::startLocalReplay(
+folly::coro::movable_task<Publisher::FetchResult> MoQProxy::startLocalReplay(
     const std::shared_ptr<MoQProxyTrack>& track,
     RequestID requestID,
     GroupOrder groupOrder,
@@ -584,7 +586,7 @@ folly::coro::Task<Publisher::FetchResult> MoQProxy::startLocalReplay(
                    MoQReplayConfig{
                        .stallTimeout = options_.replayStallTimeout,
                        .timekeeper = options_.timekeeper})]() mutable
-                  -> folly::coro::Task<void> {
+                  -> folly::coro::movable_task<void> {
                 if (co_await std::move(replay) == MoQReplayOutcome::Stalled) {
                   countJoin(
                       stats->replayStallResets,
@@ -596,7 +598,7 @@ folly::coro::Task<Publisher::FetchResult> MoQProxy::startLocalReplay(
   co_return handle;
 }
 
-folly::coro::Task<Publisher::FetchResult> MoQProxy::forwardHistoryFetch(
+folly::coro::movable_task<Publisher::FetchResult> MoQProxy::forwardHistoryFetch(
     std::shared_ptr<MoQProxyTrack> track,
     Fetch fetch,
     MoQProxyTrack::JoiningRange range,
@@ -765,7 +767,8 @@ MoQProxy::PublishReplyTask MoQProxy::forwardPublish(
   co_return ok;
 }
 
-folly::coro::Task<MoQProxy::PublishAttemptResult> MoQProxy::publishToUpstream(
+folly::coro::movable_task<MoQProxy::PublishAttemptResult>
+MoQProxy::publishToUpstream(
     std::shared_ptr<MoQSession> upstreamSession,
     SessionId downstreamSessionId,
     PublishRequest publishRequest,

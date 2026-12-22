@@ -32,7 +32,7 @@
                                                                                \
    private:                                                                    \
     void TestBody() override;                                                  \
-    folly::coro::Task<void> co_TestBody();                                     \
+    folly::coro::movable_task<void> co_TestBody();                             \
     static ::testing::TestInfo* const test_info_ [[maybe_unused]];             \
   };                                                                           \
                                                                                \
@@ -59,7 +59,7 @@
       throw;                                                                   \
     }                                                                          \
   }                                                                            \
-  folly::coro::Task<void> GTEST_TEST_CLASS_NAME_(                              \
+  folly::coro::movable_task<void> GTEST_TEST_CLASS_NAME_(                      \
       test_suite_name, test_name)::co_TestBody()
 
 // Like CO_TEST_F, but gets a DrivableExecutor from test_suite_name::getExecutor
@@ -77,7 +77,7 @@
    public:                                                                     \
     GTEST_TEST_CLASS_NAME_(test_suite_name, test_name)() {}                    \
     void TestBody() override;                                                  \
-    folly::coro::Task<void> co_TestBody();                                     \
+    folly::coro::movable_task<void> co_TestBody();                             \
                                                                                \
    private:                                                                    \
     static int AddToRegistry() {                                               \
@@ -112,5 +112,5 @@
       throw;                                                                   \
     }                                                                          \
   }                                                                            \
-  folly::coro::Task<void> GTEST_TEST_CLASS_NAME_(                              \
+  folly::coro::movable_task<void> GTEST_TEST_CLASS_NAME_(                      \
       test_suite_name, test_name)::co_TestBody()

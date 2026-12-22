@@ -155,7 +155,8 @@ CO_TEST_P_X(Draft22Test, PublishHandleDefersUpdateUntilPublishOk) {
         accepted->consumerReady = true;
         accepted->reply = folly::coro::co_invoke(
             [&, requestID = actual.requestID]()
-                -> folly::coro::Task<folly::Expected<PublishOk, PublishError>> {
+                -> folly::coro::movable_task<
+                    folly::Expected<PublishOk, PublishError>> {
               co_await allowPublishOk;
               co_return PublishOk{.requestID = requestID};
             });
@@ -186,7 +187,7 @@ CO_TEST_P_X(Draft22Test, PublishHandleDefersUpdateUntilPublishOk) {
   folly::coro::Baton updateDone;
   folly::coro::co_withExecutor(
       MoQExecutor_.get(),
-      folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+      folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
         RequestUpdate update;
         update.forward = false;
         updateStarted.post();
@@ -231,7 +232,8 @@ CO_TEST_P_X(
         accepted->consumerReady = true;
         accepted->reply = folly::coro::co_invoke(
             [&, requestID = actual.requestID]()
-                -> folly::coro::Task<folly::Expected<PublishOk, PublishError>> {
+                -> folly::coro::movable_task<
+                    folly::Expected<PublishOk, PublishError>> {
               co_await allowPublishOk;
               co_return PublishOk{.requestID = requestID};
             });
@@ -250,7 +252,7 @@ CO_TEST_P_X(
   folly::coro::Baton updateDone;
   folly::coro::co_withExecutor(
       MoQExecutor_.get(),
-      folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+      folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
         RequestUpdate update;
         update.forward = false;
         updateStarted.post();
@@ -535,7 +537,7 @@ CO_TEST_P_X(Draft18Test, BufferLimitAfterPublishErrorReleasesHandle) {
                 consumer,
                 folly::coro::co_invoke(
                     [&allowError, actualPub]()
-                        -> folly::coro::Task<
+                        -> folly::coro::movable_task<
                             folly::Expected<PublishOk, PublishError>> {
                       co_await allowError;
                       co_return folly::makeUnexpected(
@@ -615,7 +617,7 @@ CO_TEST_P_X(Draft18Test, DeliveredSubgroupsStayUnderBufferLimit) {
                 consumer,
                 folly::coro::co_invoke(
                     [actualPub]()
-                        -> folly::coro::Task<
+                        -> folly::coro::movable_task<
                             folly::Expected<PublishOk, PublishError>> {
                       co_return PublishOk{
                           actualPub.requestID,
@@ -839,7 +841,7 @@ CO_TEST_P_X(MoQSessionTest, PublishUnsubscribedBeforeReply) {
                 std::static_pointer_cast<TrackConsumer>(consumer),
                 folly::coro::co_invoke(
                     [releaseReply, requestID]()
-                        -> folly::coro::Task<
+                        -> folly::coro::movable_task<
                             folly::Expected<PublishOk, PublishError>> {
                       co_await *releaseReply;
                       co_return PublishOk{.requestID = requestID};
@@ -1237,7 +1239,7 @@ CO_TEST_P_X(MoQSessionTest, PublishDataArrivesBeforePublishOk) {
                                    // demonstration
                     folly::coro::co_invoke(
                         [actualPub, trackConsumer]()
-                            -> folly::coro::Task<
+                            -> folly::coro::movable_task<
                                 folly::Expected<PublishOk, PublishError>> {
                           co_await folly::coro::sleep(
                               std::chrono::milliseconds(100));
@@ -1296,7 +1298,7 @@ CO_TEST_P_X(MoQSessionTest, PublishConsumerReadyDeliversDataBeforePublishOk) {
                 consumer,
                 folly::coro::co_invoke(
                     [&allowOk, actualPub]()
-                        -> folly::coro::Task<
+                        -> folly::coro::movable_task<
                             folly::Expected<PublishOk, PublishError>> {
                       co_await allowOk;
                       co_return PublishOk{
@@ -1365,7 +1367,7 @@ CO_TEST_P_X(MoQSessionTest, PublishConsumerReadyErrorReleasesState) {
                 consumer,
                 folly::coro::co_invoke(
                     [&allowError, actualPub]()
-                        -> folly::coro::Task<
+                        -> folly::coro::movable_task<
                             folly::Expected<PublishOk, PublishError>> {
                       co_await allowError;
                       co_return folly::makeUnexpected(
@@ -1833,7 +1835,7 @@ CO_TEST_P_X(MoQSessionTest, SubscribeDuplicatesPendingPublish) {
                 std::static_pointer_cast<TrackConsumer>(consumer),
                 folly::coro::co_invoke(
                     [&publishOkBaton, actualPub]()
-                        -> folly::coro::Task<
+                        -> folly::coro::movable_task<
                             folly::Expected<PublishOk, PublishError>> {
                       co_await publishOkBaton;
                       co_return PublishOk{
@@ -2024,7 +2026,7 @@ CO_TEST_P_X(MoQSessionTest, NoSubscriptionEndForPublishPendingOkAtClose) {
                 std::static_pointer_cast<TrackConsumer>(consumer),
                 folly::coro::co_invoke(
                     [&replyBlocked, requestID]()
-                        -> folly::coro::Task<
+                        -> folly::coro::movable_task<
                             folly::Expected<PublishOk, PublishError>> {
                       co_await replyBlocked;
                       co_return folly::makeUnexpected(
@@ -2085,7 +2087,7 @@ CO_TEST_P_X(Draft18Test, PublishFailsOnPeerStopSendingWithoutReply) {
                 std::static_pointer_cast<TrackConsumer>(consumer),
                 folly::coro::co_invoke(
                     [&replyBlocked, requestID]()
-                        -> folly::coro::Task<
+                        -> folly::coro::movable_task<
                             folly::Expected<PublishOk, PublishError>> {
                       co_await replyBlocked;
                       co_return folly::makeUnexpected(

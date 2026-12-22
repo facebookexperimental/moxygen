@@ -481,7 +481,7 @@ CO_TEST_P_X(Draft18Test, WaitingSubgroupAfterPublishErrorReleasesStream) {
                 consumer,
                 folly::coro::co_invoke(
                     [&allowError, actualPub]()
-                        -> folly::coro::Task<
+                        -> folly::coro::movable_task<
                             folly::Expected<PublishOk, PublishError>> {
                       co_await allowError;
                       co_return folly::makeUnexpected(

@@ -32,7 +32,7 @@ class MoQTestLinks : public MoQSession::ServerSetupCallback {
   MoQTestLinks(uint64_t version, std::shared_ptr<MoQExecutor> executor)
       : version_(version), executor_(std::move(executor)) {}
 
-  folly::coro::Task<MoQTestLink*> connect(
+  folly::coro::movable_task<MoQTestLink*> connect(
       std::shared_ptr<Publisher> serverPublisher,
       std::shared_ptr<Subscriber> serverSubscriber = nullptr);
   void closeClients();

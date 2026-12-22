@@ -292,7 +292,7 @@ class MoQProxyTrack : public std::enable_shared_from_this<MoQProxyTrack> {
     callback_ = std::move(callback);
   }
 
-  folly::coro::Task<Publisher::SubscribeResult> subscribe(
+  folly::coro::movable_task<Publisher::SubscribeResult> subscribe(
       SubscribeRequest subscribeRequest,
       std::shared_ptr<TrackConsumer> consumer,
       DownstreamPeer downstream);
@@ -326,7 +326,7 @@ class MoQProxyTrack : public std::enable_shared_from_this<MoQProxyTrack> {
   folly::CancellationToken replayCancellationToken() const {
     return replayStopped_.getToken();
   }
-  folly::coro::Task<folly::Unit> awaitUpstreamSubscription();
+  folly::coro::movable_task<folly::Unit> awaitUpstreamSubscription();
   // Still set after the upstream ends publishing, for historical fallback.
   const std::shared_ptr<MoQSession>& upstreamSession() const {
     return upstream_.session;
@@ -336,7 +336,7 @@ class MoQProxyTrack : public std::enable_shared_from_this<MoQProxyTrack> {
   // that of the replacement a switch on a GOAWAY holds. While a switch runs
   // and has neither, this waits for one. Null once no switch runs. The caller
   // holds the track while it waits.
-  folly::coro::Task<std::shared_ptr<MoQSession>> awaitUpstreamSession(
+  folly::coro::movable_task<std::shared_ptr<MoQSession>> awaitUpstreamSession(
       std::vector<std::shared_ptr<MoQSession>> tried);
   const Extensions& trackExtensions() const;
 
@@ -391,7 +391,7 @@ class MoQProxyTrack : public std::enable_shared_from_this<MoQProxyTrack> {
       UpstreamConfig upstreamConfig,
       std::shared_ptr<MoQProxyTrackObserver> observer);
 
-  folly::coro::Task<Publisher::SubscribeResult> handleFirstSubscription(
+  folly::coro::movable_task<Publisher::SubscribeResult> handleFirstSubscription(
       SubscribeRequest subscribeRequest,
       std::shared_ptr<TrackConsumer> consumer,
       DownstreamPeer downstream);
@@ -409,12 +409,12 @@ class MoQProxyTrack : public std::enable_shared_from_this<MoQProxyTrack> {
   // group twice. An attempt whose upstream is lost before the track adopts it
   // fails, and later attempts replace it; one whose upstream sent a GOAWAY is
   // adopted, and switched from.
-  folly::coro::Task<UpstreamEstablishmentResult> establishUpstream(
+  folly::coro::movable_task<UpstreamEstablishmentResult> establishUpstream(
       SubscribeRequest subscribeRequest,
       DownstreamPeer downstream,
       folly::CancellationToken cancelled);
 
-  folly::coro::Task<UpstreamEstablishmentResult> establishWithProvider(
+  folly::coro::movable_task<UpstreamEstablishmentResult> establishWithProvider(
       std::shared_ptr<MoQUpstreamProvider> upstreamProvider,
       SubscribeRequest subscribeRequest,
       DownstreamPeer downstream,
@@ -437,9 +437,10 @@ class MoQProxyTrack : public std::enable_shared_from_this<MoQProxyTrack> {
   folly::Executor::KeepAlive<> switchExecutor() const;
   // Runs a switch task, such as findReplacement, on switchExecutor(), holding
   // the track until it ends.
-  void runDetached(folly::coro::Task<void> task);
-  folly::coro::Task<void> findReplacement(folly::CancellationToken cancelled);
-  folly::coro::Task<void> enforceSwitchDeadline(
+  void runDetached(folly::coro::movable_task<void> task);
+  folly::coro::movable_task<void> findReplacement(
+      folly::CancellationToken cancelled);
+  folly::coro::movable_task<void> enforceSwitchDeadline(
       std::chrono::milliseconds deadline,
       folly::CancellationToken stopped);
   void noteUpstreamExtensions();
@@ -462,7 +463,7 @@ class MoQProxyTrack : public std::enable_shared_from_this<MoQProxyTrack> {
       std::chrono::steady_clock::time_point receivedAt);
   std::chrono::milliseconds startDelay(
       std::optional<std::chrono::milliseconds> timeout);
-  folly::coro::Task<void> findReplacementAfter(
+  folly::coro::movable_task<void> findReplacementAfter(
       std::chrono::milliseconds delay,
       folly::CancellationToken cancelled,
       folly::CancellationToken skipDelay);
@@ -474,7 +475,7 @@ class MoQProxyTrack : public std::enable_shared_from_this<MoQProxyTrack> {
   // The held replacement has sent nothing, its Largest is the track's, and
   // old has no group open: neither has anything to send.
   bool quietHandoffReady() const;
-  folly::coro::Task<void> handOverAfterGrace(
+  folly::coro::movable_task<void> handOverAfterGrace(
       uint64_t seen,
       folly::CancellationToken stopped);
   void promoteReplacement(
@@ -486,7 +487,7 @@ class MoQProxyTrack : public std::enable_shared_from_this<MoQProxyTrack> {
   void onGroupStarted();
   void startTail();
   std::chrono::milliseconds tailDuration() const;
-  folly::coro::Task<void> letGoOfOldAfterTail(
+  folly::coro::movable_task<void> letGoOfOldAfterTail(
       std::chrono::milliseconds tail,
       folly::CancellationToken stopped);
   void onTailTimer();

@@ -80,15 +80,15 @@ class MoQTestClient : public Subscriber,
   MoQTestClient(MoQTestClient&&) = delete;
   MoQTestClient& operator=(MoQTestClient&&) = delete;
 
-  folly::coro::Task<void> connect(
+  folly::coro::movable_task<void> connect(
       folly::EventBase* evb,
       const std::string& versions = "");
 
-  folly::coro::Task<moxygen::TrackNamespace> subscribe(
+  folly::coro::movable_task<moxygen::TrackNamespace> subscribe(
       MoQTestParameters params);
 
   // `range` defaults to the whole track the namespace describes.
-  folly::coro::Task<moxygen::TrackNamespace> fetch(
+  folly::coro::movable_task<moxygen::TrackNamespace> fetch(
       MoQTestParameters params,
       std::optional<StandaloneFetch> range = std::nullopt);
 
@@ -96,7 +96,7 @@ class MoQTestClient : public Subscriber,
   // subscriber still sees the whole track.  A non-negative `joinStart` is an
   // absolute group to fetch from; a negative one counts that many groups back
   // from where the subscription begins.
-  folly::coro::Task<moxygen::TrackNamespace> join(
+  folly::coro::movable_task<moxygen::TrackNamespace> join(
       MoQTestParameters params,
       int64_t joinStart);
 
@@ -104,7 +104,7 @@ class MoQTestClient : public Subscriber,
   // session to the same endpoint and PUBLISHes it. The relay matches the two
   // and forwards the objects back, which this client validates as it would a
   // SUBSCRIBE. Requires a relay: a bare moqtest server will reject the PUBLISH.
-  folly::coro::Task<moxygen::TrackNamespace> publishTrack(
+  folly::coro::movable_task<moxygen::TrackNamespace> publishTrack(
       MoQTestParameters params,
       const std::string& versions = "",
       PublishOrder order = PublishOrder::SubscribeFirst);
@@ -130,21 +130,22 @@ class MoQTestClient : public Subscriber,
   // Request coroutines await this so their completion marks "all done".
   folly::coro::Baton doneBaton_;
 
-  folly::coro::Task<void> trackStatus(TrackStatus req);
+  folly::coro::movable_task<void> trackStatus(TrackStatus req);
   void subscribeUpdate(SubscribeUpdate update);
 
  private:
   // Brings up one session to url_ and returns its client. Used for both the
   // subscriber session and, in publish mode, the publisher session.
-  folly::coro::Task<std::unique_ptr<MoQClientBase>> connectSession(
+  folly::coro::movable_task<std::unique_ptr<MoQClientBase>> connectSession(
       const std::string& versions,
       std::shared_ptr<Publisher> publishHandler,
       std::shared_ptr<Subscriber> subscribeHandler);
 
   // Sends SUBSCRIBE_TRACKS for the namespace encoding the test parameters.
-  folly::coro::Task<void> subscribeTracks(const TrackNamespace& trackNamespace);
+  folly::coro::movable_task<void> subscribeTracks(
+      const TrackNamespace& trackNamespace);
 
-  folly::coro::Task<void> doSubscribeUpdate(
+  folly::coro::movable_task<void> doSubscribeUpdate(
       std::shared_ptr<Publisher::SubscriptionHandle> handle,
       SubscribeUpdate update);
   // Where validation has got to in the track.  A join delivers its fetch and

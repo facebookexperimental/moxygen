@@ -178,13 +178,13 @@ class MoQPerfClient : public moxygen::Subscriber,
       std::chrono::milliseconds transactionTimeout,
       std::shared_ptr<fizz::CertificateVerifier> verifier = nullptr);
 
-  folly::coro::Task<void> connect();
+  folly::coro::movable_task<void> connect();
 
-  folly::coro::Task<MoQSession::SubscribeResult> subscribe(
+  folly::coro::movable_task<MoQSession::SubscribeResult> subscribe(
       std::shared_ptr<MoQPerfClientTrackConsumer> trackConsumer,
       MoQPerfParams params);
 
-  folly::coro::Task<MoQSession::FetchResult> fetch(
+  folly::coro::movable_task<MoQSession::FetchResult> fetch(
       std::shared_ptr<MoQPerfClientFetchConsumer> fetchConsumer,
       MoQPerfParams params);
 

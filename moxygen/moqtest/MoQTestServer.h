@@ -56,7 +56,7 @@ class MoQTestServer : public moxygen::MoQServer {
  private:
   // Dials a fresh transport and completes MoQ setup. Returns null if either
   // step fails; the caller decides whether to retry.
-  folly::coro::Task<std::unique_ptr<MoQClientBase>> connectToRelay(
+  folly::coro::movable_task<std::unique_ptr<MoQClientBase>> connectToRelay(
       proxygen::URL url,
       samples::TransportType transportType,
       int32_t connectTimeout,

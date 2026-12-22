@@ -100,7 +100,7 @@ Totals sumResults(const Clients& clients) {
   return t;
 }
 
-folly::coro::Task<void> aggregateStats(
+folly::coro::movable_task<void> aggregateStats(
     const Clients& clients,
     folly::CancellationToken cancelToken) {
   auto startTime = std::chrono::steady_clock::now();

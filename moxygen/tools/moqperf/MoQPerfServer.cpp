@@ -17,7 +17,7 @@ constexpr std::string_view kEndpointName = "blah";
 MoQPerfServer::MoQPerfServer(std::string cert, std::string key)
     : MoQServer(std::move(cert), std::move(key), std::string(kEndpointName)) {}
 
-folly::coro::Task<Publisher::SubscribeResult> MoQPerfServer::subscribe(
+folly::coro::movable_task<Publisher::SubscribeResult> MoQPerfServer::subscribe(
     SubscribeRequest subscribeRequest,
     std::shared_ptr<TrackConsumer> callback) {
   auto alias = TrackAlias(subscribeRequest.requestID.value);
@@ -36,7 +36,7 @@ folly::coro::Task<Publisher::SubscribeResult> MoQPerfServer::subscribe(
       std::make_shared<PerfSubscriptionHandle>(ok, &cancellationSource_));
 }
 
-folly::coro::Task<Publisher::FetchResult> MoQPerfServer::fetch(
+folly::coro::movable_task<Publisher::FetchResult> MoQPerfServer::fetch(
     Fetch fetchRequest,
     std::shared_ptr<FetchConsumer> callback) {
   XCHECK(!requestId_.has_value())
@@ -60,7 +60,7 @@ void MoQPerfServer::onNewSession(std::shared_ptr<MoQSession> clientSession) {
       std::static_pointer_cast<MoQPerfServer>(shared_from_this()));
 }
 
-folly::coro::Task<void> MoQPerfServer::writeLoop(
+folly::coro::movable_task<void> MoQPerfServer::writeLoop(
     std::shared_ptr<TrackConsumer> trackConsumer,
     SubscribeRequest req) {
   moxygen::MoQPerfParams params = moxygen::convertTrackNamespaceToMoQPerfParams(
@@ -103,7 +103,7 @@ folly::coro::Task<void> MoQPerfServer::writeLoop(
   // the peer.
 }
 
-folly::coro::Task<void> MoQPerfServer::writeLoopFetch(
+folly::coro::movable_task<void> MoQPerfServer::writeLoopFetch(
     std::shared_ptr<FetchConsumer> fetchConsumer,
     Fetch req) {
   moxygen::MoQPerfParams params = moxygen::convertTrackNamespaceToMoQPerfParams(

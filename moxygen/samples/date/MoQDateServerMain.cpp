@@ -268,7 +268,7 @@ int main(int argc, char* argv[]) {
   co_withExecutor(
       &evb,
       folly::coro::co_invoke(
-          [&publisher, cancelSrc, &evb]() -> folly::coro::Task<void> {
+          [&publisher, cancelSrc, &evb]() -> folly::coro::movable_task<void> {
             folly::EventBaseThreadTimekeeper timekeeper(evb);
             while (!cancelSrc.isCancellationRequested()) {
               publisher->tick();

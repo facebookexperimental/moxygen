@@ -14,7 +14,7 @@ using testing::_;
 namespace moxygen { namespace test {
 
 // Implementation of object validation test helper
-folly::coro::Task<void> MoQSessionTest::publishValidationTest(
+folly::coro::movable_task<void> MoQSessionTest::publishValidationTest(
     TestLogicFn testLogic,
     TrackConsumer::BeginSubgroupOptions beginOptions) {
   co_await setupMoQSession();

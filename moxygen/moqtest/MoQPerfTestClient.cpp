@@ -95,7 +95,7 @@ SubscriberState::~SubscriberState() {
   }
 }
 
-folly::coro::Task<void> SubscriberState::connect() {
+folly::coro::movable_task<void> SubscriberState::connect() {
   try {
     co_await moqClient_->setupMoQSession(
         std::chrono::milliseconds(FLAGS_perf_connect_timeout),
@@ -131,7 +131,7 @@ folly::coro::Task<void> SubscriberState::connect() {
   }
 }
 
-folly::coro::Task<void> SubscriberState::subscribe(
+folly::coro::movable_task<void> SubscriberState::subscribe(
     const MoQTestParameters& params,
     uint32_t deliveryTimeoutMs) {
   auto trackNamespace = convertMoqTestParamToTrackNamespace(params);
@@ -347,7 +347,7 @@ MoQPerfTestClient::MoQPerfTestClient(
   params_.lastGroupInTrack = groups > 0 ? groups - 1 : 0;
 }
 
-folly::coro::Task<void> MoQPerfTestClient::run() {
+folly::coro::movable_task<void> MoQPerfTestClient::run() {
   auto startTime = std::chrono::steady_clock::now();
   startTime_ = startTime;
   auto hardDeadline = startTime + std::chrono::seconds(durationSeconds_) +
@@ -438,7 +438,7 @@ folly::coro::Task<void> MoQPerfTestClient::run() {
   currentSubscribers_ = 0;
 }
 
-folly::coro::Task<void> MoQPerfTestClient::addSubscriber() {
+folly::coro::movable_task<void> MoQPerfTestClient::addSubscriber() {
   auto token = co_await folly::coro::co_current_cancellation_token;
   if (token.isCancellationRequested()) {
     co_return;

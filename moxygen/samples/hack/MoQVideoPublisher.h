@@ -69,7 +69,7 @@ class MoQVideoPublisher
    */
   void endPublish();
 
-  folly::coro::Task<SubscribeResult> subscribe(
+  folly::coro::movable_task<SubscribeResult> subscribe(
       SubscribeRequest sub,
       std::shared_ptr<TrackConsumer> callback) override;
 
@@ -97,7 +97,7 @@ class MoQVideoPublisher
       Payload payload);
 
   // Proper member function to handle initial audio PUBLISH on the EB
-  folly::coro::Task<void> initialAudioPublish(
+  folly::coro::movable_task<void> initialAudioPublish(
       std::shared_ptr<MoQSession> session,
       FullTrackName ftn);
 

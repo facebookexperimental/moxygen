@@ -366,7 +366,7 @@ folly::Try<moxygen::Setup> MoQSessionTest::onClientSetup(
   }());
 }
 
-folly::coro::Task<void> MoQSessionTest::setupMoQSession() {
+folly::coro::movable_task<void> MoQSessionTest::setupMoQSession() {
   clientSession_->setPublishHandler(clientPublisher);
   clientSession_->setSubscribeHandler(clientSubscriber);
   clientSession_->start();
@@ -397,7 +397,7 @@ folly::coro::Task<void> MoQSessionTest::setupMoQSession() {
   }
 }
 
-folly::coro::Task<void> MoQSessionTest::setupMoQSessionForPublish(
+folly::coro::movable_task<void> MoQSessionTest::setupMoQSessionForPublish(
     uint64_t maxRequestID) {
   // Set up expectations for stats callbacks to prevent GMOCK warnings
   EXPECT_CALL(*serverSubscriberStatsCallback_, onPublish())
@@ -449,7 +449,7 @@ folly::coro::Task<void> MoQSessionTest::setupMoQSessionForPublish(
   }
 }
 
-folly::coro::Task<void> MoQSessionTest::publishRequestUpdateRoundTrip(
+folly::coro::movable_task<void> MoQSessionTest::publishRequestUpdateRoundTrip(
     std::string_view okFailureMsg) {
   co_await setupMoQSessionForPublish(initialMaxRequestID_);
 
@@ -700,7 +700,7 @@ uint8_t MoQSessionTest::getRequestIDMultiplier() const {
   return 2;
 }
 
-folly::coro::Task<void> MoQSessionTest::rescheduleN(int n) {
+folly::coro::movable_task<void> MoQSessionTest::rescheduleN(int n) {
   for (int i = 0; i < n; ++i) {
     co_await folly::coro::co_reschedule_on_current_executor;
   }

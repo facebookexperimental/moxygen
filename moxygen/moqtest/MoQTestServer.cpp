@@ -46,7 +46,8 @@ void MoQTestServer::gracefulShutdown() {
   }
 }
 
-folly::coro::Task<std::unique_ptr<MoQClientBase>> MoQTestServer::connectToRelay(
+folly::coro::movable_task<std::unique_ptr<MoQClientBase>>
+MoQTestServer::connectToRelay(
     proxygen::URL url,
     samples::TransportType transportType,
     int32_t connectTimeout,

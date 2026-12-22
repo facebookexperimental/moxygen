@@ -42,7 +42,7 @@ MoQLaneRouter::MoQLaneRouter(
       abr_(std::move(abr)),
       routing_(std::move(routing)) {}
 
-folly::coro::Task<Publisher::SubscribeResult> MoQLaneRouter::subscribe(
+folly::coro::movable_task<Publisher::SubscribeResult> MoQLaneRouter::subscribe(
     SubscribeRequest request,
     std::shared_ptr<TrackConsumer> consumer) {
   const auto role = roleOf(request.fullTrackName, routing_.virtualVideoTrack);
@@ -83,7 +83,7 @@ folly::coro::Task<Publisher::SubscribeResult> MoQLaneRouter::subscribe(
       std::move(request), std::move(consumer), *role, std::move(policy));
 }
 
-folly::coro::Task<Publisher::FetchResult> MoQLaneRouter::fetch(
+folly::coro::movable_task<Publisher::FetchResult> MoQLaneRouter::fetch(
     Fetch fetch,
     std::shared_ptr<FetchConsumer> consumer) {
   const auto role = roleOf(fetch.fullTrackName, routing_.virtualVideoTrack);

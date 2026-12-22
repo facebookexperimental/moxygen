@@ -22,7 +22,7 @@ inline constexpr std::chrono::milliseconds kInitialSubscriptionRetryWindow{100};
 inline constexpr std::chrono::milliseconds kMaxSubscriptionRetryWindow{30000};
 inline constexpr std::chrono::seconds kStableSubscriptionInterval{10};
 
-inline folly::coro::Task<void> waitForSubscriptionRetry(
+inline folly::coro::movable_task<void> waitForSubscriptionRetry(
     std::chrono::milliseconds remaining) {
   constexpr auto kMaxSleep =
       std::chrono::duration_cast<std::chrono::milliseconds>(

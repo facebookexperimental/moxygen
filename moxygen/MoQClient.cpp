@@ -23,7 +23,7 @@ MoQClient::~MoQClient() {
   }
 }
 
-folly::coro::Task<std::shared_ptr<quic::QuicClientTransport>>
+folly::coro::movable_task<std::shared_ptr<quic::QuicClientTransport>>
 MoQClient::connectQuic(
     std::chrono::milliseconds timeoutMs,
     std::shared_ptr<fizz::CertificateVerifier> verifier,

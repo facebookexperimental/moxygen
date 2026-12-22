@@ -25,13 +25,13 @@ class MoQChatClient : public Publisher,
       std::string username,
       std::string device);
 
-  folly::coro::Task<void> run() noexcept;
+  folly::coro::movable_task<void> run() noexcept;
 
  private:
-  folly::coro::Task<Publisher::SubscribeResult> subscribe(
+  folly::coro::movable_task<Publisher::SubscribeResult> subscribe(
       SubscribeRequest subscribeReq,
       std::shared_ptr<TrackConsumer> consumer) override;
-  folly::coro::Task<RequestUpdateResult> requestUpdate(
+  folly::coro::movable_task<RequestUpdateResult> requestUpdate(
       RequestUpdate reqUpdate) override {
     co_return folly::makeUnexpected(
         RequestError{
@@ -79,14 +79,16 @@ class MoQChatClient : public Publisher,
     TrackNamespace trackNamespace_;
   };
 
-  folly::coro::Task<Subscriber::PublishNamespaceResult> publishNamespace(
+  folly::coro::movable_task<Subscriber::PublishNamespaceResult>
+  publishNamespace(
       PublishNamespace publishNamespace,
       std::shared_ptr<PublishNamespaceCallback>) override;
   void publishNamespaceDone(const TrackNamespace&);
 
   void publishLoop();
   void handleInput(const std::string& input);
-  folly::coro::Task<void> subscribeToUser(TrackNamespace trackNamespace);
+  folly::coro::movable_task<void> subscribeToUser(
+      TrackNamespace trackNamespace);
   void publishDone(PublishDone pubDone);
 
   [[nodiscard]] std::vector<std::string> chatPrefix() const {

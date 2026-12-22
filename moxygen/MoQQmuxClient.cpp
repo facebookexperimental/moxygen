@@ -41,7 +41,7 @@ MoQQmuxClient::MoQQmuxClient(
   }
 }
 
-folly::coro::Task<void> MoQQmuxClient::setupMoQSession(
+folly::coro::movable_task<void> MoQQmuxClient::setupMoQSession(
     std::chrono::milliseconds connectTimeout,
     std::chrono::milliseconds /*transactionTimeout*/,
     std::shared_ptr<Publisher> publishHandler,
@@ -86,7 +86,7 @@ MoQQmuxClientBase::~MoQQmuxClientBase() {
   }
 }
 
-folly::coro::Task<void> MoQQmuxClientBase::setupOverTransport(
+folly::coro::movable_task<void> MoQQmuxClientBase::setupOverTransport(
     std::unique_ptr<proxygen::qmux::QmuxTransport> transport,
     std::optional<std::string> negotiatedProtocol,
     std::chrono::steady_clock::time_point connectStart,
@@ -141,7 +141,7 @@ folly::AsyncTransport* MoQQmuxClientBase::getUnderlyingTransport() const {
   return qmuxSession_ ? qmuxSession_->getUnderlyingTransport() : nullptr;
 }
 
-folly::coro::Task<std::shared_ptr<quic::QuicClientTransport>>
+folly::coro::movable_task<std::shared_ptr<quic::QuicClientTransport>>
 MoQQmuxClientBase::connectQuic(
     std::chrono::milliseconds /*timeoutMs*/,
     std::shared_ptr<fizz::CertificateVerifier> /*verifier*/,
@@ -159,7 +159,7 @@ MoQAdoptedQmuxClient::MoQAdoptedQmuxClient(
       transport_(std::move(transport)),
       adoptedProtocol_(std::move(negotiatedProtocol)) {}
 
-folly::coro::Task<void> MoQAdoptedQmuxClient::setupMoQSession(
+folly::coro::movable_task<void> MoQAdoptedQmuxClient::setupMoQSession(
     std::chrono::milliseconds connectTimeout,
     std::chrono::milliseconds /*transactionTimeout*/,
     std::shared_ptr<Publisher> publishHandler,

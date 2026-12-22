@@ -127,7 +127,7 @@ class MoQClientBase {
   }
 
   std::shared_ptr<MoQSession> moqSession_;
-  virtual folly::coro::Task<void> setupMoQSession(
+  virtual folly::coro::movable_task<void> setupMoQSession(
       std::chrono::milliseconds connect_timeout,
       std::chrono::milliseconds transaction_timeout,
       std::shared_ptr<Publisher> publishHandler,
@@ -137,7 +137,7 @@ class MoQClientBase {
 
   // Phase 1: Connect QUIC, create session, send CLIENT_SETUP.
   // After this, moqSession_ is available for sending early requests.
-  folly::coro::Task<void> connectAndSendSetup(
+  folly::coro::movable_task<void> connectAndSendSetup(
       std::chrono::milliseconds connect_timeout,
       std::chrono::milliseconds transaction_timeout,
       std::shared_ptr<Publisher> publishHandler,
@@ -146,7 +146,7 @@ class MoQClientBase {
       const std::vector<std::string>& alpns = {});
 
   // Phase 2: Await SERVER_SETUP, update earlyDataHandler params.
-  folly::coro::Task<Setup> awaitSetupComplete();
+  folly::coro::movable_task<Setup> awaitSetupComplete();
 
   void setLogger(const std::shared_ptr<MLogger>& logger);
 
@@ -185,7 +185,7 @@ class MoQClientBase {
   std::shared_ptr<MLogger> logger_ = nullptr;
 
  protected:
-  virtual folly::coro::Task<std::shared_ptr<quic::QuicClientTransport>>
+  virtual folly::coro::movable_task<std::shared_ptr<quic::QuicClientTransport>>
   connectQuic(
       std::chrono::milliseconds timeoutMs,
       std::shared_ptr<fizz::CertificateVerifier> verifier,

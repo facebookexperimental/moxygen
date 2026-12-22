@@ -18,7 +18,7 @@ constexpr uint64_t kMaxRequestID = 256;
 
 } // namespace
 
-folly::coro::Task<MoQTestLink*> MoQTestLinks::connect(
+folly::coro::movable_task<MoQTestLink*> MoQTestLinks::connect(
     std::shared_ptr<Publisher> serverPublisher,
     std::shared_ptr<Subscriber> serverSubscriber) {
   auto link = std::make_unique<MoQTestLink>();

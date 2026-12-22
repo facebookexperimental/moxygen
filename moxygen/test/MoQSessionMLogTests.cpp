@@ -116,7 +116,7 @@ CO_TEST_P_X(MoQSessionTest, MLogRecordsControlMessagesExactlyOnce) {
       .WillOnce(
           [&mockPublishNamespaceHandle, &publishNamespaceCallback](
               auto ann, auto publishNamespaceCallbackIn)
-              -> folly::coro::Task<Subscriber::PublishNamespaceResult> {
+              -> folly::coro::movable_task<Subscriber::PublishNamespaceResult> {
             publishNamespaceCallback = publishNamespaceCallbackIn;
             mockPublishNamespaceHandle =
                 std::make_shared<MockPublishNamespaceHandle>(PublishNamespaceOk(
@@ -187,11 +187,11 @@ CO_TEST_P_X(MoQSessionTest, MLogRecordsControlMessagesExactlyOnce) {
 // carried its request.
 class MLogReplyTest : public MoQSessionTest {
  protected:
-  using Exchange = folly::Function<folly::coro::Task<void>()>;
+  using Exchange = folly::Function<folly::coro::movable_task<void>()>;
 
   // Sets up a session with recording loggers, runs `exchange`, and checks the
   // request and reply records on both sides.
-  folly::coro::Task<void> expectReply(
+  folly::coro::movable_task<void> expectReply(
       std::string request,
       std::string reply,
       Exchange exchange,
@@ -214,7 +214,7 @@ class MLogReplyTest : public MoQSessionTest {
 
   // Each exchange below sends one request, which the peer accepts or rejects.
 
-  folly::coro::Task<void> subscribe(bool accept) {
+  folly::coro::movable_task<void> subscribe(bool accept) {
     std::shared_ptr<TrackConsumer> trackConsumer;
     expectSubscribe(
         [accept, &trackConsumer](auto sub, auto pub) -> TaskSubscribeResult {
@@ -241,7 +241,7 @@ class MLogReplyTest : public MoQSessionTest {
     }
   }
 
-  folly::coro::Task<void> fetch(bool accept) {
+  folly::coro::movable_task<void> fetch(bool accept) {
     folly::coro::Baton objectReceived;
     if (accept) {
       expectFetch([](Fetch fetch, auto fetchPub) -> TaskFetchResult {
@@ -278,7 +278,7 @@ class MLogReplyTest : public MoQSessionTest {
     }
   }
 
-  folly::coro::Task<void> publish(bool accept) {
+  folly::coro::movable_task<void> publish(bool accept) {
     EXPECT_CALL(*serverSubscriber, publish(_, _))
         .WillOnce(
             [accept](
@@ -308,11 +308,11 @@ class MLogReplyTest : public MoQSessionTest {
     }
   }
 
-  folly::coro::Task<void> trackStatus(bool accept) {
+  folly::coro::movable_task<void> trackStatus(bool accept) {
     EXPECT_CALL(*serverPublisher, trackStatus(_))
         .WillOnce(
             [accept](TrackStatus request)
-                -> folly::coro::Task<Publisher::TrackStatusResult> {
+                -> folly::coro::movable_task<Publisher::TrackStatusResult> {
               if (!accept) {
                 co_return folly::makeUnexpected(
                     TrackStatusError{
@@ -329,7 +329,7 @@ class MLogReplyTest : public MoQSessionTest {
 
   // Subscribes, then sends one REQUEST_UPDATE. A rejected update ends the
   // subscription.
-  folly::coro::Task<void> requestUpdate(bool accept) {
+  folly::coro::movable_task<void> requestUpdate(bool accept) {
     std::shared_ptr<MockSubscriptionHandle> handle;
     std::shared_ptr<TrackConsumer> trackConsumer;
     expectSubscribe(
@@ -389,11 +389,11 @@ class MLogReplyTest : public MoQSessionTest {
     }
   }
 
-  folly::coro::Task<void> publishNamespaceRejected() {
+  folly::coro::movable_task<void> publishNamespaceRejected() {
     EXPECT_CALL(*serverSubscriber, publishNamespace(_, _))
         .WillOnce(
-            [](auto pubNs,
-               auto) -> folly::coro::Task<Subscriber::PublishNamespaceResult> {
+            [](auto pubNs, auto) -> folly::coro::movable_task<
+                                     Subscriber::PublishNamespaceResult> {
               co_return folly::makeUnexpected(
                   PublishNamespaceError{
                       pubNs.requestID,
@@ -404,11 +404,12 @@ class MLogReplyTest : public MoQSessionTest {
     EXPECT_TRUE(res.hasError());
   }
 
-  folly::coro::Task<void> subscribeNamespace(bool accept) {
+  folly::coro::movable_task<void> subscribeNamespace(bool accept) {
     EXPECT_CALL(*serverPublisher, subscribeNamespace(_, _))
         .WillOnce(
             [accept](auto subNs, auto)
-                -> folly::coro::Task<Publisher::SubscribeNamespaceResult> {
+                -> folly::coro::movable_task<
+                    Publisher::SubscribeNamespaceResult> {
               if (!accept) {
                 co_return folly::makeUnexpected(
                     SubscribeNamespaceError{
@@ -426,12 +427,11 @@ class MLogReplyTest : public MoQSessionTest {
     EXPECT_EQ(res.hasValue(), accept);
   }
 
-  folly::coro::Task<void> subscribeTracks(bool accept) {
+  folly::coro::movable_task<void> subscribeTracks(bool accept) {
     EXPECT_CALL(*serverPublisher, subscribeTracks(_, _))
         .WillOnce(
-            [accept](
-                auto subTracks,
-                auto) -> folly::coro::Task<Publisher::SubscribeTracksResult> {
+            [accept](auto subTracks, auto)
+                -> folly::coro::movable_task<Publisher::SubscribeTracksResult> {
               if (!accept) {
                 co_return folly::makeUnexpected(
                     SubscribeTracksError{
@@ -676,7 +676,7 @@ CO_TEST_P_X(Draft18Test, TrackStatusFinIsObservedOnBothSides) {
   EXPECT_CALL(*serverPublisher, trackStatus(_))
       .WillOnce(
           [](TrackStatus request)
-              -> folly::coro::Task<Publisher::TrackStatusResult> {
+              -> folly::coro::movable_task<Publisher::TrackStatusResult> {
             co_return makeTrackStatusOkResult(request, AbsoluteLocation{0, 0});
           });
   auto res = co_await clientSession_->trackStatus(getTrackStatus());

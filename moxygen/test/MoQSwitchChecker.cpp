@@ -134,14 +134,14 @@ SwitchChecker::SwitchChecker(
       options_(std::move(options)),
       created_(options_.clock()) {}
 
-folly::coro::Task<void> SwitchChecker::addViewers(
+folly::coro::movable_task<void> SwitchChecker::addViewers(
     std::shared_ptr<MoQSession> session) {
   for (const auto& track : options_.tracks) {
     co_await subscribe(session, track, /*joiner=*/false);
   }
 }
 
-folly::coro::Task<void> SwitchChecker::addJoiners(
+folly::coro::movable_task<void> SwitchChecker::addJoiners(
     std::shared_ptr<MoQSession> session) {
   for (const auto& track : options_.tracks) {
     auto* joiner = co_await subscribe(session, track, /*joiner=*/true);
@@ -154,7 +154,7 @@ folly::coro::Task<void> SwitchChecker::addJoiners(
   }
 }
 
-folly::coro::Task<void> SwitchChecker::join() {
+folly::coro::movable_task<void> SwitchChecker::join() {
   co_await fetches_.joinAsync();
 }
 
@@ -166,7 +166,7 @@ void SwitchChecker::startWatch() {
   watchStarted_ = options_.clock();
 }
 
-folly::coro::Task<SwitchChecker::Viewer*> SwitchChecker::subscribe(
+folly::coro::movable_task<SwitchChecker::Viewer*> SwitchChecker::subscribe(
     const std::shared_ptr<MoQSession>& session,
     const FullTrackName& track,
     bool joiner) {
@@ -200,7 +200,7 @@ folly::coro::Task<SwitchChecker::Viewer*> SwitchChecker::subscribe(
   co_return viewer;
 }
 
-folly::coro::Task<void> SwitchChecker::fetchHistory(
+folly::coro::movable_task<void> SwitchChecker::fetchHistory(
     std::shared_ptr<MoQSession> session,
     Viewer& joiner) {
   if (const auto version = session->getNegotiatedVersion();

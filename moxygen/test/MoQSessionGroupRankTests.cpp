@@ -83,7 +83,7 @@ class GroupRankTest : public MoQSessionTest {
     }
   }
 
-  folly::coro::Task<std::vector<uint64_t>> streamOrders(
+  folly::coro::movable_task<std::vector<uint64_t>> streamOrders(
       Subgroups subgroups,
       GroupOrder groupOrder = GroupOrder::OldestFirst) {
     folly::coro::Baton published;

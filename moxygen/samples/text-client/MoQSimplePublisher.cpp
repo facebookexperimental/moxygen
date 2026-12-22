@@ -47,7 +47,8 @@ class SimpleSubscriptionHandle : public SubscriptionHandle {
     XLOG(INFO) << "unsubscribe called";
   }
 
-  folly::coro::Task<RequestUpdateResult> requestUpdate(RequestUpdate) override {
+  folly::coro::movable_task<RequestUpdateResult> requestUpdate(
+      RequestUpdate) override {
     co_return folly::makeUnexpected(
         RequestError{
             RequestID(0), RequestErrorCode::INTERNAL_ERROR, "Not supported"});
@@ -86,7 +87,7 @@ class MoQSimplePublisher
         count_(count),
         intervalMs_(intervalMs) {}
 
-  folly::coro::Task<void> run() noexcept {
+  folly::coro::movable_task<void> run() noexcept {
     XLOG(INFO) << __func__;
     auto g =
         folly::makeGuard([func = __func__] { XLOG(INFO) << "exit " << func; });
@@ -187,7 +188,7 @@ class MoQSimplePublisher
   // ---- Subscriber interface ----
 
   // Called when server publishes namespace to us (we don't care)
-  folly::coro::Task<PublishNamespaceResult> publishNamespace(
+  folly::coro::movable_task<PublishNamespaceResult> publishNamespace(
       PublishNamespace pubNs,
       std::shared_ptr<PublishNamespaceCallback>) override {
     XLOG(INFO) << "Received PublishNamespace ns=" << pubNs.trackNamespace;

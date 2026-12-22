@@ -140,9 +140,10 @@ TEST(MoQFiltersTest, PublisherFilterForwardsEveryMethod) {
 
   EXPECT_CALL(
       *downstream, trackStatus(Field(&TrackStatus::requestID, kRequestID)))
-      .WillOnce([](auto) -> folly::coro::Task<Publisher::TrackStatusResult> {
-        co_return folly::makeUnexpected(TrackStatusError{});
-      });
+      .WillOnce(
+          [](auto) -> folly::coro::movable_task<Publisher::TrackStatusResult> {
+            co_return folly::makeUnexpected(TrackStatusError{});
+          });
   TrackStatus trackStatus;
   trackStatus.requestID = kRequestID;
   EXPECT_TRUE(
@@ -153,7 +154,8 @@ TEST(MoQFiltersTest, PublisherFilterForwardsEveryMethod) {
       *downstream,
       subscribe(Field(&SubscribeRequest::requestID, kRequestID), Eq(consumer)))
       .WillOnce(
-          [](auto, auto) -> folly::coro::Task<Publisher::SubscribeResult> {
+          [](auto,
+             auto) -> folly::coro::movable_task<Publisher::SubscribeResult> {
             co_return folly::makeUnexpected(SubscribeError{});
           });
   SubscribeRequest sub;
@@ -165,9 +167,10 @@ TEST(MoQFiltersTest, PublisherFilterForwardsEveryMethod) {
   EXPECT_CALL(
       *downstream,
       fetch(Field(&Fetch::requestID, kRequestID), Eq(fetchConsumer)))
-      .WillOnce([](auto, auto) -> folly::coro::Task<Publisher::FetchResult> {
-        co_return folly::makeUnexpected(FetchError{});
-      });
+      .WillOnce(
+          [](auto, auto) -> folly::coro::movable_task<Publisher::FetchResult> {
+            co_return folly::makeUnexpected(FetchError{});
+          });
   Fetch fetch;
   fetch.requestID = kRequestID;
   EXPECT_TRUE(
@@ -179,8 +182,8 @@ TEST(MoQFiltersTest, PublisherFilterForwardsEveryMethod) {
       subscribeNamespace(
           Field(&SubscribeNamespace::requestID, kRequestID), Eq(nsHandle)))
       .WillOnce(
-          [](auto,
-             auto) -> folly::coro::Task<Publisher::SubscribeNamespaceResult> {
+          [](auto, auto) -> folly::coro::movable_task<
+                             Publisher::SubscribeNamespaceResult> {
             co_return folly::makeUnexpected(SubscribeNamespaceError{});
           });
   SubscribeNamespace subNs;
@@ -195,8 +198,8 @@ TEST(MoQFiltersTest, PublisherFilterForwardsEveryMethod) {
       subscribeTracks(
           Field(&SubscribeTracks::requestID, kRequestID), Eq(tracksHandle)))
       .WillOnce(
-          [](auto,
-             auto) -> folly::coro::Task<Publisher::SubscribeTracksResult> {
+          [](auto, auto)
+              -> folly::coro::movable_task<Publisher::SubscribeTracksResult> {
             co_return folly::makeUnexpected(SubscribeTracksError{});
           });
   SubscribeTracks subTracks;
@@ -220,8 +223,8 @@ TEST(MoQFiltersTest, SubscriberFilterForwardsEveryMethod) {
       publishNamespace(
           Field(&PublishNamespace::requestID, kRequestID), Eq(callback)))
       .WillOnce(
-          [](auto,
-             auto) -> folly::coro::Task<Subscriber::PublishNamespaceResult> {
+          [](auto, auto)
+              -> folly::coro::movable_task<Subscriber::PublishNamespaceResult> {
             co_return folly::makeUnexpected(PublishNamespaceError{});
           });
   PublishNamespace pubNs;

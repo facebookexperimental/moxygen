@@ -176,7 +176,7 @@ class ClientUpstreamProvider : public MoQUpstreamProvider {
         transport_(transport),
         certificates_(std::move(certificates)) {}
 
-  folly::coro::Task<MoQUpstreamSessionResult> getSession(
+  folly::coro::movable_task<MoQUpstreamSessionResult> getSession(
       const FullTrackName&,
       const TrackRequestParameters&,
       bool) override {
@@ -220,7 +220,7 @@ class ClientUpstreamProvider : public MoQUpstreamProvider {
 
   // Whether it connected. A connect that failed, unless cancelled, holds off
   // the next for --upstream_retry_ms.
-  folly::coro::Task<bool> connect() {
+  folly::coro::movable_task<bool> connect() {
     connecting_.emplace();
     auto client = co_await makeClient();
     const auto& cancelled = co_await folly::coro::co_current_cancellation_token;
@@ -235,7 +235,7 @@ class ClientUpstreamProvider : public MoQUpstreamProvider {
     co_return connected;
   }
 
-  folly::coro::Task<std::unique_ptr<MoQClientBase>> makeClient() {
+  folly::coro::movable_task<std::unique_ptr<MoQClientBase>> makeClient() {
     // Named locals: gcc 11 mishandles temporaries in a co_await expression.
     quic::TransportSettings transportSettings;
     if (FLAGS_upstream_idle_timeout_ms > 0) {

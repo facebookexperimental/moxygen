@@ -311,7 +311,7 @@ class MoQFlvReceiverClient
                           verifier)),
         flvOutPath_(flvOutPath) {}
 
-  folly::coro::Task<void> run() noexcept {
+  folly::coro::movable_task<void> run() noexcept {
     XLOG(INFO) << __func__;
     auto g =
         folly::makeGuard([func = __func__] { XLOG(INFO) << "exit " << func; });
@@ -419,7 +419,7 @@ class MoQFlvReceiverClient
     stop();
   }
 
-  folly::coro::Task<PublishNamespaceResult> publishNamespace(
+  folly::coro::movable_task<PublishNamespaceResult> publishNamespace(
       PublishNamespace publishNamespace,
       std::shared_ptr<PublishNamespaceCallback>) override {
     XLOG(INFO) << "PublishNamespace ns=" << publishNamespace.trackNamespace;

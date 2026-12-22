@@ -43,7 +43,7 @@ class LocalSubscriptionHandle : public SubscriptionHandle {
   void unsubscribe(
       ResetStreamErrorCode /*code*/ =
           ResetStreamErrorCode::CANCELLED) override {}
-  folly::coro::Task<RequestUpdateResult> requestUpdate(
+  folly::coro::movable_task<RequestUpdateResult> requestUpdate(
       RequestUpdate reqUpdate) override {
     co_return folly::makeUnexpected(
         RequestError{

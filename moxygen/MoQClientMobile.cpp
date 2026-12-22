@@ -109,7 +109,7 @@ MoQClientMobile::MoQClientMobile(
   setTransport(std::move(transport));
 }
 
-folly::coro::Task<std::shared_ptr<quic::QuicClientTransport>>
+folly::coro::movable_task<std::shared_ptr<quic::QuicClientTransport>>
 MoQClientMobile::connectQuic(
     std::chrono::milliseconds timeoutMs,
     std::shared_ptr<fizz::CertificateVerifier> verifier,

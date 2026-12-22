@@ -420,7 +420,7 @@ class MoQCache::FetchHandle : public Publisher::FetchHandle {
     }
   }
 
-  folly::coro::Task<RequestUpdateResult> requestUpdate(
+  folly::coro::movable_task<RequestUpdateResult> requestUpdate(
       RequestUpdate reqUpdate) override {
     co_return folly::makeUnexpected(
         RequestError{
@@ -1092,7 +1092,7 @@ class MoQCache::FetchWriteback : public FetchConsumer {
     }
   }
 
-  folly::coro::Task<void> waitFor(AbsoluteLocation loc) {
+  folly::coro::movable_task<void> waitFor(AbsoluteLocation loc) {
     if (loc >= fetchRangeIt_.maxLocation) {
       co_return;
     }
@@ -1343,7 +1343,7 @@ class MoQCache::FetchWriteback : public FetchConsumer {
     }
   }
 
-  folly::coro::Task<void> complete() {
+  folly::coro::movable_task<void> complete() {
     co_await complete_;
   }
 
@@ -1526,7 +1526,7 @@ std::shared_ptr<TrackConsumer> MoQCache::getSubscribeWriteback(
       std::move(consumer), trackIt->second, *this, ftn);
 }
 
-folly::coro::Task<Publisher::FetchResult> MoQCache::fetch(
+folly::coro::movable_task<Publisher::FetchResult> MoQCache::fetch(
     Fetch fetch,
     std::shared_ptr<FetchConsumer> consumer,
     std::shared_ptr<Publisher> upstream) {
@@ -1619,7 +1619,7 @@ folly::coro::Task<Publisher::FetchResult> MoQCache::fetch(
   }
 }
 
-folly::coro::Task<Publisher::FetchResult> MoQCache::fetchImpl(
+folly::coro::movable_task<Publisher::FetchResult> MoQCache::fetchImpl(
     std::shared_ptr<FetchHandle> fetchHandle,
     Fetch fetch,
     std::shared_ptr<CacheTrack> track,
@@ -1871,7 +1871,7 @@ MoQCache::CacheEntry* MoQCache::getCachedObjectMaybe(
   return objIt->second.get();
 }
 
-folly::coro::Task<Publisher::FetchResult> MoQCache::fetchUpstream(
+folly::coro::movable_task<Publisher::FetchResult> MoQCache::fetchUpstream(
     std::shared_ptr<MoQCache::FetchHandle> fetchHandle,
     const AbsoluteLocation& fetchStart,
     const AbsoluteLocation& fetchEnd,
@@ -1978,7 +1978,7 @@ void MoQCache::recordUpstreamEndOfTrack(
   }
 }
 
-folly::coro::Task<folly::Expected<folly::Unit, FetchError>>
+folly::coro::movable_task<folly::Expected<folly::Unit, FetchError>>
 MoQCache::handleBlocked(
     std::shared_ptr<FetchConsumer> consumer,
     const Fetch& fetch) {

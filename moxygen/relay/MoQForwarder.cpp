@@ -947,7 +947,7 @@ void MoQForwarder::Subscriber::onPublishOk(const PublishOk& pubOk) {
   forwarder->tryProcessNewGroupRequest(pubOk.params);
 }
 
-folly::coro::Task<folly::Expected<RequestOk, RequestError>>
+folly::coro::movable_task<folly::Expected<RequestOk, RequestError>>
 MoQForwarder::Subscriber::requestUpdate(RequestUpdate requestUpdate) {
   // Validation:
   // - Start location can be updated

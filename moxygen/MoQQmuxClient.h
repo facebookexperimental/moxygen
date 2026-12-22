@@ -25,7 +25,8 @@ class QmuxTransportFactory {
  public:
   virtual ~QmuxTransportFactory() = default;
 
-  virtual folly::coro::Task<QmuxTransportConnectResult> createQmuxTransport(
+  virtual folly::coro::movable_task<QmuxTransportConnectResult>
+  createQmuxTransport(
       const proxygen::URL& url,
       std::chrono::milliseconds connectTimeout,
       const std::vector<std::string>& alpns) = 0;
@@ -67,7 +68,7 @@ class MoQQmuxClientBase : public MoQClientBase {
   // Runs the QMUX handshake and then MoQ SETUP over `transport`.
   // `connectTimeout` is the whole connect budget, counted from `connectStart`.
   // A null `transport` fails the returned Task with std::logic_error.
-  folly::coro::Task<void> setupOverTransport(
+  folly::coro::movable_task<void> setupOverTransport(
       std::unique_ptr<proxygen::qmux::QmuxTransport> transport,
       std::optional<std::string> negotiatedProtocol,
       std::chrono::steady_clock::time_point connectStart,
@@ -79,7 +80,8 @@ class MoQQmuxClientBase : public MoQClientBase {
   // QMUX has no QUIC connection. The base class uses connectQuic() only from
   // its default setupMoQSession(), which every QMUX client overrides; this
   // implementation exists solely to satisfy the pure-virtual contract.
-  folly::coro::Task<std::shared_ptr<quic::QuicClientTransport>> connectQuic(
+  folly::coro::movable_task<std::shared_ptr<quic::QuicClientTransport>>
+  connectQuic(
       std::chrono::milliseconds timeoutMs,
       std::shared_ptr<fizz::CertificateVerifier> verifier,
       const std::vector<std::string>& alpns,
@@ -123,7 +125,7 @@ class MoQQmuxClient : public MoQQmuxClientBase {
     adoptedProtocol_ = std::move(negotiatedProtocol);
   }
 
-  folly::coro::Task<void> setupMoQSession(
+  folly::coro::movable_task<void> setupMoQSession(
       std::chrono::milliseconds connectTimeout,
       std::chrono::milliseconds transactionTimeout,
       std::shared_ptr<Publisher> publishHandler,
@@ -153,7 +155,7 @@ class MoQAdoptedQmuxClient final : public MoQQmuxClientBase {
       std::unique_ptr<proxygen::qmux::QmuxTransport> transport,
       std::optional<std::string> negotiatedProtocol = std::nullopt);
 
-  folly::coro::Task<void> setupMoQSession(
+  folly::coro::movable_task<void> setupMoQSession(
       std::chrono::milliseconds connectTimeout,
       std::chrono::milliseconds transactionTimeout,
       std::shared_ptr<Publisher> publishHandler,

@@ -191,7 +191,7 @@ CO_TEST_P_X(Draft22Test, SubscribeTracksCarriesIncludePropertiesFalse) {
   EXPECT_CALL(*serverPublisher, subscribeTracks(_, _))
       .WillOnce(
           [&mockHandle](SubscribeTracks subTracks, auto /*tracksPublishHandle*/)
-              -> folly::coro::Task<Publisher::SubscribeTracksResult> {
+              -> folly::coro::movable_task<Publisher::SubscribeTracksResult> {
             EXPECT_FALSE(subTracks.includeProperties);
             mockHandle = std::make_shared<MockSubscribeTracksHandle>(
                 SubscribeTracksOk({.requestID = subTracks.requestID}));
@@ -224,7 +224,8 @@ CO_TEST_P_X(V18PlusSubscribeTracksTest, SubscribeAndUnsubscribeTracks) {
           testing::Invoke(
               [&mockSubscribeTracksHandle](
                   auto subTracks, auto tracksPublishHandle)
-                  -> folly::coro::Task<Publisher::SubscribeTracksResult> {
+                  -> folly::coro::movable_task<
+                      Publisher::SubscribeTracksResult> {
                 EXPECT_NE(tracksPublishHandle, nullptr);
                 if (tracksPublishHandle) {
                   tracksPublishHandle->publishBlocked(
@@ -255,9 +256,8 @@ CO_TEST_P_X(V18PlusSubscribeTracksTest, UnsubscribeTracksDeliversErrorCode) {
   std::shared_ptr<MockSubscribeTracksHandle> serverHandle;
   EXPECT_CALL(*serverPublisher, subscribeTracks(_, _))
       .WillOnce(
-          [&serverHandle](
-              auto subTracks,
-              auto) -> folly::coro::Task<Publisher::SubscribeTracksResult> {
+          [&serverHandle](auto subTracks, auto)
+              -> folly::coro::movable_task<Publisher::SubscribeTracksResult> {
             serverHandle =
                 std::make_shared<MockSubscribeTracksHandle>(SubscribeTracksOk(
                     {.requestID = subTracks.requestID,
@@ -302,7 +302,7 @@ CO_TEST_P_X(
   EXPECT_CALL(*serverPublisher, subscribeTracks(_, _))
       .WillOnce(
           [&](auto subTracks, auto /* tracksPublishHandle */)
-              -> folly::coro::Task<Publisher::SubscribeTracksResult> {
+              -> folly::coro::movable_task<Publisher::SubscribeTracksResult> {
             serverHandle =
                 std::make_shared<MockSubscribeTracksHandle>(SubscribeTracksOk(
                     {.requestID = subTracks.requestID,
@@ -353,7 +353,8 @@ CO_TEST_P_X(V18PlusSubscribeTracksTest, SubscribeTracksAppReturnsError) {
       .WillOnce(
           testing::Invoke(
               [](auto subTracks, auto /*tracksPublishHandle*/)
-                  -> folly::coro::Task<Publisher::SubscribeTracksResult> {
+                  -> folly::coro::movable_task<
+                      Publisher::SubscribeTracksResult> {
                 co_return folly::makeUnexpected(
                     SubscribeTracksError{
                         subTracks.requestID,
@@ -379,7 +380,8 @@ CO_TEST_P_X(V18PlusSubscribeTracksTest, SubscribeTracksAppThrows) {
       .WillOnce(
           testing::Invoke(
               [](auto /*subTracks*/, auto /*tracksPublishHandle*/)
-                  -> folly::coro::Task<Publisher::SubscribeTracksResult> {
+                  -> folly::coro::movable_task<
+                      Publisher::SubscribeTracksResult> {
                 throw std::runtime_error("kaboom");
                 co_return folly::makeUnexpected(SubscribeTracksError{});
               }));
@@ -401,7 +403,8 @@ CO_TEST_P_X(V18PlusSubscribeTracksTest, UnsubscribeTracksAfterSessionClosed) {
       .WillOnce(
           testing::Invoke(
               [](auto subTracks, auto /*tracksPublishHandle*/)
-                  -> folly::coro::Task<Publisher::SubscribeTracksResult> {
+                  -> folly::coro::movable_task<
+                      Publisher::SubscribeTracksResult> {
                 co_return std::make_shared<MockSubscribeTracksHandle>(
                     SubscribeTracksOk(
                         {.requestID = subTracks.requestID,
@@ -431,7 +434,7 @@ CO_TEST_P_X(
   EXPECT_CALL(*serverPublisher, subscribeTracks(_, _))
       .WillOnce(
           [&](auto subTracks, auto /* tracksPublishHandle */)
-              -> folly::coro::Task<Publisher::SubscribeTracksResult> {
+              -> folly::coro::movable_task<Publisher::SubscribeTracksResult> {
             serverSawSubscribeTracks.post();
             co_await releaseHandler;
             serverHandle =
@@ -486,7 +489,7 @@ CO_TEST_P_X(V18PlusSubscribeTracksTest, SubscribeTracksCancelledWhileOkQueued) {
   EXPECT_CALL(*serverPublisher, subscribeTracks(_, _))
       .WillOnce(
           [&](auto subTracks, auto /* tracksPublishHandle */)
-              -> folly::coro::Task<Publisher::SubscribeTracksResult> {
+              -> folly::coro::movable_task<Publisher::SubscribeTracksResult> {
             serverSawSubscribeTracks.post();
             co_await releaseHandler;
             serverHandle =
@@ -602,7 +605,7 @@ CO_TEST_P_X(V18PlusSubscribeTracksTest, SubscribeTracksDoneBeforeOk) {
   EXPECT_CALL(*serverPublisher, subscribeTracks(_, _))
       .WillOnce(
           [](auto subTracks, auto tracksPublishHandle)
-              -> folly::coro::Task<Publisher::SubscribeTracksResult> {
+              -> folly::coro::movable_task<Publisher::SubscribeTracksResult> {
             tracksPublishHandle->subscribeTracksDone();
             auto handle =
                 std::make_shared<MockSubscribeTracksHandle>(SubscribeTracksOk(
@@ -629,8 +632,8 @@ CO_TEST_P_X(
   co_await setupMoQSession();
   EXPECT_CALL(*serverPublisher, subscribeTracks(_, _))
       .WillOnce(
-          [](auto subTracks,
-             auto) -> folly::coro::Task<Publisher::SubscribeTracksResult> {
+          [](auto subTracks, auto)
+              -> folly::coro::movable_task<Publisher::SubscribeTracksResult> {
             co_return std::make_shared<MockSubscribeTracksHandle>(
                 SubscribeTracksOk(
                     {.requestID = subTracks.requestID,
@@ -657,7 +660,8 @@ CO_TEST_P_X(PreDraft18Test, SubscribeTracksFallbackDeliversDone) {
   EXPECT_CALL(*serverPublisher, subscribeNamespace(_, _))
       .WillOnce(
           [&serverPublishHandle](auto subNs, auto publishHandle)
-              -> folly::coro::Task<Publisher::SubscribeNamespaceResult> {
+              -> folly::coro::movable_task<
+                  Publisher::SubscribeNamespaceResult> {
             serverPublishHandle = std::move(publishHandle);
             co_return std::make_shared<MockSubscribeNamespaceHandle>(
                 SubscribeNamespaceOk(

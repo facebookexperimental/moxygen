@@ -22,14 +22,15 @@ namespace moxygen {
 // Returns Ready or Miss as soon as the cache knows; AwaitIngress means maxWait
 // passed or the caller was cancelled first. A null timekeeper uses folly's
 // default.
-folly::coro::Task<MoQGroupCache::Coverage> awaitCacheCoverage(
+folly::coro::movable_task<MoQGroupCache::Coverage> awaitCacheCoverage(
     std::shared_ptr<MoQGroupCache> cache,
     AbsoluteLocation start,
     AbsoluteLocation end,
     std::chrono::milliseconds maxWait,
     folly::Timekeeper* timekeeper = nullptr);
 
-folly::coro::Task<void> awaitCacheChange(std::shared_ptr<MoQGroupCache> cache);
+folly::coro::movable_task<void> awaitCacheChange(
+    std::shared_ptr<MoQGroupCache> cache);
 
 struct MoQReplayConfig {
   // Longest wait for the consumer to accept the next write before the replay
@@ -47,7 +48,7 @@ enum class MoQReplayOutcome { Finished, Cancelled, Stalled, Failed };
 // Writes a replay plan to a FETCH consumer, waiting for readiness before
 // every write. Resets the consumer on cancellation, stall, or a write error,
 // and finishes or resets exactly once.
-folly::coro::Task<MoQReplayOutcome> runReplay(
+folly::coro::movable_task<MoQReplayOutcome> runReplay(
     MoQReplayPlan plan,
     std::shared_ptr<FetchConsumer> consumer,
     MoQReplayConfig config);
@@ -73,7 +74,7 @@ class MoQLocalFetchHandle : public Publisher::FetchHandle {
     source_.requestCancellation();
   }
 
-  folly::coro::Task<RequestUpdateResult> requestUpdate(
+  folly::coro::movable_task<RequestUpdateResult> requestUpdate(
       RequestUpdate requestUpdate) override;
 
   folly::CancellationToken getToken() const {

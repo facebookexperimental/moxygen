@@ -62,7 +62,7 @@ class EvLoop : public quic::LibevQuicEventBase::EvLoopHolder {
 
 class TestQmuxTransportFactory final : public QmuxTransportFactory {
  public:
-  folly::coro::Task<QmuxTransportConnectResult> createQmuxTransport(
+  folly::coro::movable_task<QmuxTransportConnectResult> createQmuxTransport(
       const proxygen::URL& url,
       std::chrono::milliseconds connectTimeout,
       const std::vector<std::string>& alpns) override {
@@ -91,7 +91,7 @@ class StubQmuxTransport final : public proxygen::qmux::QmuxTransport {
       std::shared_ptr<folly::IOBufQueue> written = nullptr)
       : written_(std::move(written)) {}
 
-  folly::coro::Task<size_t> read(
+  folly::coro::movable_task<size_t> read(
       folly::IOBufQueue& /*readBuf*/,
       size_t /*minReadSize*/,
       size_t /*newAllocationSize*/,
@@ -99,7 +99,7 @@ class StubQmuxTransport final : public proxygen::qmux::QmuxTransport {
     co_yield folly::coro::co_error(std::runtime_error("stub transport read"));
   }
 
-  folly::coro::Task<folly::Unit> write(
+  folly::coro::movable_task<folly::Unit> write(
       folly::IOBufQueue& writeBuf,
       std::chrono::milliseconds /*timeout*/) override {
     if (written_) {
@@ -108,7 +108,7 @@ class StubQmuxTransport final : public proxygen::qmux::QmuxTransport {
     co_yield folly::coro::co_error(std::runtime_error("stub transport write"));
   }
 
-  folly::coro::Task<folly::Unit> write(
+  folly::coro::movable_task<folly::Unit> write(
       folly::IOBufQueue& writeBuf,
       std::chrono::milliseconds timeout,
       DeliveryCallback callback) override {
@@ -155,7 +155,7 @@ std::unique_ptr<folly::IOBuf> peerTransportParamsRecord() {
 
 class SilentPeerQmuxTransport final : public proxygen::qmux::QmuxTransport {
  public:
-  folly::coro::Task<size_t> read(
+  folly::coro::movable_task<size_t> read(
       folly::IOBufQueue& readBuf,
       size_t /*minReadSize*/,
       size_t /*newAllocationSize*/,
@@ -171,14 +171,14 @@ class SilentPeerQmuxTransport final : public proxygen::qmux::QmuxTransport {
     co_return 0;
   }
 
-  folly::coro::Task<folly::Unit> write(
+  folly::coro::movable_task<folly::Unit> write(
       folly::IOBufQueue& writeBuf,
       std::chrono::milliseconds /*timeout*/) override {
     writeBuf.move();
     co_return folly::unit;
   }
 
-  folly::coro::Task<folly::Unit> write(
+  folly::coro::movable_task<folly::Unit> write(
       folly::IOBufQueue& writeBuf,
       std::chrono::milliseconds timeout,
       DeliveryCallback callback) override {
@@ -289,7 +289,7 @@ class IdleTcpServer : public folly::AsyncServerSocket::AcceptCallback,
   char readBuffer_[4096]{};
 };
 
-folly::coro::Task<void> setupAndCapture(
+folly::coro::movable_task<void> setupAndCapture(
     std::shared_ptr<MoQClientBase> client,
     std::chrono::milliseconds connectTimeout,
     std::vector<std::string> alpns,
@@ -313,7 +313,7 @@ struct QmuxConnectState {
   folly::exception_wrapper exception;
 };
 
-folly::coro::Task<void> connectQmuxAndSignal(
+folly::coro::movable_task<void> connectQmuxAndSignal(
     std::shared_ptr<QmuxTransportFactory> transportFactory,
     proxygen::URL url,
     std::shared_ptr<QmuxConnectState> state) {
@@ -326,7 +326,7 @@ folly::coro::Task<void> connectQmuxAndSignal(
   state->done.post();
 }
 
-folly::coro::Task<void> setupAndSignal(
+folly::coro::movable_task<void> setupAndSignal(
     std::shared_ptr<MoQQmuxClient> client,
     std::shared_ptr<QmuxConnectState> state) {
   auto result = co_await folly::coro::co_awaitTry(client->setupMoQSession(

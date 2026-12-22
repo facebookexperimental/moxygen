@@ -78,7 +78,7 @@ class MoQProxyUpstreamSwitchTest : public TestWithParam<SwitchCase> {
              eventBase_.getNotificationQueueSize() > 0);
   }
 
-  void run(folly::coro::Task<void> body) {
+  void run(folly::coro::movable_task<void> body) {
     folly::coro::blockingWait(std::move(body), &eventBase_);
   }
 
@@ -107,7 +107,7 @@ class MoQProxyUpstreamSwitchTest : public TestWithParam<SwitchCase> {
 
   // The proxy, in front of hubCount hubs in routing order, and for two hops
   // an edge proxy in front of it.
-  folly::coro::Task<void> start(
+  folly::coro::movable_task<void> start(
       size_t hubCount,
       Providers providers = Providers::OnePool) {
     for (size_t i = 0; i < hubCount; i++) {
@@ -139,7 +139,7 @@ class MoQProxyUpstreamSwitchTest : public TestWithParam<SwitchCase> {
     }
   }
 
-  folly::coro::Task<std::shared_ptr<CheckingViewer>> subscribeViewer(
+  folly::coro::movable_task<std::shared_ptr<CheckingViewer>> subscribeViewer(
       FullTrackName track = kTrack) {
     auto* link = co_await links_.connect(edgeProxy_ ? edgeProxy_ : proxy_);
     viewerLinks_.push_back(link);
@@ -162,14 +162,14 @@ class MoQProxyUpstreamSwitchTest : public TestWithParam<SwitchCase> {
     co_return viewer;
   }
 
-  folly::coro::Task<void> settle() {
+  folly::coro::movable_task<void> settle() {
     for (int i = 0; i < 200; i++) {
       co_await folly::coro::co_reschedule_on_current_executor;
     }
   }
 
   // Lets real time pass until done() holds, or for at most two seconds.
-  folly::coro::Task<void> waitUntil(folly::Function<bool()> done) {
+  folly::coro::movable_task<void> waitUntil(folly::Function<bool()> done) {
     const auto giveUp =
         std::chrono::steady_clock::now() + std::chrono::seconds(2);
     while (!done() && std::chrono::steady_clock::now() < giveUp) {
@@ -179,7 +179,7 @@ class MoQProxyUpstreamSwitchTest : public TestWithParam<SwitchCase> {
   }
 
   // Until the hub has received its count-th SUBSCRIBE for the track.
-  folly::coro::Task<void> waitForSubscribe(
+  folly::coro::movable_task<void> waitForSubscribe(
       const SwitchTestHub& hub,
       size_t count) {
     co_await waitUntil(
@@ -187,7 +187,7 @@ class MoQProxyUpstreamSwitchTest : public TestWithParam<SwitchCase> {
   }
 
   // Every proxy and hub lets go of the tracks once their viewers leave.
-  folly::coro::Task<void> leaveAndExpectIdle(
+  folly::coro::movable_task<void> leaveAndExpectIdle(
       std::vector<FullTrackName> tracks = {kTrack}) {
     for (auto& handle : std::exchange(viewerHandles_, {})) {
       handle->unsubscribe();
@@ -257,7 +257,7 @@ class MoQProxyCleanStreamTest : public MoQProxyUpstreamSwitchTest {};
 // Every object reaches the viewer once, intact, in order, from the one hub,
 // including a group that arrives in two parts.
 TEST_P(MoQProxyCleanStreamTest, ViewerGetsTheHubsTrack) {
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     co_await start(/*hubCount=*/1);
     auto viewer = co_await subscribeViewer();
 
@@ -287,7 +287,7 @@ TEST_P(MoQProxyCleanStreamTest, ViewerGetsTheHubsTrack) {
 // A viewer that arrives mid-group gets the rest of that group, then whole
 // groups.
 TEST_P(MoQProxyCleanStreamTest, ViewerJoiningMidGroupStartsAtTheNextObject) {
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     co_await start(/*hubCount=*/1);
     hubs_[0]->publish(kTrack, 0, 2);
     auto viewer = co_await subscribeViewer();
@@ -330,7 +330,7 @@ std::vector<SwitchCase> everyShapeCases() {
 TEST_P(
     MoQProxyCleanStreamTest,
     TheUpstreamAViewerStartedDoesntKeepItsSessionOnceItCloses) {
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     co_await start(/*hubCount=*/1);
     co_await subscribeViewer();
     auto staying = co_await subscribeViewer();
@@ -363,7 +363,8 @@ class MoQProxyLostUpstreamTest : public MoQProxyUpstreamSwitchTest {
   // Hub 0 serves groups 0 and 1, which hub 1 also has, then is lost; hub 1
   // then publishes groups 2 and 3. The viewer gets every group whole, from
   // hub 1 from group 2.
-  folly::coro::Task<void> expectHub1TakesOver(folly::Function<void()> lose) {
+  folly::coro::movable_task<void> expectHub1TakesOver(
+      folly::Function<void()> lose) {
     co_await start(/*hubCount=*/2);
     auto viewer = co_await subscribeViewer();
     for (uint64_t group = 0; group < 2; group++) {
@@ -437,7 +438,7 @@ TEST_P(
 // Hub 0 is lost, and hub 1, which replaces it, is lost too before it
 // forwards anything. The same switch moves on to hub 2.
 TEST_P(MoQProxyLostUpstreamTest, AReplacementLostBeforeItForwardsIsReplaced) {
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     co_await start(/*hubCount=*/3);
     auto viewer = co_await subscribeViewer();
     for (uint64_t group = 0; group < 2; group++) {
@@ -472,7 +473,7 @@ TEST_P(MoQProxyLostUpstreamTest, AReplacementLostBeforeItForwardsIsReplaced) {
 // Hub 1 is two groups behind hub 0, so the groups it publishes first are
 // refused, and none reaches the viewer twice.
 TEST_P(MoQProxyLostUpstreamTest, TheReplacementNeverRedeliversTheLostGroups) {
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     co_await start(/*hubCount=*/2);
     auto viewer = co_await subscribeViewer();
     for (uint64_t group = 0; group < 4; group++) {
@@ -508,7 +509,7 @@ TEST_P(MoQProxyLostUpstreamTest, TheReplacementNeverRedeliversTheLostGroups) {
 // proxy refused, which still reach the proxy's session: the viewer gets
 // TRACK_ENDED without the session waiting out its stream-count timeout.
 TEST_P(MoQProxyLostUpstreamTest, TheReplacementsTrackEndFollowsRefusedStreams) {
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     co_await start(/*hubCount=*/2);
     for (const auto& session : hubSessions_) {
       auto settings = session->getMoqSettings();
@@ -544,7 +545,7 @@ TEST_P(MoQProxyLostUpstreamTest, TheReplacementsTrackEndFollowsRefusedStreams) {
 // has: past the switch deadline the proxy carries on with it, and the viewer
 // gets the next group it publishes.
 TEST_P(MoQProxyLostUpstreamTest, AQuietTrackKeepsItsViewerPastTheDeadline) {
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     co_await start(/*hubCount=*/2);
     auto viewer = co_await subscribeViewer();
     hubs_[0]->publishGroup(kTrack, 0);
@@ -579,7 +580,7 @@ class MoQProxyUpstreamFaultTest : public MoQProxyUpstreamSwitchTest {};
 // GOAWAYs from the hub reach the proxy. With no other hub to switch to, the
 // hub keeps serving.
 TEST_P(MoQProxyUpstreamFaultTest, WithNoOtherHubAHubGoingAwayKeepsServing) {
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     co_await start(/*hubCount=*/1);
     auto viewer = co_await subscribeViewer();
     const bool requestStreams = getDraftMajorVersion(GetParam().version) >= 18;
@@ -610,7 +611,7 @@ TEST_P(MoQProxyUpstreamFaultTest, WithNoOtherHubAHubGoingAwayKeepsServing) {
 TEST_P(
     MoQProxyUpstreamFaultTest,
     AHubClosingRightAfterItsGoawayIsReplacedAsLost) {
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     co_await start(/*hubCount=*/2);
     auto viewer = co_await subscribeViewer();
     hubs_[0]->publishGroup(kTrack, 0);
@@ -640,7 +641,7 @@ TEST_P(
 // The first provider's only hub closed, so the second provider's hub takes
 // over.
 TEST_P(MoQProxyUpstreamFaultTest, TheSwitchFallsBackToTheNextProvider) {
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     co_await start(/*hubCount=*/2, Providers::OnePerHub);
     auto viewer = co_await subscribeViewer();
     hubs_[0]->publishGroup(kTrack, 0);
@@ -673,7 +674,7 @@ TEST_P(MoQProxyUpstreamFaultTest, TheSwitchFallsBackToTheNextProvider) {
 TEST_P(
     MoQProxyUpstreamFaultTest,
     WithNoReplacementViewersGetGoingAwayAtTheDeadline) {
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     co_await start(/*hubCount=*/1);
     auto viewer = co_await subscribeViewer();
     hubs_[0]->publishGroup(kTrack, 0);
@@ -704,7 +705,7 @@ TEST_P(
 // proxy gets it from the wire, counts a lost upstream, finds no replacement,
 // and passes it on at its switch deadline.
 TEST_P(MoQProxyUpstreamFaultTest, ProxyCloseEndsViewersWithGoingAway) {
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     co_await start(/*hubCount=*/1);
     auto viewer = co_await subscribeViewer();
     hubs_[0]->publishGroup(kTrack, 0);
@@ -732,7 +733,7 @@ TEST_P(MoQProxyUpstreamFaultTest, ProxyCloseEndsViewersWithGoingAway) {
 TEST_P(
     MoQProxyUpstreamFaultTest,
     ATrackEndedBeforeItsSessionClosesReachesViewers) {
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     co_await start(/*hubCount=*/2);
     auto viewer = co_await subscribeViewer();
     hubs_[0]->publishGroup(kTrack, 0);
@@ -799,7 +800,8 @@ class MoQProxyGracefulSwitchTest : public MoQProxyUpstreamSwitchTest {
   // Hub 0 publishes groups [0, hub0Groups) and the other hubs
   // [0, otherGroups), then hub 0 goes away, and the proxy subscribes to hub 1
   // from its next group.
-  folly::coro::Task<std::shared_ptr<CheckingViewer>> startWithHub0GoingAway(
+  folly::coro::movable_task<std::shared_ptr<CheckingViewer>>
+  startWithHub0GoingAway(
       uint64_t hub0Groups,
       uint64_t otherGroups,
       size_t hubCount = 2) {
@@ -827,7 +829,7 @@ class MoQProxyGracefulSwitchTest : public MoQProxyUpstreamSwitchTest {
   }
 
   // Until the proxy has unsubscribed from the hub.
-  folly::coro::Task<void> waitForHandover(
+  folly::coro::movable_task<void> waitForHandover(
       const FullTrackName& track = kTrack,
       size_t hub = 0) {
     co_await waitUntil([&] { return hubs_[hub]->subscriptions(track) == 0; });
@@ -868,7 +870,7 @@ class MoQProxyGracefulSwitchTest : public MoQProxyUpstreamSwitchTest {
 
   // Hub 1 starts at group 2, the next one hub 0 would send. Hub 0 is refused
   // group 2, and once it has stayed caught up the proxy lets it go.
-  folly::coro::Task<void> expectHub1TakesOverAtTheNextGroup() {
+  folly::coro::movable_task<void> expectHub1TakesOverAtTheNextGroup() {
     auto viewer = co_await startWithHub0GoingAway(2, 2);
     hubs_[1]->publishGroup(kTrack, 2);
     co_await settle();
@@ -906,7 +908,7 @@ TEST_P(MoQProxyGracefulSwitchTest, AReplacementTheTrackOwnsAloneTakesOver) {
 // Hub 1 is two groups behind: its groups 2 and 3, which hub 0 already sent,
 // are refused, and it takes over at group 4.
 TEST_P(MoQProxyGracefulSwitchTest, AReplacementBehindTakesOverAfterTheOldHub) {
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     auto viewer = co_await startWithHub0GoingAway(4, 2);
     hubs_[1]->publishGroup(kTrack, 2);
     hubs_[1]->publishGroup(kTrack, 3);
@@ -930,7 +932,7 @@ TEST_P(MoQProxyGracefulSwitchTest, AReplacementBehindTakesOverAfterTheOldHub) {
 TEST_P(
     MoQProxyGracefulSwitchTest,
     AReplacementAheadLetsTheOldHubFinishTheGroupsBeforeIt) {
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     auto viewer = co_await startWithHub0GoingAway(2, 4);
     hubs_[1]->publishGroup(kTrack, 4);
     hubs_[0]->publishGroup(kTrack, 2);
@@ -954,7 +956,7 @@ TEST_P(
 // anything to send. Once that has lasted the reorder grace the proxy lets hub 0
 // go, long before its GOAWAY times out, and hub 1 serves the next group.
 TEST_P(MoQProxyGracefulSwitchTest, AQuietTrackHandsOverAfterTheReorderGrace) {
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     auto viewer = co_await startWithHub0GoingAway(1, 1);
     const auto subscribed = std::chrono::steady_clock::now();
     co_await waitForHandover();
@@ -975,7 +977,7 @@ TEST_P(MoQProxyGracefulSwitchTest, AQuietTrackHandsOverAfterTheReorderGrace) {
 TEST_P(
     MoQProxyGracefulSwitchTest,
     TheOldHubClosingBeforeItCatchesUpHandsOverAtOnce) {
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     auto viewer = co_await startWithHub0GoingAway(2, 4);
     hubs_[1]->publishGroup(kTrack, 4);
     hubs_[0]->publish(kTrack, 2, 2);
@@ -1013,7 +1015,7 @@ TEST_P(
 // hub 0: group 2's open streams reset, the rest of it and group 3 are missing,
 // and hub 1 serves.
 TEST_P(MoQProxyGracefulSwitchTest, TheTailTimerLetsGoOfAHubThatStalls) {
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     auto viewer = co_await startWithHub0GoingAway(2, 4);
     hubs_[1]->publishGroup(kTrack, 4);
     hubs_[0]->publish(kTrack, 2, 2);
@@ -1054,7 +1056,7 @@ TEST_P(MoQProxyGracefulSwitchTest, TheTailTimerLetsGoOfAHubThatStalls) {
 // Hub 1 takes over from hub 0, then goes away too, and the proxy moves the
 // track on to hub 2 the same way.
 TEST_P(MoQProxyGracefulSwitchTest, AHubThatTookOverCanGoAwayInTurn) {
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     auto viewer = co_await startWithHub0GoingAway(2, 2, /*hubCount=*/3);
     hubs_[1]->publishGroup(kTrack, 2);
     co_await settle();
@@ -1094,7 +1096,7 @@ TEST_P(MoQProxyGracefulSwitchTest, AHubThatTookOverCanGoAwayInTurn) {
 TEST_P(
     MoQProxyGracefulSwitchTest,
     AReplacementLostAfterTheSplitLeavesTheOldHubServingUntilTheNext) {
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     auto viewer = co_await startWithHub0GoingAway(2, 4, /*hubCount=*/3);
     hubs_[1]->publishGroup(kTrack, 4);
     hubs_[0]->publishGroup(kTrack, 2);
@@ -1136,7 +1138,7 @@ TEST_P(
 TEST_P(
     MoQProxyGracefulSwitchTest,
     AReplacementGoingAwayAfterTheSplitTakesOverThenHandsOn) {
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     auto viewer = co_await startWithHub0GoingAway(2, 4, /*hubCount=*/3);
     hubs_[1]->publishGroup(kTrack, 4);
     hubs_[2]->publishGroup(kTrack, 4);
@@ -1177,7 +1179,7 @@ TEST_P(
 TEST_P(
     MoQProxyGracefulSwitchTest,
     TheViewerLeavingDuringASwitchUnsubscribesFromBothHubs) {
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     co_await startWithHub0GoingAway(2, 4);
     hubs_[1]->publishGroup(kTrack, 4);
     hubs_[0]->publish(kTrack, 2, 2);
@@ -1203,7 +1205,7 @@ TEST_P(
 TEST_P(
     MoQProxyGracefulSwitchTest,
     AViewerJoiningDuringASwitchStartsAfterTheNewestGroup) {
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     auto viewer = co_await startWithHub0GoingAway(2, 4);
     hubs_[1]->publishGroup(kTrack, 4);
     hubs_[0]->publish(kTrack, 2, 2);
@@ -1231,7 +1233,7 @@ TEST_P(
 TEST_P(
     MoQProxyGracefulSwitchTest,
     AViewerSessionClosingDuringASwitchLeavesTheOtherIntact) {
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     co_await startWithHub0GoingAway(2, 4);
     auto staying = co_await subscribeViewer();
     hubs_[1]->publishGroup(kTrack, 4);
@@ -1258,7 +1260,7 @@ TEST_P(
 TEST_P(
     MoQProxyGracefulSwitchTest,
     ClosingTheProxyDuringASwitchUnsubscribesFromBothHubs) {
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     auto viewer = co_await startWithHub0GoingAway(2, 2);
     hubs_[1]->publishGroup(kTrack, 3);
     co_await settle();
@@ -1285,7 +1287,7 @@ TEST_P(
     MoQProxyGracefulSwitchTest,
     ClosingTheProxyDuringTheStartDelayStopsTheSwitch) {
   maxStartDelay_ = std::chrono::minutes(10);
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     co_await start(/*hubCount=*/2);
     auto viewer = co_await subscribeViewer();
     hubs_[0]->publishGroup(kTrack, 0);
@@ -1319,7 +1321,7 @@ TEST_P(
 TEST_P(
     MoQProxyGracefulSwitchTest,
     ClosingTheProxyWhileTheReplacementConnectsStopsTheSwitch) {
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     co_await start(/*hubCount=*/2);
     auto viewer = co_await subscribeViewer();
     hubs_[0]->publishGroup(kTrack, 0);
@@ -1363,7 +1365,7 @@ class MoQProxyGoawaySignalTest : public MoQProxyGracefulSwitchTest {
 // Group IDs skip: hub 1 starts at group 9, the next one after hub 0's group 5,
 // and no gap is reported for the IDs the origin never used.
 TEST_P(MoQProxyGoawaySignalTest, GroupIdsThatSkipHandOverAtTheNextGroup) {
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     co_await start(/*hubCount=*/2);
     auto viewer = co_await subscribeViewer();
     for (uint64_t group : {0, 5}) {
@@ -1395,7 +1397,7 @@ TEST_P(MoQProxyGoawaySignalTest, ARequestStreamGoawayMovesOnlyItsTrack) {
     GTEST_SKIP() << "request-stream GOAWAYs are draft 18+";
   }
   const FullTrackName audio{kTrack.trackNamespace, "audio"};
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     co_await start(/*hubCount=*/2);
     auto videoViewer = co_await subscribeViewer();
     auto audioViewer = co_await subscribeViewer(audio);
@@ -1431,7 +1433,7 @@ TEST_P(MoQProxyGoawaySignalTest, ARequestStreamGoawayMovesOnlyItsTrack) {
 // request-stream GOAWAY on draft 18+, and hub 0 then closing make one switch,
 // to the hub the provider picks.
 TEST_P(MoQProxyGoawaySignalTest, EverySignalOfAHubGoingAwayMakesOneSwitch) {
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     co_await start(/*hubCount=*/2);
     auto viewer = co_await subscribeViewer();
     for (uint64_t group = 0; group < 2; group++) {
@@ -1480,7 +1482,7 @@ TEST_P(
     GTEST_SKIP() << "draft 16 GOAWAYs carry no timeout";
   }
   constexpr std::chrono::milliseconds kShortTimeout{100};
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     co_await start(/*hubCount=*/1);
     auto viewer = co_await subscribeViewer();
     hubs_[0]->publishGroup(kTrack, 0);
@@ -1516,7 +1518,7 @@ TEST_P(MoQProxyGoawaySignalTest, EveryTrackOfAHubGoingAwayMovesToAnotherHub) {
   // after which hub 0 closes its session.
   constexpr std::chrono::milliseconds kManyTracksGoawayTimeout{10000};
   switchDeadline_ = kManyTracksGoawayTimeout;
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     co_await start(/*hubCount=*/2);
     std::vector<FullTrackName> tracks;
     std::vector<std::shared_ptr<CheckingViewer>> viewers;
@@ -1576,12 +1578,12 @@ const FullTrackName kNewTrack{TrackNamespace{{"live"}}, "audio"};
 class ReconnectingUpstreamProvider : public MoQUpstreamProvider {
  public:
   using Connect =
-      folly::Function<folly::coro::Task<std::shared_ptr<MoQSession>>()>;
+      folly::Function<folly::coro::movable_task<std::shared_ptr<MoQSession>>()>;
 
   explicit ReconnectingUpstreamProvider(Connect connect)
       : connect_(std::move(connect)) {}
 
-  folly::coro::Task<MoQUpstreamSessionResult> getSession(
+  folly::coro::movable_task<MoQUpstreamSessionResult> getSession(
       const FullTrackName&,
       const TrackRequestParameters&,
       bool) override {
@@ -1608,7 +1610,7 @@ class ReconnectingUpstreamProvider : public MoQUpstreamProvider {
 class MoQProxyOneProviderGoawayTest : public MoQProxyGracefulSwitchTest {
  protected:
   // A SUBSCRIBE that may be refused, from a viewer of its own.
-  folly::coro::Task<Publisher::SubscribeResult> trySubscribe(
+  folly::coro::movable_task<Publisher::SubscribeResult> trySubscribe(
       FullTrackName track) {
     auto* link = co_await links_.connect(proxy_);
     viewerSessions_.push_back(link->client);
@@ -1620,7 +1622,7 @@ class MoQProxyOneProviderGoawayTest : public MoQProxyGracefulSwitchTest {
 
   // A session to the newest hub, as a connection to a relay's address reaches
   // the process that took over from the one draining.
-  folly::coro::Task<std::shared_ptr<MoQSession>> connectToNewestHub() {
+  folly::coro::movable_task<std::shared_ptr<MoQSession>> connectToNewestHub() {
     auto hub = hubs_.back();
     auto* link = co_await links_.connect(hub);
     hub->attach(link->server);
@@ -1636,7 +1638,7 @@ class MoQProxyOneProviderGoawayTest : public MoQProxyGracefulSwitchTest {
 TEST_P(
     MoQProxyOneProviderGoawayTest,
     AProviderKeepingTheSessionFailsNewTracksAndTheSwitch) {
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     co_await start(/*hubCount=*/1);
     auto viewer = co_await subscribeViewer();
     hubs_[0]->publishGroup(kTrack, 0);
@@ -1680,7 +1682,7 @@ TEST_P(
 TEST_P(
     MoQProxyOneProviderGoawayTest,
     AProviderThatReconnectsServesNewTracksAndTheSwitch) {
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     addHub();
     auto provider = std::make_shared<ReconnectingUpstreamProvider>(
         [this] { return connectToNewestHub(); });
@@ -1743,7 +1745,7 @@ class MoQProxyChainSwitchTest : public MoQProxyUpstreamSwitchTest {};
 // and sends GOING_AWAY; the edge proxy refuses proxy 0's session and resumes
 // from proxy 1.
 TEST_P(MoQProxyChainSwitchTest, AnUpstreamProxyShuttingDownIsReplaced) {
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     auto hub = addHub();
     std::vector<std::shared_ptr<MoQUpstreamProvider>> edgeProviders;
     std::vector<std::shared_ptr<MoQProxy>> inner;
@@ -1802,7 +1804,7 @@ class MoQProxyMidSubgroupTest : public MoQProxyUpstreamSwitchTest {};
 // replacement's, and the streams of subgroups 0 and 1 start mid-subgroup and
 // are refused, so group 2 reaches the viewer without them.
 TEST_P(MoQProxyMidSubgroupTest, AReplacementStreamStartingMidSubgroupIsAGap) {
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     co_await start(/*hubCount=*/2);
     auto viewer = co_await subscribeViewer();
     for (uint64_t group = 0; group < 2; group++) {
@@ -1867,8 +1869,8 @@ class MoQProxyJoinDuringSwitchTest : public MoQProxyGracefulSwitchTest {
   static constexpr std::chrono::milliseconds kLongDeadline{4000};
   static constexpr uint64_t kLongGoawayTimeout{5000};
 
-  folly::coro::Task<std::shared_ptr<CheckingViewer>> startWithUncachedHistory(
-      size_t hubCount = 2) {
+  folly::coro::movable_task<std::shared_ptr<CheckingViewer>>
+  startWithUncachedHistory(size_t hubCount = 2) {
     co_await start(hubCount);
     for (uint64_t group = 0; group < 2; group++) {
       for (auto& hub : hubs_) {
@@ -1898,7 +1900,7 @@ class MoQProxyJoinDuringSwitchTest : public MoQProxyGracefulSwitchTest {
 
   // A viewer subscribes, then sends a joining FETCH for everything from
   // fromGroup to its start.
-  folly::coro::Task<PendingJoin> startJoin(uint64_t fromGroup = 0) {
+  folly::coro::movable_task<PendingJoin> startJoin(uint64_t fromGroup = 0) {
     auto viewer = co_await subscribeViewer();
     auto history = std::make_shared<CheckingFetch>(origin_, kTrack);
     history->expectedStart = AbsoluteLocation{fromGroup, 0};
@@ -1920,7 +1922,7 @@ class MoQProxyJoinDuringSwitchTest : public MoQProxyGracefulSwitchTest {
         std::move(viewer), std::move(history), std::move(reply)};
   }
 
-  folly::coro::Task<Join> finishJoin(PendingJoin pending) {
+  folly::coro::movable_task<Join> finishJoin(PendingJoin pending) {
     co_await waitUntil([&] { return pending.reply.isReady(); });
     if (!pending.reply.isReady()) {
       co_return Join{
@@ -1936,7 +1938,7 @@ class MoQProxyJoinDuringSwitchTest : public MoQProxyGracefulSwitchTest {
         pending.viewer, pending.history, std::move(pending.reply).get()};
   }
 
-  folly::coro::Task<Join> joinViewer(uint64_t fromGroup = 0) {
+  folly::coro::movable_task<Join> joinViewer(uint64_t fromGroup = 0) {
     co_return co_await finishJoin(co_await startJoin(fromGroup));
   }
 
@@ -1971,7 +1973,7 @@ class MoQProxyJoinDuringSwitchTest : public MoQProxyGracefulSwitchTest {
 
   // Hub 0 serves groups 0 and 1 and goes away, and hub 1 takes over at group
   // 2 and serves group 3.
-  folly::coro::Task<void> startWithHub0HandedOverAtGroup2() {
+  folly::coro::movable_task<void> startWithHub0HandedOverAtGroup2() {
     co_await startWithHub0GoingAway(2, 2);
     hubs_[1]->publishGroup(kTrack, 2);
     co_await settle();
@@ -1987,7 +1989,7 @@ class MoQProxyJoinDuringSwitchTest : public MoQProxyGracefulSwitchTest {
 TEST_P(
     MoQProxyJoinDuringSwitchTest,
     AJoinDuringASwitchGetsItsHistoryFromAHubThatTakesRequests) {
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     co_await startWithUncachedHistory();
     goAway(Goaway{.timeout = uint64_t(kGoawayTimeout.count())});
     co_await waitForSubscribe(*hubs_[1], 1);
@@ -2008,7 +2010,7 @@ TEST_P(MoQProxyJoinDuringSwitchTest, AJoinWaitsForTheReplacement) {
   if (GetParam().hops == Hops::Two) {
     GTEST_SKIP() << "the proxy's FETCH goes through the pool";
   }
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     switchDeadline_ = kLongDeadline;
     co_await startWithUncachedHistory();
     hubProviders_[0]->failNextAttempts(1000);
@@ -2038,7 +2040,7 @@ TEST_P(
   if (GetParam().hops == Hops::Two) {
     GTEST_SKIP() << "the proxy's FETCH goes through the pool";
   }
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     co_await startWithHub0GoingAway(2, 4);
     hubs_[1]->publishGroup(kTrack, 4);
     co_await settle();
@@ -2065,7 +2067,7 @@ TEST_P(
   if (GetParam().hops == Hops::Two) {
     GTEST_SKIP() << "the proxy's FETCH goes through the pool";
   }
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     // The switch from hub 1 starts once it takes over, within its deadline.
     switchDeadline_ = kLongDeadline;
     co_await startWithHub0GoingAway(2, 4, /*hubCount=*/3);
@@ -2099,7 +2101,7 @@ TEST_P(
   if (GetParam().hops == Hops::Two) {
     GTEST_SKIP() << "the proxy's FETCH goes through the pool";
   }
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     switchDeadline_ = std::chrono::milliseconds(1000);
     co_await startWithUncachedHistory();
     hubProviders_[0]->failNextAttempts(1000);
@@ -2123,7 +2125,7 @@ TEST_P(
 // newest three. History from group 1 spans both hubs' groups and comes from
 // the cache, so no hub gets a FETCH.
 TEST_P(MoQProxyJoinDuringSwitchTest, AJoinAfterTheSwitchIsServedFromTheCache) {
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     co_await startWithHub0HandedOverAtGroup2();
 
     auto join = co_await joinViewer(/*fromGroup=*/1);
@@ -2142,7 +2144,7 @@ TEST_P(MoQProxyJoinDuringSwitchTest, AJoinAfterTheSwitchIsServedFromTheCache) {
 TEST_P(
     MoQProxyJoinDuringSwitchTest,
     HistoryPartlyEvictedAfterTheSwitchComesWholeFromTheReplacement) {
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     co_await startWithHub0HandedOverAtGroup2();
 
     auto join = co_await joinViewer();
@@ -2164,7 +2166,7 @@ TEST_P(
   if (GetParam().hops == Hops::Two) {
     GTEST_SKIP() << "the edge proxy's FETCH goes through the pool";
   }
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     switchDeadline_ = kLongDeadline;
     auto viewer = co_await startWithUncachedHistory();
     hubs_[1]->publishGroup(kTrack, 3);

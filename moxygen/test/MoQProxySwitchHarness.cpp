@@ -50,7 +50,7 @@ class SwitchTestHub::FetchHandle final : public Publisher::FetchHandle {
       moxygen::ResetStreamErrorCode /*code*/ =
           moxygen::ResetStreamErrorCode::CANCELLED) override {}
 
-  folly::coro::Task<RequestUpdateResult> requestUpdate(
+  folly::coro::movable_task<RequestUpdateResult> requestUpdate(
       RequestUpdate update) override {
     co_return folly::makeUnexpected(
         RequestError{
@@ -73,7 +73,7 @@ class SwitchTestHub::Handle final : public Publisher::SubscriptionHandle {
     }
   }
 
-  folly::coro::Task<RequestUpdateResult> requestUpdate(
+  folly::coro::movable_task<RequestUpdateResult> requestUpdate(
       RequestUpdate update) override {
     co_return folly::makeUnexpected(
         RequestError{
@@ -87,7 +87,7 @@ class SwitchTestHub::Handle final : public Publisher::SubscriptionHandle {
   uint64_t id_;
 };
 
-folly::coro::Task<Publisher::SubscribeResult> SwitchTestHub::subscribe(
+folly::coro::movable_task<Publisher::SubscribeResult> SwitchTestHub::subscribe(
     SubscribeRequest request,
     std::shared_ptr<TrackConsumer> consumer) {
   const TrackAlias alias(request.requestID.value);
@@ -121,7 +121,7 @@ folly::coro::Task<Publisher::SubscribeResult> SwitchTestHub::subscribe(
   co_return std::make_shared<Handle>(std::move(ok), weak_from_this(), id);
 }
 
-folly::coro::Task<Publisher::FetchResult> SwitchTestHub::fetch(
+folly::coro::movable_task<Publisher::FetchResult> SwitchTestHub::fetch(
     Fetch fetch,
     std::shared_ptr<FetchConsumer> consumer) {
   const auto* range = std::get_if<StandaloneFetch>(&fetch.args);
@@ -427,7 +427,7 @@ void ScriptedUpstreamProvider::failNextAttempts(size_t count) {
   failuresLeft_ = count;
 }
 
-folly::coro::Task<MoQUpstreamSessionResult>
+folly::coro::movable_task<MoQUpstreamSessionResult>
 ScriptedUpstreamProvider::getSession(
     const FullTrackName&,
     const TrackRequestParameters&,

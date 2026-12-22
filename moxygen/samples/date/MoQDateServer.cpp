@@ -44,7 +44,7 @@ DatePublisher::DatePublisher(
   forwarder_.setCallback(std::move(cb));
 }
 
-folly::coro::Task<PublishRequest> DatePublisher::callPublish(
+folly::coro::movable_task<PublishRequest> DatePublisher::callPublish(
     MoQRelayClient* relayClient,
     TrackNamespace ns,
     uint64_t requestId,
@@ -125,8 +125,8 @@ AbsoluteLocation DatePublisher::nowLocation() {
   return {minute, second + 1};
 }
 
-folly::coro::Task<Publisher::TrackStatusResult> DatePublisher::trackStatus(
-    TrackStatus trackStatus) {
+folly::coro::movable_task<Publisher::TrackStatusResult>
+DatePublisher::trackStatus(TrackStatus trackStatus) {
   XLOG(DBG1) << __func__ << trackStatus.fullTrackName;
   if (trackStatus.fullTrackName != dateTrackName()) {
     co_return folly::makeUnexpected(
@@ -144,7 +144,7 @@ folly::coro::Task<Publisher::TrackStatusResult> DatePublisher::trackStatus(
       .largest = publisherEvb_ ? *forwarder_.largest() : nowLocation()};
 }
 
-folly::coro::Task<Publisher::SubscribeResult> DatePublisher::subscribe(
+folly::coro::movable_task<Publisher::SubscribeResult> DatePublisher::subscribe(
     SubscribeRequest subReq,
     std::shared_ptr<TrackConsumer> consumer) {
   XLOG(INFO) << "SubscribeRequest track ns="
@@ -190,7 +190,7 @@ folly::coro::Task<Publisher::SubscribeResult> DatePublisher::subscribe(
   co_return subscriber;
 }
 
-folly::coro::Task<Publisher::FetchResult> DatePublisher::fetch(
+folly::coro::movable_task<Publisher::FetchResult> DatePublisher::fetch(
     Fetch fetch,
     std::shared_ptr<FetchConsumer> consumer) {
   const auto reqCtx = MoQSession::getRequestContext();
@@ -284,7 +284,7 @@ Payload DatePublisher::secondPayload(uint64_t object) {
   return folly::IOBuf::copyBuffer(secBuf);
 }
 
-folly::coro::Task<void> DatePublisher::catchup(
+folly::coro::movable_task<void> DatePublisher::catchup(
     std::shared_ptr<FetchConsumer> fetchPub,
     SubscribeRange range) {
   if (range.start.object > 61) {
@@ -355,7 +355,7 @@ void DatePublisher::tick() {
   co_withExecutor(publisherEvb_, publishOnce()).start();
 }
 
-folly::coro::Task<void> DatePublisher::publishOnce() {
+folly::coro::movable_task<void> DatePublisher::publishOnce() {
   auto [minute, second] = now();
   if (minute != currentMinute_) {
     if (subgroupPub_ && lastSecond_) {

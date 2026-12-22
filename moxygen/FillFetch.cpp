@@ -68,7 +68,8 @@ void serveFillFromFetch(
       folly::coro::co_invoke(
           [fetchFn = std::move(fetchFn),
            fill = std::move(opened.value()),
-           fetch = std::move(fetch)]() mutable -> folly::coro::Task<void> {
+           fetch =
+               std::move(fetch)]() mutable -> folly::coro::movable_task<void> {
             auto requestID = fetch.requestID;
             auto res = co_await folly::coro::co_awaitTry(
                 fetchFn(std::move(fetch), fill));

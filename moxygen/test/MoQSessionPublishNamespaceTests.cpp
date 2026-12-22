@@ -19,7 +19,8 @@ CO_TEST_P_X(MoQSessionTest, PublishNamespace) {
       .WillOnce(
           testing::Invoke(
               [](auto pubNs, auto /* publishNamespaceCallback */)
-                  -> folly::coro::Task<Subscriber::PublishNamespaceResult> {
+                  -> folly::coro::movable_task<
+                      Subscriber::PublishNamespaceResult> {
                 co_return makePublishNamespaceOkResult(pubNs);
               }));
 
@@ -37,8 +38,8 @@ CO_TEST_P_X(MoQSessionTest, FailedPublishNamespaceWriteDoesNotReachPeer) {
   co_await setupMoQSession();
   EXPECT_CALL(*serverSubscriber, publishNamespace(_, _))
       .WillOnce(
-          [](auto request,
-             auto) -> folly::coro::Task<Subscriber::PublishNamespaceResult> {
+          [](auto request, auto)
+              -> folly::coro::movable_task<Subscriber::PublishNamespaceResult> {
             co_return makePublishNamespaceOkResult(request);
           });
 
@@ -64,7 +65,8 @@ CO_TEST_P_X(MoQSessionTest, PublishNamespaceDone) {
           testing::Invoke(
               [&mockPublishNamespaceHandle](
                   auto pubNs, auto /* publishNamespaceCallback */)
-                  -> folly::coro::Task<Subscriber::PublishNamespaceResult> {
+                  -> folly::coro::movable_task<
+                      Subscriber::PublishNamespaceResult> {
                 mockPublishNamespaceHandle =
                     std::make_shared<MockPublishNamespaceHandle>(
                         PublishNamespaceOk(
@@ -97,9 +99,8 @@ CO_TEST_P_X(MoQSessionTest, PublishNamespaceDoneDeliversErrorCode) {
   std::shared_ptr<MockPublishNamespaceHandle> serverHandle;
   EXPECT_CALL(*serverSubscriber, publishNamespace(_, _))
       .WillOnce(
-          [&serverHandle](
-              auto pubNs,
-              auto) -> folly::coro::Task<Subscriber::PublishNamespaceResult> {
+          [&serverHandle](auto pubNs, auto)
+              -> folly::coro::movable_task<Subscriber::PublishNamespaceResult> {
             serverHandle =
                 std::make_shared<MockPublishNamespaceHandle>(PublishNamespaceOk(
                     {.requestID = pubNs.requestID,
@@ -132,7 +133,8 @@ CO_TEST_P_X(MoQSessionTest, PublishNamespaceCancel) {
           testing::Invoke(
               [&mockPublishNamespaceHandle, &publishNamespaceCallback](
                   auto pubNs, auto publishNamespaceCallbackIn)
-                  -> folly::coro::Task<Subscriber::PublishNamespaceResult> {
+                  -> folly::coro::movable_task<
+                      Subscriber::PublishNamespaceResult> {
                 publishNamespaceCallback = publishNamespaceCallbackIn;
                 mockPublishNamespaceHandle =
                     std::make_shared<MockPublishNamespaceHandle>(
@@ -224,7 +226,7 @@ CO_TEST_P_X(Draft18Test, SubscriberCancelsPublishNamespace) {
       .WillOnce(
           [&mockPublishNamespaceHandle](
               auto pubNs, auto /* publishNamespaceCallback */)
-              -> folly::coro::Task<Subscriber::PublishNamespaceResult> {
+              -> folly::coro::movable_task<Subscriber::PublishNamespaceResult> {
             mockPublishNamespaceHandle =
                 std::make_shared<MockPublishNamespaceHandle>(PublishNamespaceOk(
                     {.requestID = pubNs.requestID,
@@ -262,7 +264,7 @@ CO_TEST_P_X(Draft18Test, PublishNamespaceSurvivesPeerFin) {
       .WillOnce(
           [&mockPublishNamespaceHandle](
               auto ann, auto /* publishNamespaceCallback */)
-              -> folly::coro::Task<Subscriber::PublishNamespaceResult> {
+              -> folly::coro::movable_task<Subscriber::PublishNamespaceResult> {
             mockPublishNamespaceHandle =
                 std::make_shared<MockPublishNamespaceHandle>(PublishNamespaceOk(
                     {.requestID = ann.requestID, .requestSpecificParams = {}}));
@@ -309,7 +311,8 @@ CO_TEST_P_X(MoQSessionTest, PublishNamespaceError) {
       .WillOnce(
           testing::Invoke(
               [](auto pubNs, auto /* publishNamespaceCallback */)
-                  -> folly::coro::Task<Subscriber::PublishNamespaceResult> {
+                  -> folly::coro::movable_task<
+                      Subscriber::PublishNamespaceResult> {
                 co_return folly::makeUnexpected(
                     PublishNamespaceError{
                         pubNs.requestID,
@@ -344,7 +347,7 @@ CO_TEST_P_X(Draft18Test, PublishNamespaceFailsOnPeerFinWithoutReply) {
   EXPECT_CALL(*serverSubscriber, publishNamespace(_, _))
       .WillOnce(
           [&](auto pubNs, auto /*cb*/)
-              -> folly::coro::Task<Subscriber::PublishNamespaceResult> {
+              -> folly::coro::movable_task<Subscriber::PublishNamespaceResult> {
             serverSawPubNs.post();
             co_await releaseHandler;
             co_return makePublishNamespaceOkResult(pubNs);
@@ -354,7 +357,7 @@ CO_TEST_P_X(Draft18Test, PublishNamespaceFailsOnPeerFinWithoutReply) {
   folly::coro::Baton done;
   folly::coro::co_withExecutor(
       MoQExecutor_.get(),
-      folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+      folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
         auto result =
             co_await clientSession_->publishNamespace(getPublishNamespace());
         if (result.hasError()) {
@@ -388,7 +391,7 @@ CO_TEST_P_X(MoQSessionTest, PublishNamespaceCallerCancelledBeforeOk) {
   EXPECT_CALL(*serverSubscriber, publishNamespace(_, _))
       .WillOnce(
           [&](auto pubNs, auto /* publishNamespaceCallback */)
-              -> folly::coro::Task<Subscriber::PublishNamespaceResult> {
+              -> folly::coro::movable_task<Subscriber::PublishNamespaceResult> {
             serverSawPublishNamespace.post();
             co_await releaseHandler;
             serverHandle =
@@ -443,7 +446,7 @@ CO_TEST_P_X(MoQSessionTest, PublishNamespaceCancelledWhileOkQueued) {
   EXPECT_CALL(*serverSubscriber, publishNamespace(_, _))
       .WillOnce(
           [&](auto pubNs, auto /* publishNamespaceCallback */)
-              -> folly::coro::Task<Subscriber::PublishNamespaceResult> {
+              -> folly::coro::movable_task<Subscriber::PublishNamespaceResult> {
             serverSawPublishNamespace.post();
             co_await releaseHandler;
             serverHandle =

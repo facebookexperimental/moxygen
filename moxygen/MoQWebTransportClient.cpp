@@ -18,7 +18,8 @@ namespace {
 // the whole session. This is the largest value a SETTINGS varint can hold.
 constexpr uint64_t kUnlimitedWtCredit = (1ULL << 62) - 1;
 
-folly::coro::Task<proxygen::HQUpstreamSession*> connectH3WithWebtransport(
+folly::coro::movable_task<proxygen::HQUpstreamSession*>
+connectH3WithWebtransport(
     moxygen::MoQFollyExecutorImpl* exec,
     const folly::SocketAddress& address,
     const std::string& serverName,
@@ -92,7 +93,7 @@ folly::coro::Task<proxygen::HQUpstreamSession*> connectH3WithWebtransport(
 } // namespace
 
 namespace moxygen {
-folly::coro::Task<void> MoQWebTransportClient::setupMoQSession(
+folly::coro::movable_task<void> MoQWebTransportClient::setupMoQSession(
     std::chrono::milliseconds connect_timeout,
     std::chrono::milliseconds transaction_timeout,
     std::shared_ptr<Publisher> publishHandler,

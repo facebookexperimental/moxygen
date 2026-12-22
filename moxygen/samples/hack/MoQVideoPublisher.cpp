@@ -173,7 +173,7 @@ class LocalSubscriptionHandle : public SubscriptionHandle {
   void unsubscribe(
       ResetStreamErrorCode /*code*/ =
           ResetStreamErrorCode::CANCELLED) override {}
-  folly::coro::Task<RequestUpdateResult> requestUpdate(
+  folly::coro::movable_task<RequestUpdateResult> requestUpdate(
       RequestUpdate reqUpdate) override {
     co_return folly::makeUnexpected(
         RequestError{
@@ -252,7 +252,7 @@ bool MoQVideoPublisher::setup(
     co_withExecutor(
         evb,
         folly::coro::co_invoke(
-            [selfWeak, selfPub, ns]() -> folly::coro::Task<void> {
+            [selfWeak, selfPub, ns]() -> folly::coro::movable_task<void> {
               auto selfOwner = selfWeak.lock();
               if (!selfOwner) {
                 co_return;
@@ -288,7 +288,7 @@ bool MoQVideoPublisher::setup(
   return true;
 }
 
-folly::coro::Task<void> MoQVideoPublisher::initialAudioPublish(
+folly::coro::movable_task<void> MoQVideoPublisher::initialAudioPublish(
     std::shared_ptr<MoQSession> session,
     FullTrackName ftn) {
   PublishRequest pub;
@@ -319,7 +319,7 @@ folly::coro::Task<void> MoQVideoPublisher::initialAudioPublish(
         evbThread_->getEventBaseKeepAlive(),
         folly::coro::co_invoke(
             [selfWeak, replyTask = std::move(replyTask)]() mutable
-                -> folly::coro::Task<void> {
+                -> folly::coro::movable_task<void> {
               try {
                 auto reply = co_await std::move(replyTask);
                 if (reply.hasError()) {
@@ -348,7 +348,8 @@ folly::coro::Task<void> MoQVideoPublisher::initialAudioPublish(
   co_return;
 }
 
-folly::coro::Task<Publisher::SubscribeResult> MoQVideoPublisher::subscribe(
+folly::coro::movable_task<Publisher::SubscribeResult>
+MoQVideoPublisher::subscribe(
     SubscribeRequest sub,
     std::shared_ptr<TrackConsumer> callback) {
   if (sub.fullTrackName == videoForwarder_.fullTrackName()) {

@@ -65,11 +65,11 @@ class MoQBroadcast : public std::enable_shared_from_this<MoQBroadcast> {
     return mediaTracks_.empty();
   }
 
-  folly::coro::Task<Publisher::SubscribeResult> subscribe(
+  folly::coro::movable_task<Publisher::SubscribeResult> subscribe(
       SubscribeRequest subReq,
       std::shared_ptr<TrackConsumer> consumer);
 
-  folly::coro::Task<Publisher::FetchResult> fetch(
+  folly::coro::movable_task<Publisher::FetchResult> fetch(
       Fetch fetch,
       std::shared_ptr<FetchConsumer> fetchCallback);
 
@@ -96,7 +96,7 @@ class MoQBroadcast : public std::enable_shared_from_this<MoQBroadcast> {
     bool ended{false};
   };
 
-  folly::coro::Task<std::shared_ptr<TrackStack>> getOrCreateTrack(
+  folly::coro::movable_task<std::shared_ptr<TrackStack>> getOrCreateTrack(
       const std::string& name);
 
   void startLoop(
@@ -111,7 +111,7 @@ class MoQBroadcast : public std::enable_shared_from_this<MoQBroadcast> {
   // The forwarder for a track name; nullptr if absent.
   MoQForwarder* forwarderFor(const std::string& name);
 
-  folly::coro::Task<void> serveMediaFetch(
+  folly::coro::movable_task<void> serveMediaFetch(
       std::shared_ptr<FetchConsumer> consumer,
       std::shared_ptr<SegmentSource> source,
       SubscribeRange range);

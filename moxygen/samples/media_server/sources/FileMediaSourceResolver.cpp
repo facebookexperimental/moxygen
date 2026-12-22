@@ -52,7 +52,7 @@ bool FileMediaSourceResolver::isAbrNamespace(const TrackNamespace& ns) {
   return !ns.trackNamespace.empty() && ns.trackNamespace.front() == "file_abr";
 }
 
-folly::coro::Task<std::shared_ptr<SegmentSource>>
+folly::coro::movable_task<std::shared_ptr<SegmentSource>>
 FileMediaSourceResolver::openTrack(
     const TrackNamespace& ns,
     const std::string& trackName) {

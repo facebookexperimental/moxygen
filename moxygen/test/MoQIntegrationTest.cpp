@@ -142,7 +142,7 @@ class TestObjectCallback : public ObjectReceiverCallback {
     return objects_;
   }
 
-  folly::coro::Task<void> waitForObjects(size_t count) {
+  folly::coro::movable_task<void> waitForObjects(size_t count) {
     while (true) {
       objectBaton_.reset();
       {
@@ -155,15 +155,15 @@ class TestObjectCallback : public ObjectReceiverCallback {
     }
   }
 
-  folly::coro::Task<void> waitForPublishDone() {
+  folly::coro::movable_task<void> waitForPublishDone() {
     co_await publishDoneBaton_;
   }
 
-  folly::coro::Task<void> waitForAllDataReceived() {
+  folly::coro::movable_task<void> waitForAllDataReceived() {
     co_await allDataReceivedBaton_;
   }
 
-  folly::coro::Task<void> waitForObjectStatus() {
+  folly::coro::movable_task<void> waitForObjectStatus() {
     co_await objectStatusBaton_;
   }
 
@@ -242,7 +242,7 @@ class TestStreamingCallback
     allDataReceivedBaton_.post();
   }
 
-  folly::coro::Task<void> waitForAllDataReceived() {
+  folly::coro::movable_task<void> waitForAllDataReceived() {
     co_await allDataReceivedBaton_;
   }
 
@@ -323,7 +323,7 @@ class TestSubscriptionHandle : public Publisher::SubscriptionHandle {
     cancelSource_.requestCancellation();
   }
 
-  folly::coro::Task<RequestUpdateResult> requestUpdate(
+  folly::coro::movable_task<RequestUpdateResult> requestUpdate(
       RequestUpdate reqUpdate) override {
     co_return folly::makeUnexpected(
         RequestError{
@@ -347,7 +347,7 @@ class TestFetchHandle : public Publisher::FetchHandle {
     cancelSource_.requestCancellation();
   }
 
-  folly::coro::Task<RequestUpdateResult> requestUpdate(
+  folly::coro::movable_task<RequestUpdateResult> requestUpdate(
       RequestUpdate reqUpdate) override {
     co_return folly::makeUnexpected(
         RequestError{
@@ -384,7 +384,7 @@ namespace {
 std::atomic<uint64_t> nextTrackAlias{1};
 } // namespace
 
-folly::coro::Task<Publisher::SubscribeResult> acceptAndSendDelayed(
+folly::coro::movable_task<Publisher::SubscribeResult> acceptAndSendDelayed(
     SubscribeRequest sub,
     std::shared_ptr<TrackConsumer> callback,
     DataSender sendFn) {
@@ -411,11 +411,11 @@ folly::coro::Task<Publisher::SubscribeResult> acceptAndSendDelayed(
 // via a single subgroup followed by PublishDone.
 class TestPublisher : public Publisher {
  public:
-  using SubscribeHandler = std::function<folly::coro::Task<SubscribeResult>(
-      SubscribeRequest,
-      std::shared_ptr<TrackConsumer>)>;
-  using FetchHandler = std::function<
-      folly::coro::Task<FetchResult>(Fetch, std::shared_ptr<FetchConsumer>)>;
+  using SubscribeHandler = std::function<folly::coro::movable_task<
+      SubscribeResult>(SubscribeRequest, std::shared_ptr<TrackConsumer>)>;
+  using FetchHandler = std::function<folly::coro::movable_task<FetchResult>(
+      Fetch,
+      std::shared_ptr<FetchConsumer>)>;
 
   void setSubscribeHandler(SubscribeHandler handler) {
     subscribeHandler_ = std::move(handler);
@@ -425,7 +425,7 @@ class TestPublisher : public Publisher {
     fetchHandler_ = std::move(handler);
   }
 
-  folly::coro::Task<SubscribeResult> subscribe(
+  folly::coro::movable_task<SubscribeResult> subscribe(
       SubscribeRequest sub,
       std::shared_ptr<TrackConsumer> callback) override {
     if (subscribeHandler_) {
@@ -434,7 +434,7 @@ class TestPublisher : public Publisher {
     co_return co_await defaultSubscribe(std::move(sub), std::move(callback));
   }
 
-  folly::coro::Task<FetchResult> fetch(
+  folly::coro::movable_task<FetchResult> fetch(
       Fetch fetch,
       std::shared_ptr<FetchConsumer> fetchCallback) override {
     if (fetchHandler_) {
@@ -445,7 +445,7 @@ class TestPublisher : public Publisher {
   }
 
  private:
-  folly::coro::Task<SubscribeResult> defaultSubscribe(
+  folly::coro::movable_task<SubscribeResult> defaultSubscribe(
       SubscribeRequest sub,
       std::shared_ptr<TrackConsumer> callback) {
     co_return co_await acceptAndSendDelayed(
@@ -465,7 +465,7 @@ class TestPublisher : public Publisher {
         });
   }
 
-  folly::coro::Task<FetchResult> defaultFetch(
+  folly::coro::movable_task<FetchResult> defaultFetch(
       Fetch fetch,
       std::shared_ptr<FetchConsumer> fetchCallback) {
     FetchOk ok;
@@ -764,7 +764,7 @@ class UnansweredPublishNamespaceSubscriber : public Subscriber {
   explicit UnansweredPublishNamespaceSubscriber(size_t expected)
       : expected_(expected) {}
 
-  folly::coro::Task<PublishNamespaceResult> publishNamespace(
+  folly::coro::movable_task<PublishNamespaceResult> publishNamespace(
       PublishNamespace pubNs,
       std::shared_ptr<PublishNamespaceCallback>) override {
     if (++received_ == expected_) {
@@ -856,13 +856,13 @@ class MoQIntegrationTest : public ::testing::TestWithParam<uint64_t> {
   }
 
   // Run a test coroutine on the client's EventBase thread with a timeout.
-  void runTest(folly::coro::Task<void> testBody) {
+  void runTest(folly::coro::movable_task<void> testBody) {
     auto result = folly::coro::blockingWait(
         folly::coro::co_withExecutor(
             clientEvbThread_.getEventBaseKeepAlive(),
             folly::coro::co_invoke(
-                [body = std::move(
-                     testBody)]() mutable -> folly::coro::Task<std::string> {
+                [body = std::move(testBody)]() mutable
+                    -> folly::coro::movable_task<std::string> {
                   auto res = co_await folly::coro::co_awaitTry(
                       folly::coro::timeout(std::move(body), 10s));
                   if (res.hasException<folly::FutureTimeout>()) {
@@ -878,7 +878,8 @@ class MoQIntegrationTest : public ::testing::TestWithParam<uint64_t> {
 
   // Subscribe to the test track and return the callback for assertions.
   // Fails the test and returns nullptr if the subscribe is rejected.
-  folly::coro::Task<std::shared_ptr<TestObjectCallback>> subscribeAndReceive() {
+  folly::coro::movable_task<std::shared_ptr<TestObjectCallback>>
+  subscribeAndReceive() {
     auto callback = std::make_shared<TestObjectCallback>();
     auto receiver =
         std::make_shared<ObjectReceiver>(ObjectReceiver::SUBSCRIBE, callback);
@@ -892,14 +893,14 @@ class MoQIntegrationTest : public ::testing::TestWithParam<uint64_t> {
     co_return callback;
   }
 
-  folly::coro::Task<void> connectClient(bool webTransport = false) {
+  folly::coro::movable_task<void> connectClient(bool webTransport = false) {
     co_return co_await connectClientWithVerifier(
         std::make_shared<InsecureVerifierDangerousDoNotUseInProduction>(),
         "localhost",
         webTransport);
   }
 
-  folly::coro::Task<void> connectClientWithVerifier(
+  folly::coro::movable_task<void> connectClientWithVerifier(
       std::shared_ptr<fizz::CertificateVerifier> verifier,
       std::string hostname = "localhost",
       bool webTransport = false) {
@@ -938,7 +939,7 @@ class MoQIntegrationTest : public ::testing::TestWithParam<uint64_t> {
 
   // MoQWebTransportClient drains its connection after one CONNECT; tests that
   // need several CONNECTs on one connection use this instead.
-  folly::coro::Task<proxygen::HQUpstreamSession*> connectH3(
+  folly::coro::movable_task<proxygen::HQUpstreamSession*> connectH3(
       std::optional<uint64_t> wtInitialMaxData = std::nullopt) {
     H3ConnectCallback callback;
     proxygen::HQConnector connector(&callback, 5s);
@@ -973,7 +974,7 @@ class MoQIntegrationTest : public ::testing::TestWithParam<uint64_t> {
   }
 
   // Returns the response status code.
-  folly::coro::Task<uint16_t> sendWebTransportConnect(
+  folly::coro::movable_task<uint16_t> sendWebTransportConnect(
       proxygen::HQUpstreamSession* session,
       ConnectResponseHandler& handler,
       const std::vector<std::string>& wtProtocols = {}) {
@@ -998,7 +999,7 @@ class MoQIntegrationTest : public ::testing::TestWithParam<uint64_t> {
 
     publisher_->setFetchHandler(
         [expected](Fetch fetch, std::shared_ptr<FetchConsumer> fetchCallback)
-            -> folly::coro::Task<Publisher::FetchResult> {
+            -> folly::coro::movable_task<Publisher::FetchResult> {
           FetchOk ok;
           ok.requestID = fetch.requestID;
           ok.groupOrder = fetch.groupOrder;
@@ -1020,7 +1021,7 @@ class MoQIntegrationTest : public ::testing::TestWithParam<uint64_t> {
 
     runTest(
         folly::coro::co_invoke(
-            [this, order, expected]() -> folly::coro::Task<void> {
+            [this, order, expected]() -> folly::coro::movable_task<void> {
               co_await connectClient();
 
               auto callback = std::make_shared<TestStreamingCallback>();
@@ -1178,7 +1179,7 @@ TEST_P(MoQIntegrationTest, RejectsWrongTlsIdentity) {
   runTest(
       folly::coro::co_invoke(
           [this, verifier = std::move(verifier)]() mutable
-              -> folly::coro::Task<void> {
+              -> folly::coro::movable_task<void> {
             auto result = co_await folly::coro::co_awaitTry(
                 connectClientWithVerifier(std::move(verifier)));
             EXPECT_TRUE(result.hasException())
@@ -1192,7 +1193,7 @@ TEST_P(MoQIntegrationTest, AcceptsMatchingTlsIdentity) {
   runTest(
       folly::coro::co_invoke(
           [this, verifier = std::move(verifier)]() mutable
-              -> folly::coro::Task<void> {
+              -> folly::coro::movable_task<void> {
             co_await connectClientWithVerifier(std::move(verifier));
           }));
 }
@@ -1204,7 +1205,7 @@ TEST_P(MoQIntegrationTest, RejectsUntrustedTlsCertificate) {
   runTest(
       folly::coro::co_invoke(
           [this, verifier = std::move(verifier)]() mutable
-              -> folly::coro::Task<void> {
+              -> folly::coro::movable_task<void> {
             auto result = co_await folly::coro::co_awaitTry(
                 connectClientWithVerifier(std::move(verifier)));
             EXPECT_TRUE(result.hasException());
@@ -1218,7 +1219,7 @@ TEST_P(MoQIntegrationTest, AcceptsMatchingIpTlsIdentity) {
   runTest(
       folly::coro::co_invoke(
           [this, verifier = std::move(verifier)]() mutable
-              -> folly::coro::Task<void> {
+              -> folly::coro::movable_task<void> {
             co_await connectClientWithVerifier(
                 std::move(verifier), "127.0.0.1");
           }));
@@ -1231,7 +1232,7 @@ TEST_P(MoQIntegrationTest, RejectsWrongIpTlsIdentity) {
   runTest(
       folly::coro::co_invoke(
           [this, verifier = std::move(verifier)]() mutable
-              -> folly::coro::Task<void> {
+              -> folly::coro::movable_task<void> {
             auto result = co_await folly::coro::co_awaitTry(
                 connectClientWithVerifier(std::move(verifier), "127.0.0.1"));
             EXPECT_TRUE(result.hasException());
@@ -1246,10 +1247,12 @@ TEST_P(MoQIntegrationTest, PresentsClientCertificateOverQuic) {
   const auto verifier = requireClientCertificate();
   presentClientCertificate("moq-test-client");
 
-  runTest(folly::coro::co_invoke([this, verifier]() -> folly::coro::Task<void> {
-    co_await connectClient();
-    co_await verifier->presented;
-  }));
+  runTest(
+      folly::coro::co_invoke(
+          [this, verifier]() -> folly::coro::movable_task<void> {
+            co_await connectClient();
+            co_await verifier->presented;
+          }));
 
   EXPECT_EQ(
       *verifier->identities.rlock(),
@@ -1260,10 +1263,12 @@ TEST_P(MoQIntegrationTest, PresentsClientCertificateOverWebTransport) {
   const auto verifier = requireClientCertificate();
   presentClientCertificate("moq-test-client");
 
-  runTest(folly::coro::co_invoke([this, verifier]() -> folly::coro::Task<void> {
-    co_await connectClient(/*webTransport=*/true);
-    co_await verifier->presented;
-  }));
+  runTest(
+      folly::coro::co_invoke(
+          [this, verifier]() -> folly::coro::movable_task<void> {
+            co_await connectClient(/*webTransport=*/true);
+            co_await verifier->presented;
+          }));
 
   EXPECT_EQ(
       *verifier->identities.rlock(),
@@ -1273,7 +1278,7 @@ TEST_P(MoQIntegrationTest, PresentsClientCertificateOverWebTransport) {
 TEST_P(MoQIntegrationTest, ClosedWithoutARequiredClientCertificate) {
   const auto verifier = requireClientCertificate();
 
-  runTest(folly::coro::co_invoke([this]() -> folly::coro::Task<void> {
+  runTest(folly::coro::co_invoke([this]() -> folly::coro::movable_task<void> {
     auto connected = co_await folly::coro::co_awaitTry(connectClient());
     if (connected.hasException()) {
       co_return;
@@ -1292,14 +1297,14 @@ TEST_P(MoQIntegrationTest, ClosedWithoutARequiredClientCertificate) {
 // ============================================================================
 
 TEST_P(MoQIntegrationTest, TransportReady_DirectQuic) {
-  runTest(folly::coro::co_invoke([this]() -> folly::coro::Task<void> {
+  runTest(folly::coro::co_invoke([this]() -> folly::coro::movable_task<void> {
     co_await connectClient();
     EXPECT_EQ(server_->transportReadyPaths.rlock()->size(), 1);
   }));
 }
 
 TEST_P(MoQIntegrationTest, TransportReady_WebTransport) {
-  runTest(folly::coro::co_invoke([this]() -> folly::coro::Task<void> {
+  runTest(folly::coro::co_invoke([this]() -> folly::coro::movable_task<void> {
     co_await connectClient(true);
     const std::vector<std::string> expectedPaths{kTestEndpoint};
     EXPECT_EQ(server_->transportReadyPaths.copy(), expectedPaths);
@@ -1311,7 +1316,7 @@ TEST_P(MoQIntegrationTest, TransportReady_WebTransport) {
 }
 
 TEST_P(MoQIntegrationTest, TransportReady_WebTransportSessionsShareObservers) {
-  runTest(folly::coro::co_invoke([this]() -> folly::coro::Task<void> {
+  runTest(folly::coro::co_invoke([this]() -> folly::coro::movable_task<void> {
     ConnectResponseHandler first;
     ConnectResponseHandler second;
     auto* session = co_await connectH3();
@@ -1337,7 +1342,7 @@ TEST_P(MoQIntegrationTest, TransportReady_WebTransportSessionsShareObservers) {
 }
 
 TEST_P(MoQIntegrationTest, TransportReady_RejectedWebTransportConnect) {
-  runTest(folly::coro::co_invoke([this]() -> folly::coro::Task<void> {
+  runTest(folly::coro::co_invoke([this]() -> folly::coro::movable_task<void> {
     ConnectResponseHandler handler;
     auto* session = co_await connectH3();
     SCOPE_EXIT {
@@ -1353,7 +1358,7 @@ TEST_P(MoQIntegrationTest, TransportReady_RejectedWebTransportConnect) {
 }
 
 TEST_P(MoQIntegrationTest, PublishAndSubscribe_BasicDataFlow) {
-  runTest(folly::coro::co_invoke([this]() -> folly::coro::Task<void> {
+  runTest(folly::coro::co_invoke([this]() -> folly::coro::movable_task<void> {
     co_await connectClient();
 
     auto callback = co_await subscribeAndReceive();
@@ -1377,7 +1382,7 @@ TEST_P(MoQIntegrationTest, PublishAndSubscribe_BasicDataFlow) {
 TEST_P(MoQIntegrationTest, PublishAndSubscribe_MultipleGroups) {
   publisher_->setSubscribeHandler(
       [](SubscribeRequest sub, std::shared_ptr<TrackConsumer> callback)
-          -> folly::coro::Task<Publisher::SubscribeResult> {
+          -> folly::coro::movable_task<Publisher::SubscribeResult> {
         co_return co_await acceptAndSendDelayed(
             std::move(sub),
             std::move(callback),
@@ -1396,7 +1401,7 @@ TEST_P(MoQIntegrationTest, PublishAndSubscribe_MultipleGroups) {
             });
       });
 
-  runTest(folly::coro::co_invoke([this]() -> folly::coro::Task<void> {
+  runTest(folly::coro::co_invoke([this]() -> folly::coro::movable_task<void> {
     co_await connectClient();
 
     auto callback = co_await subscribeAndReceive();
@@ -1427,7 +1432,7 @@ TEST_P(MoQIntegrationTest, PublishAndSubscribe_MultipleGroups) {
 TEST_P(MoQIntegrationTest, PublishAndSubscribe_MultipleSubgroups) {
   publisher_->setSubscribeHandler(
       [](SubscribeRequest sub, std::shared_ptr<TrackConsumer> callback)
-          -> folly::coro::Task<Publisher::SubscribeResult> {
+          -> folly::coro::movable_task<Publisher::SubscribeResult> {
         co_return co_await acceptAndSendDelayed(
             std::move(sub),
             std::move(callback),
@@ -1446,7 +1451,7 @@ TEST_P(MoQIntegrationTest, PublishAndSubscribe_MultipleSubgroups) {
             });
       });
 
-  runTest(folly::coro::co_invoke([this]() -> folly::coro::Task<void> {
+  runTest(folly::coro::co_invoke([this]() -> folly::coro::movable_task<void> {
     co_await connectClient();
 
     auto callback = co_await subscribeAndReceive();
@@ -1470,7 +1475,7 @@ TEST_P(MoQIntegrationTest, PublishAndSubscribe_MultipleSubgroups) {
 }
 
 TEST_P(MoQIntegrationTest, PublishAndSubscribe_PublishDone) {
-  runTest(folly::coro::co_invoke([this]() -> folly::coro::Task<void> {
+  runTest(folly::coro::co_invoke([this]() -> folly::coro::movable_task<void> {
     co_await connectClient();
 
     auto callback = co_await subscribeAndReceive();
@@ -1492,7 +1497,7 @@ TEST_P(MoQIntegrationTest, PublishAndSubscribe_PublishDone) {
 TEST_P(MoQIntegrationTest, PublishAndSubscribe_Datagram) {
   publisher_->setSubscribeHandler(
       [](SubscribeRequest sub, std::shared_ptr<TrackConsumer> callback)
-          -> folly::coro::Task<Publisher::SubscribeResult> {
+          -> folly::coro::movable_task<Publisher::SubscribeResult> {
         co_return co_await acceptAndSendDelayed(
             std::move(sub),
             std::move(callback),
@@ -1504,7 +1509,7 @@ TEST_P(MoQIntegrationTest, PublishAndSubscribe_Datagram) {
             });
       });
 
-  runTest(folly::coro::co_invoke([this]() -> folly::coro::Task<void> {
+  runTest(folly::coro::co_invoke([this]() -> folly::coro::movable_task<void> {
     co_await connectClient();
 
     auto callback = co_await subscribeAndReceive();
@@ -1528,7 +1533,7 @@ TEST_P(MoQIntegrationTest, PublishAndSubscribe_Datagram) {
 // Verify that omitting `.forward` (relying on the struct default of false)
 // causes beginSubgroup() to fail — callers must always set forward=true.
 TEST_P(MoQIntegrationTest, ClientPublish_ForwardDefaultBreaksSubgroup) {
-  runTest(folly::coro::co_invoke([this]() -> folly::coro::Task<void> {
+  runTest(folly::coro::co_invoke([this]() -> folly::coro::movable_task<void> {
     co_await connectClient();
 
     PublishRequest publishRequest{.fullTrackName = kIntegrationTestTrackName};
@@ -1554,7 +1559,7 @@ TEST_P(MoQIntegrationTest, ClientPublish_ForwardDefaultBreaksSubgroup) {
 // Verify that the full client publish flow works when forward is explicitly
 // set to true.
 TEST_P(MoQIntegrationTest, ClientPublish_BasicDataFlow) {
-  runTest(folly::coro::co_invoke([this]() -> folly::coro::Task<void> {
+  runTest(folly::coro::co_invoke([this]() -> folly::coro::movable_task<void> {
     co_await connectClient();
 
     // forward must be explicitly set to true for beginSubgroup() to succeed.
@@ -1620,7 +1625,7 @@ TEST_P(MoQIntegrationTest, ClientPublish_BasicDataFlow) {
 // ============================================================================
 
 TEST_P(MoQIntegrationTest, Fetch_BasicDataFlow) {
-  runTest(folly::coro::co_invoke([this]() -> folly::coro::Task<void> {
+  runTest(folly::coro::co_invoke([this]() -> folly::coro::movable_task<void> {
     co_await connectClient();
 
     auto callback = std::make_shared<TestObjectCallback>();
@@ -1656,7 +1661,7 @@ TEST_P(MoQIntegrationTest, Fetch_BasicDataFlow) {
 TEST_P(MoQIntegrationTest, Fetch_EmptyResult) {
   publisher_->setFetchHandler(
       [](Fetch fetch, std::shared_ptr<FetchConsumer> fetchCallback)
-          -> folly::coro::Task<Publisher::FetchResult> {
+          -> folly::coro::movable_task<Publisher::FetchResult> {
         FetchOk ok;
         ok.requestID = fetch.requestID;
         ok.groupOrder = GroupOrder::OldestFirst;
@@ -1669,7 +1674,7 @@ TEST_P(MoQIntegrationTest, Fetch_EmptyResult) {
         co_return handle;
       });
 
-  runTest(folly::coro::co_invoke([this]() -> folly::coro::Task<void> {
+  runTest(folly::coro::co_invoke([this]() -> folly::coro::movable_task<void> {
     co_await connectClient();
 
     auto callback = std::make_shared<TestObjectCallback>();
@@ -1702,7 +1707,7 @@ TEST_P(MoQIntegrationTest, Fetch_EmptyResult) {
 TEST_P(MoQIntegrationTest, Fetch_WebTransportSessionOutlivesCompletedFetch) {
   publisher_->setFetchHandler(
       [](Fetch fetch, std::shared_ptr<FetchConsumer> fetchCallback)
-          -> folly::coro::Task<Publisher::FetchResult> {
+          -> folly::coro::movable_task<Publisher::FetchResult> {
         FetchOk ok;
         ok.requestID = fetch.requestID;
         ok.groupOrder = GroupOrder::OldestFirst;
@@ -1719,7 +1724,7 @@ TEST_P(MoQIntegrationTest, Fetch_WebTransportSessionOutlivesCompletedFetch) {
         co_return handle;
       });
 
-  runTest(folly::coro::co_invoke([this]() -> folly::coro::Task<void> {
+  runTest(folly::coro::co_invoke([this]() -> folly::coro::movable_task<void> {
     co_await connectClient(/*webTransport=*/true);
 
     auto fetchCallback = std::make_shared<TestObjectCallback>();
@@ -1755,7 +1760,7 @@ TEST_P(MoQIntegrationTest, Fetch_WebTransportSessionOutlivesCompletedFetch) {
 // ============================================================================
 
 TEST_P(MoQIntegrationTest, SessionSetup_ConnectAndDisconnect) {
-  runTest(folly::coro::co_invoke([this]() -> folly::coro::Task<void> {
+  runTest(folly::coro::co_invoke([this]() -> folly::coro::movable_task<void> {
     co_await connectClient();
     EXPECT_NE(client_->moqSession_, nullptr);
     EXPECT_TRUE(
@@ -1784,7 +1789,7 @@ INSTANTIATE_TEST_SUITE_P(
     });
 
 TEST_P(MoQProductionVersionTest, SessionSetup_VersionNegotiation) {
-  runTest(folly::coro::co_invoke([this]() -> folly::coro::Task<void> {
+  runTest(folly::coro::co_invoke([this]() -> folly::coro::movable_task<void> {
     co_await connectClient();
     EXPECT_TRUE(
         isSupportedVersion(client_->moqSession_->getNegotiatedVersion()));
@@ -1802,7 +1807,7 @@ TEST_P(MoQProductionVersionTest, SessionSetup_VersionNegotiation) {
 TEST_P(MoQIntegrationTest, PublishAndSubscribe_EndOfGroup) {
   publisher_->setSubscribeHandler(
       [](SubscribeRequest sub, std::shared_ptr<TrackConsumer> callback)
-          -> folly::coro::Task<Publisher::SubscribeResult> {
+          -> folly::coro::movable_task<Publisher::SubscribeResult> {
         co_return co_await acceptAndSendDelayed(
             std::move(sub),
             std::move(callback),
@@ -1819,7 +1824,7 @@ TEST_P(MoQIntegrationTest, PublishAndSubscribe_EndOfGroup) {
             });
       });
 
-  runTest(folly::coro::co_invoke([this]() -> folly::coro::Task<void> {
+  runTest(folly::coro::co_invoke([this]() -> folly::coro::movable_task<void> {
     co_await connectClient();
 
     auto callback = co_await subscribeAndReceive();
@@ -1850,7 +1855,7 @@ TEST_P(MoQIntegrationTest, PublishAndSubscribe_EndOfGroup) {
 TEST_P(MoQIntegrationTest, Subscribe_ServerRejects) {
   publisher_->setSubscribeHandler(
       [](SubscribeRequest sub, std::shared_ptr<TrackConsumer> /*callback*/)
-          -> folly::coro::Task<Publisher::SubscribeResult> {
+          -> folly::coro::movable_task<Publisher::SubscribeResult> {
         SubscribeError error;
         error.requestID = sub.requestID;
         error.errorCode = SubscribeErrorCode::NOT_SUPPORTED;
@@ -1858,7 +1863,7 @@ TEST_P(MoQIntegrationTest, Subscribe_ServerRejects) {
         co_return folly::makeUnexpected(error);
       });
 
-  runTest(folly::coro::co_invoke([this]() -> folly::coro::Task<void> {
+  runTest(folly::coro::co_invoke([this]() -> folly::coro::movable_task<void> {
     co_await connectClient();
 
     auto callback = std::make_shared<TestObjectCallback>();
@@ -1878,7 +1883,7 @@ TEST_P(MoQIntegrationTest, Subscribe_ServerRejects) {
 TEST_P(MoQIntegrationTest, Fetch_ServerRejects) {
   publisher_->setFetchHandler(
       [](Fetch fetch, std::shared_ptr<FetchConsumer> /*callback*/)
-          -> folly::coro::Task<Publisher::FetchResult> {
+          -> folly::coro::movable_task<Publisher::FetchResult> {
         FetchError error;
         error.requestID = fetch.requestID;
         error.errorCode = FetchErrorCode::NOT_SUPPORTED;
@@ -1886,7 +1891,7 @@ TEST_P(MoQIntegrationTest, Fetch_ServerRejects) {
         co_return folly::makeUnexpected(error);
       });
 
-  runTest(folly::coro::co_invoke([this]() -> folly::coro::Task<void> {
+  runTest(folly::coro::co_invoke([this]() -> folly::coro::movable_task<void> {
     co_await connectClient();
 
     auto callback = std::make_shared<TestObjectCallback>();
@@ -1930,63 +1935,65 @@ TEST_P(MoQProductionVersionTest, SessionSetup_ServerRejectsClient) {
 
   const bool uniControl = useUniControlStreams(GetParam());
   runTest(
-      folly::coro::co_invoke([this, uniControl]() -> folly::coro::Task<void> {
-        auto res = co_await folly::coro::co_awaitTry(connectClient());
-        if (!uniControl) {
-          // Pre-draft-18: the server validates CLIENT_SETUP before replying
-          // with SERVER_SETUP, so a rejection fails the client's setup
-          // directly.
-          EXPECT_TRUE(res.hasException())
-              << "Expected setupMoQSession to fail when server rejects setup";
-          co_return;
-        }
-        // Draft 18+: the server sends SERVER_SETUP proactively, before it has
-        // validated CLIENT_SETUP, so setup completes successfully. The
-        // rejection instead surfaces as the session being closed shortly
-        // after with VERSION_NEGOTIATION_FAILED.
-        EXPECT_FALSE(res.hasException())
-            << "Draft 18+ sends SERVER_SETUP first, so setup should complete";
-        auto session = client_->moqSession_;
-        EXPECT_NE(session, nullptr);
-        if (!session) {
-          co_return;
-        }
+      folly::coro::co_invoke(
+          [this, uniControl]() -> folly::coro::movable_task<void> {
+            auto res = co_await folly::coro::co_awaitTry(connectClient());
+            if (!uniControl) {
+              // Pre-draft-18: the server validates CLIENT_SETUP before replying
+              // with SERVER_SETUP, so a rejection fails the client's setup
+              // directly.
+              EXPECT_TRUE(res.hasException())
+                  << "Expected setupMoQSession to fail when server rejects setup";
+              co_return;
+            }
+            // Draft 18+: the server sends SERVER_SETUP proactively, before it
+            // has validated CLIENT_SETUP, so setup completes successfully. The
+            // rejection instead surfaces as the session being closed shortly
+            // after with VERSION_NEGOTIATION_FAILED.
+            EXPECT_FALSE(res.hasException())
+                << "Draft 18+ sends SERVER_SETUP first, so setup should complete";
+            auto session = client_->moqSession_;
+            EXPECT_NE(session, nullptr);
+            if (!session) {
+              co_return;
+            }
 
-        struct CloseObserver : public MoQSession::MoQSessionCloseCallback {
-          folly::coro::Baton baton;
-          folly::Optional<uint32_t> wtError;
-          bool fired{false};
-          void onMoQSessionClosed(
-              SessionCloseErrorCode,
-              folly::Optional<uint32_t> wt) override {
-            fired = true;
-            wtError = wt;
-            baton.post();
-          }
-        } observer;
-        session->setSessionCloseCallback(&observer);
-        // If the close already arrived before we registered, isClosed() is
-        // already set; otherwise wait for it (bounded by runTest's timeout).
-        if (!session->isClosed()) {
-          co_await observer.baton;
-        }
-        session->setSessionCloseCallback(nullptr);
-        EXPECT_TRUE(session->isClosed())
-            << "Expected session to close after server rejected setup";
-        if (observer.fired) {
-          EXPECT_EQ(
-              observer.wtError,
-              folly::Optional<uint32_t>(folly::to_underlying(
-                  SessionCloseErrorCode::VERSION_NEGOTIATION_FAILED)));
-        }
-      }));
+            struct CloseObserver : public MoQSession::MoQSessionCloseCallback {
+              folly::coro::Baton baton;
+              folly::Optional<uint32_t> wtError;
+              bool fired{false};
+              void onMoQSessionClosed(
+                  SessionCloseErrorCode,
+                  folly::Optional<uint32_t> wt) override {
+                fired = true;
+                wtError = wt;
+                baton.post();
+              }
+            } observer;
+            session->setSessionCloseCallback(&observer);
+            // If the close already arrived before we registered, isClosed() is
+            // already set; otherwise wait for it (bounded by runTest's
+            // timeout).
+            if (!session->isClosed()) {
+              co_await observer.baton;
+            }
+            session->setSessionCloseCallback(nullptr);
+            EXPECT_TRUE(session->isClosed())
+                << "Expected session to close after server rejected setup";
+            if (observer.fired) {
+              EXPECT_EQ(
+                  observer.wtError,
+                  folly::Optional<uint32_t>(folly::to_underlying(
+                      SessionCloseErrorCode::VERSION_NEGOTIATION_FAILED)));
+            }
+          }));
 }
 
 // A WebTransport CONNECT that negotiates no MoQT protocol is refused with a
 // 400 instead of creating a session with no version, and the server keeps
 // serving well-formed clients.
 TEST_P(MoQProductionVersionTest, WebTransport_NoMoqtProtocolRejected) {
-  runTest(folly::coro::co_invoke([this]() -> folly::coro::Task<void> {
+  runTest(folly::coro::co_invoke([this]() -> folly::coro::movable_task<void> {
     auto exec =
         std::make_shared<MoQFollyExecutorImpl>(clientEvbThread_.getEventBase());
     auto wtClient = std::make_unique<MoQWebTransportClient>(
@@ -2031,7 +2038,7 @@ TEST_P(MoQProductionVersionTest, WebTransport_NoMoqtProtocolRejected) {
 // same session. Both directions are initiated before either is awaited to
 // ensure they overlap on the transport.
 TEST_P(MoQIntegrationTest, BidirectionalFlow) {
-  runTest(folly::coro::co_invoke([this]() -> folly::coro::Task<void> {
+  runTest(folly::coro::co_invoke([this]() -> folly::coro::movable_task<void> {
     co_await connectClient();
 
     // Initiate Direction 1: Subscribe (server sends data to client)
@@ -2112,7 +2119,7 @@ TEST_P(MoQIntegrationTest, PublishAndSubscribe_ManyObjects) {
 
   publisher_->setSubscribeHandler(
       [](SubscribeRequest sub, std::shared_ptr<TrackConsumer> callback)
-          -> folly::coro::Task<Publisher::SubscribeResult> {
+          -> folly::coro::movable_task<Publisher::SubscribeResult> {
         co_return co_await acceptAndSendDelayed(
             std::move(sub),
             std::move(callback),
@@ -2134,7 +2141,9 @@ TEST_P(MoQIntegrationTest, PublishAndSubscribe_ManyObjects) {
 
   runTest(
       folly::coro::co_invoke(
-          [this, kPayloadSize, kObjectCount]() -> folly::coro::Task<void> {
+          [this,
+           kPayloadSize,
+           kObjectCount]() -> folly::coro::movable_task<void> {
             co_await connectClient();
 
             auto callback = co_await subscribeAndReceive();
@@ -2164,7 +2173,7 @@ TEST_P(MoQIntegrationTest, PublishAndSubscribe_LargePayload) {
 
   publisher_->setSubscribeHandler(
       [](SubscribeRequest sub, std::shared_ptr<TrackConsumer> callback)
-          -> folly::coro::Task<Publisher::SubscribeResult> {
+          -> folly::coro::movable_task<Publisher::SubscribeResult> {
         co_return co_await acceptAndSendDelayed(
             std::move(sub),
             std::move(callback),
@@ -2188,7 +2197,7 @@ TEST_P(MoQIntegrationTest, PublishAndSubscribe_LargePayload) {
       folly::coro::co_invoke(
           [this,
            kLargePayloadSize,
-           kLargeObjectCount]() -> folly::coro::Task<void> {
+           kLargeObjectCount]() -> folly::coro::movable_task<void> {
             co_await connectClient();
 
             auto callback = co_await subscribeAndReceive();
@@ -2214,7 +2223,7 @@ TEST_P(MoQIntegrationTest, PublishAndSubscribe_LargePayload) {
 TEST_P(MoQIntegrationTest, PublishAndSubscribe_MultipleTracks) {
   publisher_->setSubscribeHandler(
       [](SubscribeRequest sub, std::shared_ptr<TrackConsumer> callback)
-          -> folly::coro::Task<Publisher::SubscribeResult> {
+          -> folly::coro::movable_task<Publisher::SubscribeResult> {
         auto trackName = sub.fullTrackName.trackName;
         co_return co_await acceptAndSendDelayed(
             std::move(sub),
@@ -2233,7 +2242,7 @@ TEST_P(MoQIntegrationTest, PublishAndSubscribe_MultipleTracks) {
             });
       });
 
-  runTest(folly::coro::co_invoke([this]() -> folly::coro::Task<void> {
+  runTest(folly::coro::co_invoke([this]() -> folly::coro::movable_task<void> {
     co_await connectClient();
 
     // Subscribe to track 1
@@ -2282,7 +2291,7 @@ TEST_P(MoQIntegrationTest, PublishAndSubscribe_MultipleTracks) {
 TEST_P(MoQIntegrationTest, Subscribe_MidStreamUnsubscribe) {
   publisher_->setSubscribeHandler(
       [](SubscribeRequest sub, std::shared_ptr<TrackConsumer> callback)
-          -> folly::coro::Task<Publisher::SubscribeResult> {
+          -> folly::coro::movable_task<Publisher::SubscribeResult> {
         co_return co_await acceptAndSendDelayed(
             std::move(sub),
             std::move(callback),
@@ -2299,7 +2308,7 @@ TEST_P(MoQIntegrationTest, Subscribe_MidStreamUnsubscribe) {
             });
       });
 
-  runTest(folly::coro::co_invoke([this]() -> folly::coro::Task<void> {
+  runTest(folly::coro::co_invoke([this]() -> folly::coro::movable_task<void> {
     co_await connectClient();
 
     auto callback = std::make_shared<TestObjectCallback>();
@@ -2335,7 +2344,7 @@ TEST_P(MoQIntegrationTest, PublishAndSubscribe_InOrderDelivery) {
 
   publisher_->setSubscribeHandler(
       [](SubscribeRequest sub, std::shared_ptr<TrackConsumer> callback)
-          -> folly::coro::Task<Publisher::SubscribeResult> {
+          -> folly::coro::movable_task<Publisher::SubscribeResult> {
         co_return co_await acceptAndSendDelayed(
             std::move(sub),
             std::move(callback),
@@ -2360,7 +2369,7 @@ TEST_P(MoQIntegrationTest, PublishAndSubscribe_InOrderDelivery) {
 
   runTest(
       folly::coro::co_invoke(
-          [this, kOrderTestCount]() -> folly::coro::Task<void> {
+          [this, kOrderTestCount]() -> folly::coro::movable_task<void> {
             co_await connectClient();
 
             auto callback = co_await subscribeAndReceive();
@@ -2392,7 +2401,7 @@ TEST_P(MoQIntegrationTest, PublishAndSubscribe_InOrderDelivery) {
 TEST_P(MoQIntegrationTest, StreamingSubscribe_ChunkedObjectsAndGroupEnd) {
   publisher_->setSubscribeHandler(
       [](SubscribeRequest sub, std::shared_ptr<TrackConsumer> callback)
-          -> folly::coro::Task<Publisher::SubscribeResult> {
+          -> folly::coro::movable_task<Publisher::SubscribeResult> {
         co_return co_await acceptAndSendDelayed(
             std::move(sub),
             std::move(callback),
@@ -2422,7 +2431,7 @@ TEST_P(MoQIntegrationTest, StreamingSubscribe_ChunkedObjectsAndGroupEnd) {
             });
       });
 
-  runTest(folly::coro::co_invoke([this]() -> folly::coro::Task<void> {
+  runTest(folly::coro::co_invoke([this]() -> folly::coro::movable_task<void> {
     co_await connectClient();
 
     auto callback = std::make_shared<TestStreamingCallback>();
@@ -2480,7 +2489,7 @@ TEST_P(
     StreamingSubscribe_RejectedPayloadResetsItsSubgroup) {
   publisher_->setSubscribeHandler(
       [](SubscribeRequest sub, std::shared_ptr<TrackConsumer> callback)
-          -> folly::coro::Task<Publisher::SubscribeResult> {
+          -> folly::coro::movable_task<Publisher::SubscribeResult> {
         co_return co_await acceptAndSendDelayed(
             std::move(sub),
             std::move(callback),
@@ -2504,7 +2513,7 @@ TEST_P(
             });
       });
 
-  runTest(folly::coro::co_invoke([this]() -> folly::coro::Task<void> {
+  runTest(folly::coro::co_invoke([this]() -> folly::coro::movable_task<void> {
     co_await connectClient();
 
     auto callback = std::make_shared<TestStreamingCallback>();
@@ -2584,7 +2593,7 @@ TEST_P(MoQRequestStreamTest, PeerCloseAfterGoawayWithUnansweredServerRequests) {
 
   publisher_->setSubscribeHandler(
       [](SubscribeRequest sub, std::shared_ptr<TrackConsumer> callback)
-          -> folly::coro::Task<Publisher::SubscribeResult> {
+          -> folly::coro::movable_task<Publisher::SubscribeResult> {
         co_return co_await acceptAndSendDelayed(
             std::move(sub),
             std::move(callback),
@@ -2595,7 +2604,9 @@ TEST_P(MoQRequestStreamTest, PeerCloseAfterGoawayWithUnansweredServerRequests) {
 
   runTest(
       folly::coro::co_invoke(
-          [this, server, clientSubscriber]() -> folly::coro::Task<void> {
+          [this,
+           server,
+           clientSubscriber]() -> folly::coro::movable_task<void> {
             client_ = std::make_unique<MoQClient>(
                 std::make_shared<MoQFollyExecutorImpl>(
                     clientEvbThread_.getEventBase()),
@@ -2634,7 +2645,8 @@ TEST_P(MoQRequestStreamTest, PeerCloseAfterGoawayWithUnansweredServerRequests) {
             co_await folly::coro::co_withExecutor(
                 serverExec,
                 folly::coro::co_invoke(
-                    [serverSession, serverExec]() -> folly::coro::Task<void> {
+                    [serverSession,
+                     serverExec]() -> folly::coro::movable_task<void> {
                       for (const auto& name : {"a", "b"}) {
                         PublishNamespace pubNs;
                         pubNs.trackNamespace =
@@ -2652,7 +2664,7 @@ TEST_P(MoQRequestStreamTest, PeerCloseAfterGoawayWithUnansweredServerRequests) {
             co_await folly::coro::co_withExecutor(
                 serverExec,
                 folly::coro::co_invoke(
-                    [serverSession]() -> folly::coro::Task<void> {
+                    [serverSession]() -> folly::coro::movable_task<void> {
                       serverSession->goaway(Goaway{"", 0, std::nullopt});
                       co_return;
                     }));
@@ -2664,7 +2676,7 @@ TEST_P(MoQRequestStreamTest, PeerCloseAfterGoawayWithUnansweredServerRequests) {
               serverClosed = co_await folly::coro::co_withExecutor(
                   serverExec,
                   folly::coro::co_invoke(
-                      [serverSession]() -> folly::coro::Task<bool> {
+                      [serverSession]() -> folly::coro::movable_task<bool> {
                         co_return serverSession->isClosed();
                       }));
             }
@@ -2676,7 +2688,7 @@ TEST_P(MoQRequestStreamTest, PeerCloseAfterGoawayWithUnansweredServerRequests) {
 // stream limits, so this server cannot open streams to it.
 class MoQHqWtSessionTest : public MoQIntegrationTest {
  protected:
-  folly::coro::Task<std::shared_ptr<MoQSession>> connectWebTransport(
+  folly::coro::movable_task<std::shared_ptr<MoQSession>> connectWebTransport(
       proxygen::HQUpstreamSession* h3) {
     // sendWebTransportRequest fails until the server's SETTINGS arrive.
     for (int i = 0; i < 100 && !h3->supportsWebTransport(); ++i) {
@@ -2695,7 +2707,7 @@ class MoQHqWtSessionTest : public MoQIntegrationTest {
 };
 
 TEST_P(MoQHqWtSessionTest, TransportReady) {
-  runTest(folly::coro::co_invoke([this]() -> folly::coro::Task<void> {
+  runTest(folly::coro::co_invoke([this]() -> folly::coro::movable_task<void> {
     auto* h3 = co_await connectH3();
     SCOPE_EXIT {
       h3->dropConnection();
@@ -2722,7 +2734,7 @@ TEST_P(MoQHqWtSessionTest, SendsPastInitialStreamCredit) {
   static constexpr uint64_t kGroups = 40;
   publisher_->setSubscribeHandler(
       [](SubscribeRequest sub, std::shared_ptr<TrackConsumer> callback)
-          -> folly::coro::Task<Publisher::SubscribeResult> {
+          -> folly::coro::movable_task<Publisher::SubscribeResult> {
         co_return co_await acceptAndSendDelayed(
             std::move(sub),
             std::move(callback),
@@ -2738,7 +2750,7 @@ TEST_P(MoQHqWtSessionTest, SendsPastInitialStreamCredit) {
             });
       });
 
-  runTest(folly::coro::co_invoke([this]() -> folly::coro::Task<void> {
+  runTest(folly::coro::co_invoke([this]() -> folly::coro::movable_task<void> {
     auto* h3 = co_await connectH3();
     SCOPE_EXIT {
       h3->dropConnection();
@@ -2767,7 +2779,7 @@ TEST_P(MoQHqWtSessionTest, SendsPastInitialStreamCredit) {
 // stream limit wait for the server's credit updates.
 TEST_P(MoQHqWtSessionTest, ReceivesPastInitialStreamCredit) {
   static constexpr uint64_t kGroups = 40;
-  runTest(folly::coro::co_invoke([this]() -> folly::coro::Task<void> {
+  runTest(folly::coro::co_invoke([this]() -> folly::coro::movable_task<void> {
     auto* h3 = co_await connectH3();
     SCOPE_EXIT {
       h3->dropConnection();
@@ -2809,7 +2821,7 @@ TEST_P(MoQHqWtSessionTest, ReceivesPastInitialStreamCredit) {
 }
 
 TEST_P(MoQHqWtSessionTest, ReleasesSessionWhenClientCloses) {
-  runTest(folly::coro::co_invoke([this]() -> folly::coro::Task<void> {
+  runTest(folly::coro::co_invoke([this]() -> folly::coro::movable_task<void> {
     auto* h3 = co_await connectH3();
     SCOPE_EXIT {
       h3->dropConnection();
@@ -2834,7 +2846,7 @@ TEST_P(MoQHqWtSessionTest, SendsPastInitialDataCredit) {
   static constexpr uint64_t kObjects = 20;
   publisher_->setSubscribeHandler(
       [](SubscribeRequest sub, std::shared_ptr<TrackConsumer> callback)
-          -> folly::coro::Task<Publisher::SubscribeResult> {
+          -> folly::coro::movable_task<Publisher::SubscribeResult> {
         co_return co_await acceptAndSendDelayed(
             std::move(sub),
             std::move(callback),
@@ -2850,7 +2862,7 @@ TEST_P(MoQHqWtSessionTest, SendsPastInitialDataCredit) {
             });
       });
 
-  runTest(folly::coro::co_invoke([this]() -> folly::coro::Task<void> {
+  runTest(folly::coro::co_invoke([this]() -> folly::coro::movable_task<void> {
     auto* h3 = co_await connectH3(/*wtInitialMaxData=*/65535);
     SCOPE_EXIT {
       h3->dropConnection();
@@ -2877,7 +2889,7 @@ TEST_P(MoQHqWtSessionTest, WebTransportImplClientReceivesPastDefaultCredit) {
   static constexpr uint64_t kGroups = 40;
   publisher_->setSubscribeHandler(
       [](SubscribeRequest sub, std::shared_ptr<TrackConsumer> callback)
-          -> folly::coro::Task<Publisher::SubscribeResult> {
+          -> folly::coro::movable_task<Publisher::SubscribeResult> {
         co_return co_await acceptAndSendDelayed(
             std::move(sub),
             std::move(callback),
@@ -2893,7 +2905,7 @@ TEST_P(MoQHqWtSessionTest, WebTransportImplClientReceivesPastDefaultCredit) {
             });
       });
 
-  runTest(folly::coro::co_invoke([this]() -> folly::coro::Task<void> {
+  runTest(folly::coro::co_invoke([this]() -> folly::coro::movable_task<void> {
     co_await connectClient(/*webTransport=*/true);
     auto callback = std::make_shared<TestObjectCallback>();
     auto result = co_await client_->moqSession_->subscribe(
@@ -2918,29 +2930,30 @@ TEST_P(MoQHqWtSessionShortIdleTest, StreamTrafficOutlivesTxnTimeout) {
   static constexpr uint64_t kObjects = 15;
   publisher_->setSubscribeHandler(
       [](SubscribeRequest sub, std::shared_ptr<TrackConsumer> callback)
-          -> folly::coro::Task<Publisher::SubscribeResult> {
+          -> folly::coro::movable_task<Publisher::SubscribeResult> {
         co_return co_await acceptAndSendDelayed(
             std::move(sub),
             std::move(callback),
             [](std::shared_ptr<TrackConsumer> cb, RequestID) {
               folly::coro::co_withExecutor(
                   folly::EventBaseManager::get()->getEventBase(),
-                  folly::coro::co_invoke([cb]() -> folly::coro::Task<void> {
-                    auto sg = cb->beginSubgroup(0, 0, kDefaultPriority);
-                    if (sg.hasError()) {
-                      co_return;
-                    }
-                    for (uint64_t i = 0; i < kObjects; ++i) {
-                      sg.value()->object(i, makePayload(kTestPayload));
-                      co_await folly::coro::sleep(100ms);
-                    }
-                    sg.value()->endOfGroup(kObjects);
-                  }))
+                  folly::coro::co_invoke(
+                      [cb]() -> folly::coro::movable_task<void> {
+                        auto sg = cb->beginSubgroup(0, 0, kDefaultPriority);
+                        if (sg.hasError()) {
+                          co_return;
+                        }
+                        for (uint64_t i = 0; i < kObjects; ++i) {
+                          sg.value()->object(i, makePayload(kTestPayload));
+                          co_await folly::coro::sleep(100ms);
+                        }
+                        sg.value()->endOfGroup(kObjects);
+                      }))
                   .start();
             });
       });
 
-  runTest(folly::coro::co_invoke([this]() -> folly::coro::Task<void> {
+  runTest(folly::coro::co_invoke([this]() -> folly::coro::movable_task<void> {
     auto* h3 = co_await connectH3();
     SCOPE_EXIT {
       h3->dropConnection();
@@ -2963,7 +2976,7 @@ TEST_P(MoQHqWtSessionShortIdleTest, StreamTrafficOutlivesTxnTimeout) {
 // With no traffic, the CONNECT transaction's idle timeout still ends the
 // session, on both ends.
 TEST_P(MoQHqWtSessionShortIdleTest, IdleSessionTimesOut) {
-  runTest(folly::coro::co_invoke([this]() -> folly::coro::Task<void> {
+  runTest(folly::coro::co_invoke([this]() -> folly::coro::movable_task<void> {
     auto* h3 = co_await connectH3();
     SCOPE_EXIT {
       h3->dropConnection();

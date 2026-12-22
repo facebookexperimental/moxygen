@@ -52,7 +52,7 @@ class MoQWtSessionFactory {
   // the session's setupTimeout otherwise. Throws std::runtime_error if the
   // WebTransport never started or CLIENT_SETUP could not be sent. Releasing the
   // returned session closes it.
-  folly::coro::Task<std::shared_ptr<MoQSession>> establish(
+  folly::coro::movable_task<std::shared_ptr<MoQSession>> establish(
       std::optional<std::chrono::milliseconds> setupTimeout = std::nullopt);
 
  private:

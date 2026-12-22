@@ -50,7 +50,7 @@ class TestUpstreamProvider final : public MoQUpstreamProvider {
   explicit TestUpstreamProvider(std::shared_ptr<MoQSession> session)
       : session_(std::move(session)) {}
 
-  folly::coro::Task<MoQUpstreamSessionResult> getSession(
+  folly::coro::movable_task<MoQUpstreamSessionResult> getSession(
       const FullTrackName& fullTrackName,
       const TrackRequestParameters&,
       bool fallbackExists) override {
@@ -83,7 +83,7 @@ class SessionPerTrackProvider final : public MoQUpstreamProvider {
     sessions_.emplace_back(std::move(fullTrackName), std::move(session));
   }
 
-  folly::coro::Task<MoQUpstreamSessionResult> getSession(
+  folly::coro::movable_task<MoQUpstreamSessionResult> getSession(
       const FullTrackName& fullTrackName,
       const TrackRequestParameters&,
       bool) override {
@@ -241,7 +241,7 @@ TEST_F(MoQProxyTest, EstablishesUpstreamSubscription) {
   EXPECT_CALL(*upstreamSession_, subscribe(_, _))
       .WillOnce(Invoke(
           [upstreamHandle](SubscribeRequest, std::shared_ptr<TrackConsumer>)
-              -> folly::coro::Task<Publisher::SubscribeResult> {
+              -> folly::coro::movable_task<Publisher::SubscribeResult> {
             co_return Publisher::SubscribeResult(upstreamHandle);
           }));
 
@@ -263,7 +263,7 @@ TEST_F(MoQProxyTest, ExportsUpstreamTimeToFirstSubscribeObject) {
   EXPECT_CALL(*upstreamSession_, subscribe(_, _))
       .WillOnce(Invoke(
           [&](SubscribeRequest, std::shared_ptr<TrackConsumer> consumer)
-              -> folly::coro::Task<Publisher::SubscribeResult> {
+              -> folly::coro::movable_task<Publisher::SubscribeResult> {
             upstreamConsumer = std::move(consumer);
             co_return Publisher::SubscribeResult(upstreamHandle);
           }));
@@ -290,7 +290,7 @@ TEST_F(MoQProxyTest, ExportsUpstreamTimeToFirstFetchObject) {
   EXPECT_CALL(*upstreamSession_, fetch(_, _))
       .WillOnce(
           [upstreamHandle](Fetch, std::shared_ptr<FetchConsumer> consumer)
-              -> folly::coro::Task<Publisher::FetchResult> {
+              -> folly::coro::movable_task<Publisher::FetchResult> {
             EXPECT_TRUE(consumer->object(0, 0, 0, nullptr));
             EXPECT_TRUE(consumer->object(0, 0, 1, nullptr));
             co_return upstreamHandle;
@@ -379,7 +379,7 @@ TEST_F(MoQProxyTest, FillOpensAndResets) {
   EXPECT_CALL(*upstreamSession_, subscribe(_, _))
       .WillOnce(Invoke(
           [&](SubscribeRequest request, std::shared_ptr<TrackConsumer>)
-              -> folly::coro::Task<Publisher::SubscribeResult> {
+              -> folly::coro::movable_task<Publisher::SubscribeResult> {
             upstreamRequest = std::move(request);
             co_return Publisher::SubscribeResult(upstreamHandle);
           }));
@@ -463,7 +463,7 @@ TEST_F(MoQProxyTest, TriesUpstreamProvidersInOrder) {
   EXPECT_CALL(*upstreamSession_, subscribe(_, _))
       .WillOnce(Invoke(
           [](SubscribeRequest, std::shared_ptr<TrackConsumer>)
-              -> folly::coro::Task<Publisher::SubscribeResult> {
+              -> folly::coro::movable_task<Publisher::SubscribeResult> {
             co_return folly::makeUnexpected(
                 SubscribeError{
                     RequestID(100),
@@ -474,7 +474,7 @@ TEST_F(MoQProxyTest, TriesUpstreamProvidersInOrder) {
   EXPECT_CALL(*fallbackSession, subscribe(_, _))
       .WillOnce(Invoke(
           [upstreamHandle](SubscribeRequest, std::shared_ptr<TrackConsumer>)
-              -> folly::coro::Task<Publisher::SubscribeResult> {
+              -> folly::coro::movable_task<Publisher::SubscribeResult> {
             co_return Publisher::SubscribeResult(upstreamHandle);
           }));
 
@@ -494,7 +494,7 @@ TEST_F(MoQProxyTest, ReusesTrackForMatchingSubscriptions) {
   EXPECT_CALL(*upstreamSession_, subscribe(_, _))
       .WillOnce(Invoke(
           [upstreamHandle](SubscribeRequest, std::shared_ptr<TrackConsumer>)
-              -> folly::coro::Task<Publisher::SubscribeResult> {
+              -> folly::coro::movable_task<Publisher::SubscribeResult> {
             co_return Publisher::SubscribeResult(upstreamHandle);
           }));
 
@@ -516,12 +516,12 @@ TEST_F(MoQProxyTest, CreatesSeparateTracksForDifferentNames) {
   EXPECT_CALL(*upstreamSession_, subscribe(_, _))
       .WillOnce(Invoke(
           [videoHandle](SubscribeRequest, std::shared_ptr<TrackConsumer>)
-              -> folly::coro::Task<Publisher::SubscribeResult> {
+              -> folly::coro::movable_task<Publisher::SubscribeResult> {
             co_return Publisher::SubscribeResult(videoHandle);
           }))
       .WillOnce(Invoke(
           [audioHandle](SubscribeRequest, std::shared_ptr<TrackConsumer>)
-              -> folly::coro::Task<Publisher::SubscribeResult> {
+              -> folly::coro::movable_task<Publisher::SubscribeResult> {
             co_return Publisher::SubscribeResult(audioHandle);
           }));
 
@@ -547,7 +547,7 @@ TEST_F(MoQProxyTest, ViewerOfTracksFromSeparateUpstreamsGetsDistinctAliases) {
     EXPECT_CALL(*upstream, subscribe(_, _))
         .WillOnce(Invoke(
             [](SubscribeRequest request, std::shared_ptr<TrackConsumer> cb)
-                -> folly::coro::Task<Publisher::SubscribeResult> {
+                -> folly::coro::movable_task<Publisher::SubscribeResult> {
               EXPECT_TRUE(cb->setTrackAlias(TrackAlias(0)).hasValue());
               co_return Publisher::SubscribeResult(
                   std::make_shared<NiceMock<MockSubscriptionHandle>>(
@@ -602,12 +602,12 @@ TEST_F(MoQProxyTest, SessionGoawayReachesEveryTrackOnThatSession) {
   EXPECT_CALL(*upstreamSession_, subscribe(_, _))
       .WillOnce(Invoke(
           [videoHandle](SubscribeRequest, std::shared_ptr<TrackConsumer>)
-              -> folly::coro::Task<Publisher::SubscribeResult> {
+              -> folly::coro::movable_task<Publisher::SubscribeResult> {
             co_return Publisher::SubscribeResult(videoHandle);
           }))
       .WillOnce(Invoke(
           [audioHandle](SubscribeRequest, std::shared_ptr<TrackConsumer>)
-              -> folly::coro::Task<Publisher::SubscribeResult> {
+              -> folly::coro::movable_task<Publisher::SubscribeResult> {
             co_return Publisher::SubscribeResult(audioHandle);
           }));
   auto video =
@@ -636,13 +636,13 @@ TEST_F(MoQProxyTest, RecreatesTrackAfterLastSubscriberLeaves) {
       .WillOnce(Invoke(
           [firstUpstreamHandle](
               SubscribeRequest, std::shared_ptr<TrackConsumer>)
-              -> folly::coro::Task<Publisher::SubscribeResult> {
+              -> folly::coro::movable_task<Publisher::SubscribeResult> {
             co_return Publisher::SubscribeResult(firstUpstreamHandle);
           }))
       .WillOnce(Invoke(
           [secondUpstreamHandle](
               SubscribeRequest, std::shared_ptr<TrackConsumer>)
-              -> folly::coro::Task<Publisher::SubscribeResult> {
+              -> folly::coro::movable_task<Publisher::SubscribeResult> {
             co_return Publisher::SubscribeResult(secondUpstreamHandle);
           }));
 
@@ -666,7 +666,7 @@ TEST_F(MoQProxyTest, CloseEndsViewersWithGoingAwayAndRejectsNewSubscriptions) {
   EXPECT_CALL(*upstreamSession_, subscribe(_, _))
       .WillOnce(Invoke(
           [upstreamHandle](SubscribeRequest, std::shared_ptr<TrackConsumer>)
-              -> folly::coro::Task<Publisher::SubscribeResult> {
+              -> folly::coro::movable_task<Publisher::SubscribeResult> {
             co_return Publisher::SubscribeResult(upstreamHandle);
           }));
   auto result = subscribe(
@@ -884,7 +884,8 @@ TEST_F(MoQProxyTest, CloseDuringPublishReplyReturnsGoingAway) {
       .WillOnce([upstreamConsumer, proxy](const PublishRequest& request, auto) {
         auto reply = folly::coro::co_invoke(
             [proxy, requestID = request.requestID]()
-                -> folly::coro::Task<folly::Expected<PublishOk, PublishError>> {
+                -> folly::coro::movable_task<
+                    folly::Expected<PublishOk, PublishError>> {
               if (auto locked = proxy.lock()) {
                 locked->close();
               }
@@ -927,7 +928,7 @@ TEST_F(MoQProxyTest, ForwardsFetchThroughCache) {
   EXPECT_CALL(*upstreamSession_, fetch(_, _))
       .WillOnce(
           [&](Fetch request, std::shared_ptr<FetchConsumer>)
-              -> folly::coro::Task<Publisher::FetchResult> {
+              -> folly::coro::movable_task<Publisher::FetchResult> {
             upstreamRequest = std::move(request);
             co_return upstreamHandle;
           });
@@ -956,7 +957,7 @@ TEST_F(MoQProxyTest, StandaloneFetchesAlwaysReachUpstream) {
       .Times(2)
       .WillRepeatedly(
           [this](Fetch request, std::shared_ptr<FetchConsumer> consumer)
-              -> folly::coro::Task<Publisher::FetchResult> {
+              -> folly::coro::movable_task<Publisher::FetchResult> {
             EXPECT_TRUE(consumer
                             ->object(
                                 0,
@@ -998,7 +999,7 @@ TEST_F(MoQProxyTest, StandaloneFetchDoesNotRetryAfterExposure) {
   EXPECT_CALL(*upstreamSession_, fetch(_, _))
       .WillOnce(
           [](Fetch request, std::shared_ptr<FetchConsumer> consumer)
-              -> folly::coro::Task<Publisher::FetchResult> {
+              -> folly::coro::movable_task<Publisher::FetchResult> {
             consumer->object(0, 0, 0, folly::IOBuf::copyBuffer("x"));
             co_return folly::makeUnexpected(
                 FetchError{
@@ -1030,7 +1031,7 @@ TEST_F(MoQProxyTest, FetchFallsBackToNextProvider) {
   EXPECT_CALL(*upstreamSession_, fetch(_, _))
       .WillOnce(
           [&](Fetch fetch, std::shared_ptr<FetchConsumer> consumer)
-              -> folly::coro::Task<Publisher::FetchResult> {
+              -> folly::coro::movable_task<Publisher::FetchResult> {
             failedConsumer = std::move(consumer);
             co_return folly::makeUnexpected(
                 FetchError{
@@ -1042,7 +1043,7 @@ TEST_F(MoQProxyTest, FetchFallsBackToNextProvider) {
   EXPECT_CALL(*fallbackSession, fetch(_, _))
       .WillOnce(
           [upstreamHandle](Fetch, std::shared_ptr<FetchConsumer> consumer)
-              -> folly::coro::Task<Publisher::FetchResult> {
+              -> folly::coro::movable_task<Publisher::FetchResult> {
             EXPECT_TRUE(consumer->object(0, 0, 0, nullptr));
             co_return upstreamHandle;
           });
@@ -1070,7 +1071,7 @@ TEST_F(MoQProxyTest, CloseDuringFetchCancelsUpstream) {
   EXPECT_CALL(*upstreamSession_, fetch(_, _))
       .WillOnce(
           [upstreamHandle, proxy](Fetch, std::shared_ptr<FetchConsumer>)
-              -> folly::coro::Task<Publisher::FetchResult> {
+              -> folly::coro::movable_task<Publisher::FetchResult> {
             if (auto locked = proxy.lock()) {
               locked->close();
             }
@@ -1127,7 +1128,7 @@ class MoQProxyJoiningTest : public MoQProxyTest {
     ON_CALL(*upstreamSession_, fetch(_, _))
         .WillByDefault(
             [](Fetch request, std::shared_ptr<FetchConsumer>)
-                -> folly::coro::Task<Publisher::FetchResult> {
+                -> folly::coro::movable_task<Publisher::FetchResult> {
               co_return folly::makeUnexpected(
                   FetchError{
                       request.requestID,
@@ -1182,7 +1183,7 @@ class MoQProxyJoiningTest : public MoQProxyTest {
             [this, upstreamLargest](
                 SubscribeRequest request,
                 std::shared_ptr<TrackConsumer> consumer)
-                -> folly::coro::Task<Publisher::SubscribeResult> {
+                -> folly::coro::movable_task<Publisher::SubscribeResult> {
               upstreamConsumer_ = std::move(consumer);
               co_return Publisher::SubscribeResult(
                   makeUpstreamHandleAt(request.requestID, upstreamLargest));
@@ -1210,7 +1211,7 @@ class MoQProxyJoiningTest : public MoQProxyTest {
         .WillOnce(
             [this, &upstreamRequest](
                 Fetch request, std::shared_ptr<FetchConsumer>)
-                -> folly::coro::Task<Publisher::FetchResult> {
+                -> folly::coro::movable_task<Publisher::FetchResult> {
               upstreamRequest = std::move(request);
               co_return makeFetchHandle(upstreamRequest.requestID);
             });
@@ -1311,7 +1312,7 @@ TEST_F(MoQProxyJoiningTest, PendingSubscribersShareJoiningLocation) {
   EXPECT_CALL(*upstreamSession_, subscribe(_, _))
       .WillOnce(
           [&](SubscribeRequest, std::shared_ptr<TrackConsumer> consumer)
-              -> folly::coro::Task<Publisher::SubscribeResult> {
+              -> folly::coro::movable_task<Publisher::SubscribeResult> {
             upstreamConsumer_ = std::move(consumer);
             co_await release;
             co_return Publisher::SubscribeResult(upstreamHandle);
@@ -1514,7 +1515,7 @@ TEST_F(MoQProxyJoiningTest, ExpiredWaitFallsBackToOneUpstreamFetch) {
   EXPECT_CALL(*upstreamSession_, fetch(_, _))
       .WillOnce(
           [&](Fetch request, std::shared_ptr<FetchConsumer>)
-              -> folly::coro::Task<Publisher::FetchResult> {
+              -> folly::coro::movable_task<Publisher::FetchResult> {
             upstreamRequest = std::move(request);
             co_return upstreamHandle;
           });
@@ -1607,7 +1608,7 @@ TEST_F(MoQProxyJoiningTest, UncachedHistoryHasIndependentFetchTiming) {
   EXPECT_CALL(*upstreamSession_, fetch(_, _))
       .WillOnce(
           [&](Fetch, std::shared_ptr<FetchConsumer> consumer)
-              -> folly::coro::Task<Publisher::FetchResult> {
+              -> folly::coro::movable_task<Publisher::FetchResult> {
             upstreamFetchConsumer = std::move(consumer);
             co_return handle;
           });
@@ -1665,7 +1666,7 @@ TEST_F(MoQProxyJoiningTest, UnchargeablePlanFallsBackBeforeAnyWrite) {
   EXPECT_CALL(*upstreamSession_, fetch(_, _))
       .WillOnce(
           [this](Fetch request, std::shared_ptr<FetchConsumer>)
-              -> folly::coro::Task<Publisher::FetchResult> {
+              -> folly::coro::movable_task<Publisher::FetchResult> {
             co_return makeFetchHandle(request.requestID);
           });
   EXPECT_CALL(*statsCallback_, onJoinFallbackPlanRejected()).Times(1);
@@ -1829,7 +1830,7 @@ TEST_F(MoQProxyJoiningTest, FirstViewerKeepsTheUpstreamAnchor) {
       .WillOnce(
           [this](
               SubscribeRequest request, std::shared_ptr<TrackConsumer> consumer)
-              -> folly::coro::Task<Publisher::SubscribeResult> {
+              -> folly::coro::movable_task<Publisher::SubscribeResult> {
             upstreamConsumer_ = consumer;
             auto early = consumer->beginSubgroup(11, 0, kDefaultPriority, {});
             EXPECT_TRUE(early.hasValue());
@@ -2134,7 +2135,7 @@ TEST_F(MoQProxyJoiningTest, DrainingTrackStillServesHistory) {
   EXPECT_CALL(*upstreamSession_, fetch(_, _))
       .WillOnce(
           [this](Fetch request, std::shared_ptr<FetchConsumer>)
-              -> folly::coro::Task<Publisher::FetchResult> {
+              -> folly::coro::movable_task<Publisher::FetchResult> {
             co_return makeFetchHandle(request.requestID);
           });
   auto consumer = std::make_shared<test::RecordingFetchConsumer>();
@@ -2171,7 +2172,7 @@ TEST_F(MoQProxyJoiningTest, MissOnUnavailableUpstreamIsAnError) {
   EXPECT_CALL(*upstreamSession_, fetch(_, _))
       .WillOnce(
           [](Fetch request, std::shared_ptr<FetchConsumer>)
-              -> folly::coro::Task<Publisher::FetchResult> {
+              -> folly::coro::movable_task<Publisher::FetchResult> {
             co_return folly::makeUnexpected(
                 FetchError{
                     request.requestID,
@@ -2200,7 +2201,7 @@ TEST_F(MoQProxyJoiningTest, HistoryRefusedAsGoingAwayWithoutASwitchFails) {
   EXPECT_CALL(*upstreamSession_, fetch(_, _))
       .WillOnce(
           [](Fetch request, std::shared_ptr<FetchConsumer>)
-              -> folly::coro::Task<Publisher::FetchResult> {
+              -> folly::coro::movable_task<Publisher::FetchResult> {
             co_return folly::makeUnexpected(
                 FetchError{
                     request.requestID,
@@ -2426,7 +2427,7 @@ class MoQProxyJoiningSwitchTest : public MoQProxyJoiningTest {
         .WillOnce(
             [this](
                 SubscribeRequest request,
-                auto) -> folly::coro::Task<Publisher::SubscribeResult> {
+                auto) -> folly::coro::movable_task<Publisher::SubscribeResult> {
               co_return Publisher::SubscribeResult(makeUpstreamHandleAt(
                   request.requestID, AbsoluteLocation{42, 0}));
             });
@@ -2441,7 +2442,7 @@ class MoQProxyJoiningSwitchTest : public MoQProxyJoiningTest {
         .WillOnce(
             [this, code, expose](
                 Fetch request, std::shared_ptr<FetchConsumer> consumer)
-                -> folly::coro::Task<Publisher::FetchResult> {
+                -> folly::coro::movable_task<Publisher::FetchResult> {
               refusedConsumer_ = consumer;
               if (expose) {
                 expose(*consumer);
@@ -2506,7 +2507,7 @@ TEST_F(
   EXPECT_CALL(*replacementSession_, fetch(_, _))
       .WillOnce(
           [&](Fetch request, std::shared_ptr<FetchConsumer>)
-              -> folly::coro::Task<Publisher::FetchResult> {
+              -> folly::coro::movable_task<Publisher::FetchResult> {
             upstreamRequest = std::move(request);
             co_return makeFetchHandle(RequestID(200));
           });
@@ -2580,7 +2581,7 @@ TEST_F(
   EXPECT_CALL(*replacementSession_, fetch(_, _))
       .WillOnce(
           [this](Fetch request, std::shared_ptr<FetchConsumer>)
-              -> folly::coro::Task<Publisher::FetchResult> {
+              -> folly::coro::movable_task<Publisher::FetchResult> {
             co_return makeFetchHandle(request.requestID);
           });
 
@@ -2694,7 +2695,7 @@ TEST_F(MoQProxyJoiningTest, FailedAttemptCannotPopulateTheCache) {
   EXPECT_CALL(*upstreamSession_, subscribe(_, _))
       .WillOnce(
           [&](SubscribeRequest request, std::shared_ptr<TrackConsumer> consumer)
-              -> folly::coro::Task<Publisher::SubscribeResult> {
+              -> folly::coro::movable_task<Publisher::SubscribeResult> {
             failedAttempt = consumer;
             auto subgroup =
                 consumer->beginSubgroup(41, 0, kDefaultPriority, {});
@@ -2711,7 +2712,7 @@ TEST_F(MoQProxyJoiningTest, FailedAttemptCannotPopulateTheCache) {
   EXPECT_CALL(*fallbackSession, subscribe(_, _))
       .WillOnce(
           [this](SubscribeRequest request, std::shared_ptr<TrackConsumer>)
-              -> folly::coro::Task<Publisher::SubscribeResult> {
+              -> folly::coro::movable_task<Publisher::SubscribeResult> {
             co_return Publisher::SubscribeResult(makeUpstreamHandleAt(
                 request.requestID, AbsoluteLocation{40, 0}));
           });

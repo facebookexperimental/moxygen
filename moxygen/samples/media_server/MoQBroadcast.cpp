@@ -38,7 +38,7 @@ class MediaFetchHandle : public Publisher::FetchHandle {
     cancelSource.requestCancellation();
   }
 
-  folly::coro::Task<RequestUpdateResult> requestUpdate(
+  folly::coro::movable_task<RequestUpdateResult> requestUpdate(
       RequestUpdate reqUpdate) override {
     co_return folly::makeUnexpected(
         RequestError{
@@ -94,7 +94,7 @@ class ForwarderCallback : public MoQForwarder::Callback {
 // co_awaitTry swallows the resulting cancellation so a reclaimed loop unwinds
 // quietly (no publishDone). source/forwarder are held by value for the loop's
 // life.
-folly::coro::Task<void> runTrackLoop(
+folly::coro::movable_task<void> runTrackLoop(
     std::shared_ptr<SegmentSource> source,
     std::shared_ptr<MoQForwarder> forwarder,
     folly::Executor* executor,
@@ -117,7 +117,7 @@ folly::coro::Task<void> runTrackLoop(
 
 } // namespace
 
-folly::coro::Task<std::shared_ptr<MoQBroadcast::TrackStack>>
+folly::coro::movable_task<std::shared_ptr<MoQBroadcast::TrackStack>>
 MoQBroadcast::getOrCreateTrack(const std::string& name) {
   auto it = mediaTracks_.find(name);
   if (it == mediaTracks_.end()) {
@@ -275,7 +275,7 @@ void MoQBroadcast::maybeNotifyEmpty() {
   }
 }
 
-folly::coro::Task<Publisher::SubscribeResult> MoQBroadcast::subscribe(
+folly::coro::movable_task<Publisher::SubscribeResult> MoQBroadcast::subscribe(
     SubscribeRequest subReq,
     std::shared_ptr<TrackConsumer> consumer) {
   const auto& ftn = subReq.fullTrackName;
@@ -311,7 +311,7 @@ folly::coro::Task<Publisher::SubscribeResult> MoQBroadcast::subscribe(
   co_return sub;
 }
 
-folly::coro::Task<Publisher::FetchResult> MoQBroadcast::fetch(
+folly::coro::movable_task<Publisher::FetchResult> MoQBroadcast::fetch(
     Fetch fetch,
     std::shared_ptr<FetchConsumer> consumer) {
   const auto& ftn = fetch.fullTrackName;
@@ -380,7 +380,7 @@ void MoQBroadcast::serveFill(
       std::move(fetch));
 }
 
-folly::coro::Task<void> MoQBroadcast::serveMediaFetch(
+folly::coro::movable_task<void> MoQBroadcast::serveMediaFetch(
     std::shared_ptr<FetchConsumer> consumer,
     std::shared_ptr<SegmentSource> source,
     SubscribeRange range) {

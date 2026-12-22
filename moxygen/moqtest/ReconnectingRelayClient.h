@@ -26,8 +26,8 @@ class ReconnectingRelayClient {
  public:
   // Returns a client whose MoQ setup is complete, or null if the attempt
   // failed.
-  using ConnectFn =
-      std::function<folly::coro::Task<std::unique_ptr<MoQClientBase>>()>;
+  using ConnectFn = std::function<
+      folly::coro::movable_task<std::unique_ptr<MoQClientBase>>()>;
 
   explicit ReconnectingRelayClient(
       ConnectFn connect,
@@ -39,7 +39,7 @@ class ReconnectingRelayClient {
 
   // Connects, publishes `namespaces`, and holds the session open until it
   // ends, then starts over on a fresh one.  Returns only once stopped.
-  folly::coro::Task<void> run(
+  folly::coro::movable_task<void> run(
       std::shared_ptr<Publisher> publisher,
       std::vector<TrackNamespace> namespaces) {
     auto callerToken = co_await folly::coro::co_current_cancellation_token;

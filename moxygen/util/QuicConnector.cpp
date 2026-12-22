@@ -144,7 +144,8 @@ makeDefaultHandshakeContext(
   return std::move(handshakeCtxBuilder).build();
 }
 
-folly::coro::Task<std::shared_ptr<quic::QuicClientTransport>> connectQuicImpl(
+folly::coro::movable_task<std::shared_ptr<quic::QuicClientTransport>>
+connectQuicImpl(
     folly::EventBase* eventBase,
     folly::SocketAddress connectAddr,
     std::chrono::milliseconds timeoutMs,
@@ -213,7 +214,7 @@ folly::coro::Task<std::shared_ptr<quic::QuicClientTransport>> connectQuicImpl(
 
 } // namespace
 
-folly::coro::Task<std::shared_ptr<quic::QuicClientTransport>>
+folly::coro::movable_task<std::shared_ptr<quic::QuicClientTransport>>
 QuicConnector::connectQuic(
     folly::EventBase* eventBase,
     folly::SocketAddress connectAddr,
@@ -244,7 +245,7 @@ QuicConnector::connectQuic(
       earlyDataHandler);
 }
 
-folly::coro::Task<std::shared_ptr<quic::QuicClientTransport>>
+folly::coro::movable_task<std::shared_ptr<quic::QuicClientTransport>>
 QuicConnector::connectQuicWithContext(
     folly::EventBase* eventBase,
     folly::SocketAddress connectAddr,

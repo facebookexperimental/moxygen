@@ -328,7 +328,7 @@ class MoQProxyTrack::DownstreamSubscriptionHandle final
     }
   }
 
-  folly::coro::Task<RequestUpdateResult> requestUpdate(
+  folly::coro::movable_task<RequestUpdateResult> requestUpdate(
       RequestUpdate requestUpdate) override {
     co_return folly::makeUnexpected(
         RequestError{
@@ -1373,7 +1373,7 @@ MoQProxyTrack::~MoQProxyTrack() {
   }
 }
 
-folly::coro::Task<Publisher::SubscribeResult> MoQProxyTrack::subscribe(
+folly::coro::movable_task<Publisher::SubscribeResult> MoQProxyTrack::subscribe(
     SubscribeRequest subscribeRequest,
     std::shared_ptr<TrackConsumer> consumer,
     DownstreamPeer downstream) {
@@ -1446,7 +1446,7 @@ folly::coro::Task<Publisher::SubscribeResult> MoQProxyTrack::subscribe(
   co_return addSubscriber(subscribeRequest, std::move(consumer), downstream);
 }
 
-folly::coro::Task<Publisher::SubscribeResult>
+folly::coro::movable_task<Publisher::SubscribeResult>
 MoQProxyTrack::handleFirstSubscription(
     SubscribeRequest subscribeRequest,
     std::shared_ptr<TrackConsumer> consumer,
@@ -1540,7 +1540,8 @@ Publisher::SubscribeResult MoQProxyTrack::addSubscriber(
       std::move(subscriber), weak_from_this());
 }
 
-folly::coro::Task<folly::Unit> MoQProxyTrack::awaitUpstreamSubscription() {
+folly::coro::movable_task<folly::Unit>
+MoQProxyTrack::awaitUpstreamSubscription() {
   auto self = shared_from_this();
   co_return co_await upstreamSubscriptionReadyPromise_.getFuture();
 }
@@ -1605,7 +1606,7 @@ void MoQProxyTrack::trySendJoiningFetchToCurrentUpstream() {
                       std::shared_ptr<MoQSession> session,
                       Fetch fetch,
                       std::shared_ptr<MoQProxyFetchConsumer> timing)
-      -> folly::coro::Task<void> {
+      -> folly::coro::movable_task<void> {
     timing->startTimeToFirstObject();
     auto result = co_await folly::coro::co_awaitTry(
         session->fetch(std::move(fetch), timing));
@@ -1778,7 +1779,7 @@ void MoQProxyTrack::failJoiningFetch(FetchError error) {
   }
 }
 
-folly::coro::Task<MoQProxyTrack::UpstreamEstablishmentResult>
+folly::coro::movable_task<MoQProxyTrack::UpstreamEstablishmentResult>
 MoQProxyTrack::establishUpstream(
     SubscribeRequest subscribeRequest,
     DownstreamPeer downstream,
@@ -1855,7 +1856,7 @@ void MoQProxyTrack::adoptFirstUpstream(UpstreamAttempt attempt) {
   completeUpstreamEstablishment(std::nullopt);
 }
 
-folly::coro::Task<MoQProxyTrack::UpstreamEstablishmentResult>
+folly::coro::movable_task<MoQProxyTrack::UpstreamEstablishmentResult>
 MoQProxyTrack::establishWithProvider(
     std::shared_ptr<MoQUpstreamProvider> upstreamProvider,
     SubscribeRequest subscribeRequest,
@@ -2271,17 +2272,17 @@ folly::Executor::KeepAlive<> MoQProxyTrack::switchExecutor() const {
 }
 
 // A task holds the track only once it runs, so the wrapper holds it from now.
-void MoQProxyTrack::runDetached(folly::coro::Task<void> task) {
+void MoQProxyTrack::runDetached(folly::coro::movable_task<void> task) {
   folly::coro::co_withExecutor(
       switchExecutor(),
       folly::coro::co_invoke(
           [self = shared_from_this(), task = std::move(task)]() mutable
-              -> folly::coro::Task<void> { co_await std::move(task); }))
+              -> folly::coro::movable_task<void> { co_await std::move(task); }))
       .start();
 }
 
 // Runs until a replacement is adopted, or the switch stops.
-folly::coro::Task<void> MoQProxyTrack::findReplacement(
+folly::coro::movable_task<void> MoQProxyTrack::findReplacement(
     folly::CancellationToken cancelled) {
   for (auto backoff = switchOptions_.retryBackoff;;
        backoff = std::min(backoff * 2, switchOptions_.maxRetryBackoff)) {
@@ -2303,7 +2304,7 @@ folly::coro::Task<void> MoQProxyTrack::findReplacement(
 
 // Runs on the track's executor, like adoption, so a switch either completes
 // or fails.
-folly::coro::Task<void> MoQProxyTrack::enforceSwitchDeadline(
+folly::coro::movable_task<void> MoQProxyTrack::enforceSwitchDeadline(
     std::chrono::milliseconds deadline,
     folly::CancellationToken stopped) {
   co_await folly::coro::co_awaitTry(
@@ -2479,7 +2480,7 @@ std::chrono::milliseconds MoQProxyTrack::startDelay(
   return std::chrono::milliseconds(delay(*random_));
 }
 
-folly::coro::Task<void> MoQProxyTrack::findReplacementAfter(
+folly::coro::movable_task<void> MoQProxyTrack::findReplacementAfter(
     std::chrono::milliseconds delay,
     folly::CancellationToken cancelled,
     folly::CancellationToken skipDelay) {
@@ -2558,7 +2559,7 @@ bool MoQProxyTrack::quietHandoffReady() const {
 
 // On a quiet track, an object from the old upstream starts the grace afresh,
 // since more of its group may follow.
-folly::coro::Task<void> MoQProxyTrack::handOverAfterGrace(
+folly::coro::movable_task<void> MoQProxyTrack::handOverAfterGrace(
     uint64_t seen,
     folly::CancellationToken stopped) {
   for (;;) {
@@ -2722,7 +2723,7 @@ std::chrono::milliseconds MoQProxyTrack::tailDuration() const {
 
 // While the reorder grace runs, the old upstream has caught up and is about
 // to be handed over; a late stream that stops the grace leaves it to the tail.
-folly::coro::Task<void> MoQProxyTrack::letGoOfOldAfterTail(
+folly::coro::movable_task<void> MoQProxyTrack::letGoOfOldAfterTail(
     std::chrono::milliseconds tail,
     folly::CancellationToken stopped) {
   for (auto wait = tail;; wait = switchOptions_.reorderGrace) {
@@ -2945,7 +2946,7 @@ void MoQProxyTrack::shutdownCache() {
   }
 }
 
-folly::coro::Task<std::shared_ptr<MoQSession>>
+folly::coro::movable_task<std::shared_ptr<MoQSession>>
 MoQProxyTrack::awaitUpstreamSession(
     std::vector<std::shared_ptr<MoQSession>> tried) {
   auto untried = [&](const std::shared_ptr<MoQSession>& session) {

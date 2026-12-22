@@ -22,7 +22,7 @@ class TimedBaton {
     std::tie(promise_, future_) = folly::coro::makePromiseContract<void>();
   }
 
-  folly::coro::Task<void> wait(
+  folly::coro::movable_task<void> wait(
       std::chrono::milliseconds timeout,
       folly::Timekeeper* tk = nullptr) {
     return folly::coro::timeout(std::move(future_), timeout, tk);

@@ -39,12 +39,13 @@ DEFINE_bool(
 
 using namespace moxygen;
 
-folly::coro::Task<void> connect(std::shared_ptr<MoQPerfClient> moqPerfClient) {
+folly::coro::movable_task<void> connect(
+    std::shared_ptr<MoQPerfClient> moqPerfClient) {
   co_await moqPerfClient->connect();
   co_return;
 }
 
-folly::coro::Task<moxygen::MoQPerfServer::SubscribeResult> subscribe(
+folly::coro::movable_task<moxygen::MoQPerfServer::SubscribeResult> subscribe(
     std::shared_ptr<MoQPerfClient> moqPerfClient,
     std::shared_ptr<MoQPerfClientTrackConsumer> trackConsumer,
     moxygen::MoQPerfParams params) {

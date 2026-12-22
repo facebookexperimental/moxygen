@@ -34,7 +34,7 @@ class DatePublisher : public Publisher,
         return std::chrono::system_clock::now();
       });
 
-  folly::coro::Task<PublishRequest> callPublish(
+  folly::coro::movable_task<PublishRequest> callPublish(
       MoQRelayClient* relayClient,
       TrackNamespace ns,
       uint64_t requestId,
@@ -49,10 +49,10 @@ class DatePublisher : public Publisher,
 
   AbsoluteLocation nowLocation();
 
-  folly::coro::Task<TrackStatusResult> trackStatus(
+  folly::coro::movable_task<TrackStatusResult> trackStatus(
       TrackStatus trackStatus) override;
 
-  folly::coro::Task<SubscribeResult> subscribe(
+  folly::coro::movable_task<SubscribeResult> subscribe(
       SubscribeRequest subReq,
       std::shared_ptr<TrackConsumer> consumer) override;
 
@@ -64,7 +64,7 @@ class DatePublisher : public Publisher,
             ResetStreamErrorCode::CANCELLED) override {
       cancelSource.requestCancellation();
     }
-    folly::coro::Task<RequestUpdateResult> requestUpdate(
+    folly::coro::movable_task<RequestUpdateResult> requestUpdate(
         RequestUpdate reqUpdate) override {
       co_return folly::makeUnexpected(
           RequestError{
@@ -75,7 +75,7 @@ class DatePublisher : public Publisher,
     folly::CancellationSource cancelSource;
   };
 
-  folly::coro::Task<FetchResult> fetch(
+  folly::coro::movable_task<FetchResult> fetch(
       Fetch fetch,
       std::shared_ptr<FetchConsumer> consumer) override;
 
@@ -85,7 +85,7 @@ class DatePublisher : public Publisher,
 
   Payload secondPayload(uint64_t object);
 
-  folly::coro::Task<void> catchup(
+  folly::coro::movable_task<void> catchup(
       std::shared_ptr<FetchConsumer> fetchPub,
       SubscribeRange range);
 
@@ -95,7 +95,7 @@ class DatePublisher : public Publisher,
 
   // Runs on publisherEvb_. Publishes one second of date data to all
   // subscribers.
-  folly::coro::Task<void> publishOnce();
+  folly::coro::movable_task<void> publishOnce();
 
   std::shared_ptr<SubgroupConsumer> publishDate(
       std::shared_ptr<SubgroupConsumer> subgroupPublisher,

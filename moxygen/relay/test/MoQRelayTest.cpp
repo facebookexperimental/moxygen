@@ -1019,7 +1019,7 @@ TEST_F(MoQRelayTest, SubscribeNamespaceDoesntAddDrainingPublish) {
         return Subscriber::PublishResult(
             Subscriber::PublishConsumerAndReplyTask{
                 mockConsumer1,
-                []() -> folly::coro::Task<
+                []() -> folly::coro::movable_task<
                          folly::Expected<PublishOk, PublishError>> {
                   co_return PublishOk{/*requestID=*/RequestID(1),
                                       /*forward=*/true,
@@ -1102,7 +1102,7 @@ TEST_F(MoQRelayTest, RepublishWhileSubscriberDrainsAfterPublishDone) {
         return Subscriber::PublishResult(
             Subscriber::PublishConsumerAndReplyTask{
                 mockConsumer,
-                []() -> folly::coro::Task<
+                []() -> folly::coro::movable_task<
                          folly::Expected<PublishOk, PublishError>> {
                   co_return PublishOk{/*requestID=*/RequestID(1),
                                       /*forward=*/true,
@@ -1165,7 +1165,7 @@ class MoQRelayPublisherReconnectTest : public MoQRelayTest {
   // Runs inside publisherSession1's upstream subscribe(): publisher 2 takes
   // over the namespace, which erases the subscribe-path entry, then publishes
   // the track, which creates a new entry with its promise already satisfied.
-  folly::coro::Task<void> reconnectAndPublish() {
+  folly::coro::movable_task<void> reconnectAndPublish() {
     {
       folly::RequestContextScopeGuard ctx;
       folly::RequestContext::get()->setContextData(
@@ -1229,7 +1229,7 @@ TEST_F(MoQRelayPublisherReconnectTest, UpstreamSubscribeErrorSkipsStaleGuard) {
   EXPECT_CALL(*publisherSession1_, subscribe(_, _))
       .WillOnce(
           [this](SubscribeRequest, std::shared_ptr<TrackConsumer>)
-              -> folly::coro::Task<Publisher::SubscribeResult> {
+              -> folly::coro::movable_task<Publisher::SubscribeResult> {
             co_await reconnectAndPublish();
             co_return folly::makeUnexpected(
                 SubscribeError{
@@ -1247,7 +1247,7 @@ TEST_F(MoQRelayPublisherReconnectTest, UpstreamSubscribeOkFailsAfterReconnect) {
   EXPECT_CALL(*publisherSession1_, subscribe(_, _))
       .WillOnce(
           [this](SubscribeRequest subReq, std::shared_ptr<TrackConsumer>)
-              -> folly::coro::Task<Publisher::SubscribeResult> {
+              -> folly::coro::movable_task<Publisher::SubscribeResult> {
             co_await reconnectAndPublish();
             SubscribeOk ok;
             ok.requestID = subReq.requestID;
@@ -1608,7 +1608,7 @@ TEST_F(MoQRelayTest, PublishExtensionsForwardedToSubscribers) {
         return Subscriber::PublishResult(
             Subscriber::PublishConsumerAndReplyTask{
                 mockConsumer,
-                []() -> folly::coro::Task<
+                []() -> folly::coro::movable_task<
                          folly::Expected<PublishOk, PublishError>> {
                   co_return PublishOk{
                       RequestID(1),
@@ -1698,7 +1698,7 @@ TEST_F(MoQRelayTest, PublishExtensionsForwardedToLateJoiners) {
         return Subscriber::PublishResult(
             Subscriber::PublishConsumerAndReplyTask{
                 mockConsumer1,
-                []() -> folly::coro::Task<
+                []() -> folly::coro::movable_task<
                          folly::Expected<PublishOk, PublishError>> {
                   co_return PublishOk{
                       RequestID(1),
@@ -1739,7 +1739,7 @@ TEST_F(MoQRelayTest, PublishExtensionsForwardedToLateJoiners) {
         return Subscriber::PublishResult(
             Subscriber::PublishConsumerAndReplyTask{
                 mockConsumer2,
-                []() -> folly::coro::Task<
+                []() -> folly::coro::movable_task<
                          folly::Expected<PublishOk, PublishError>> {
                   co_return PublishOk{
                       RequestID(2),

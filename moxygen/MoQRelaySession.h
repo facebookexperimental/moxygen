@@ -146,17 +146,19 @@ class MoQRelaySession : public MoQSession {
   void cleanup() override;
 
   // Override publishNamespace methods with real implementations
-  folly::coro::Task<Subscriber::PublishNamespaceResult> publishNamespace(
+  folly::coro::movable_task<Subscriber::PublishNamespaceResult>
+  publishNamespace(
       PublishNamespace pubNs,
       std::shared_ptr<PublishNamespaceCallback> publishNamespaceCallback =
           nullptr) override;
 
-  folly::coro::Task<Publisher::SubscribeNamespaceResult> subscribeNamespace(
+  folly::coro::movable_task<Publisher::SubscribeNamespaceResult>
+  subscribeNamespace(
       SubscribeNamespace subNs,
       std::shared_ptr<NamespacePublishHandle> namespacePublishHandle) override;
 
   // Draft 18+
-  folly::coro::Task<Publisher::SubscribeTracksResult> subscribeTracks(
+  folly::coro::movable_task<Publisher::SubscribeTracksResult> subscribeTracks(
       SubscribeTracks subTracks,
       std::shared_ptr<TracksPublishHandle> tracksPublishHandle =
           nullptr) override;
@@ -222,14 +224,14 @@ class MoQRelaySession : public MoQSession {
   // their own send path. Allocates the update's requestID and reuses the base
   // REQUEST_UPDATE response routing (onRequestOk ->
   // handleSubscribeUpdateOkFromRequestOk).
-  folly::coro::Task<folly::Expected<RequestOk, RequestError>>
+  folly::coro::movable_task<folly::Expected<RequestOk, RequestError>>
   sendRequestUpdateOnBidi(
       RequestUpdate reqUpdate,
       RequestID existingRequestID,
       std::shared_ptr<BidiStreamControl> control);
 
   // Internal publishNamespace handling methods
-  folly::coro::Task<void> handleSubscribeNamespace(
+  folly::coro::movable_task<void> handleSubscribeNamespace(
       SubscribeNamespace sa,
       std::shared_ptr<SubNSReply> subNsReply);
   void subscribeNamespaceOk(
@@ -240,7 +242,7 @@ class MoQRelaySession : public MoQSession {
       std::shared_ptr<SubNSReply>&& subNsReply);
 
   // Draft 18+: SUBSCRIBE_TRACKS handling.
-  folly::coro::Task<void> handleSubscribeTracks(
+  folly::coro::movable_task<void> handleSubscribeTracks(
       SubscribeTracks subTracks,
       std::shared_ptr<SubscribeTracksReply> subTracksReply);
   void subscribeTracksOk(
@@ -250,7 +252,7 @@ class MoQRelaySession : public MoQSession {
       const SubscribeTracksError& subTracksError,
       std::shared_ptr<SubscribeTracksReply>&& subTracksReply);
 
-  folly::coro::Task<void> handlePublishNamespace(
+  folly::coro::movable_task<void> handlePublishNamespace(
       PublishNamespace publishNamespace,
       std::shared_ptr<ReplyContext> replyContext);
   void publishNamespaceOk(

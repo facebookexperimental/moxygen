@@ -82,7 +82,7 @@ class HistoryPublisher : public Publisher {
   std::vector<std::vector<std::pair<uint64_t, std::string>>> subscribeTokens;
   std::vector<std::vector<std::pair<uint64_t, std::string>>> fetchTokens;
 
-  folly::coro::Task<SubscribeResult> subscribe(
+  folly::coro::movable_task<SubscribeResult> subscribe(
       SubscribeRequest request,
       std::shared_ptr<TrackConsumer> consumer) override {
     subscribeTokens.push_back(authTokens(request.params));
@@ -96,7 +96,7 @@ class HistoryPublisher : public Publisher {
     co_return result;
   }
 
-  folly::coro::Task<FetchResult> fetch(
+  folly::coro::movable_task<FetchResult> fetch(
       Fetch fetch,
       std::shared_ptr<FetchConsumer> consumer) override {
     fetchTokens.push_back(authTokens(fetch.params));
@@ -141,7 +141,7 @@ class HistoryPublisher : public Publisher {
         moxygen::ResetStreamErrorCode /*code*/ =
             moxygen::ResetStreamErrorCode::CANCELLED) override {}
 
-    folly::coro::Task<RequestUpdateResult> requestUpdate(
+    folly::coro::movable_task<RequestUpdateResult> requestUpdate(
         RequestUpdate update) override {
       co_return folly::makeUnexpected(
           RequestError{
@@ -162,7 +162,7 @@ class GatedPublisher : public Publisher {
   explicit GatedPublisher(std::shared_ptr<SwitchTestHub> hub)
       : hub_(std::move(hub)) {}
 
-  folly::coro::Task<SubscribeResult> subscribe(
+  folly::coro::movable_task<SubscribeResult> subscribe(
       SubscribeRequest request,
       std::shared_ptr<TrackConsumer> consumer) override {
     co_await gate;
@@ -195,7 +195,7 @@ class SwitchCheckerTest : public Test {
              eventBase_.getNotificationQueueSize() > 0);
   }
 
-  void run(folly::coro::Task<void> body) {
+  void run(folly::coro::movable_task<void> body) {
     folly::coro::blockingWait(std::move(body), &eventBase_);
   }
 
@@ -207,14 +207,14 @@ class SwitchCheckerTest : public Test {
     return *checker_;
   }
 
-  folly::coro::Task<void> settle() {
+  folly::coro::movable_task<void> settle() {
     for (int i = 0; i < 200; i++) {
       co_await folly::coro::co_reschedule_on_current_executor;
     }
   }
 
   // Lets real time pass until done() holds, or for at most two seconds.
-  folly::coro::Task<void> waitUntil(folly::Function<bool()> done) {
+  folly::coro::movable_task<void> waitUntil(folly::Function<bool()> done) {
     const auto giveUp = Clock::now() + 2s;
     while (!done() && Clock::now() < giveUp) {
       co_await folly::coro::sleep(5ms);
@@ -222,7 +222,7 @@ class SwitchCheckerTest : public Test {
     co_await settle();
   }
 
-  folly::coro::Task<std::shared_ptr<MoQSession>> connectTo(
+  folly::coro::movable_task<std::shared_ptr<MoQSession>> connectTo(
       std::shared_ptr<Publisher> publisher,
       SwitchTestHub& hub) {
     auto* link = co_await links_.connect(std::move(publisher));
@@ -230,12 +230,13 @@ class SwitchCheckerTest : public Test {
     co_return link->client;
   }
 
-  folly::coro::Task<std::shared_ptr<MoQSession>> connectToHub(size_t hub) {
+  folly::coro::movable_task<std::shared_ptr<MoQSession>> connectToHub(
+      size_t hub) {
     co_return co_await connectTo(hubs_[hub], *hubs_[hub]);
   }
 
   // The proxy in front of every hub, one pool choosing among them in order.
-  folly::coro::Task<void> startProxy() {
+  folly::coro::movable_task<void> startProxy() {
     for (const auto& hub : hubs_) {
       auto* link = co_await links_.connect(hub);
       hub->attach(link->server);
@@ -252,14 +253,14 @@ class SwitchCheckerTest : public Test {
     proxy_ = MoQProxy::create({provider_}, options);
   }
 
-  folly::coro::Task<std::shared_ptr<MoQSession>> connectToProxy() {
+  folly::coro::movable_task<std::shared_ptr<MoQSession>> connectToProxy() {
     auto* link = co_await links_.connect(proxy_);
     co_return link->client;
   }
 
   // A joiner straight to history, after hub 0 published groups 0-2: it
   // starts at 2/4 and asks for its history from 1/0.
-  folly::coro::Task<void> joinThrough(
+  folly::coro::movable_task<void> joinThrough(
       std::shared_ptr<HistoryPublisher> history) {
     for (uint64_t group = 0; group < 3; group++) {
       hubs_[0]->publishGroup(kTrack, group);
@@ -293,7 +294,7 @@ class SwitchCheckerTest : public Test {
 };
 
 TEST_F(SwitchCheckerTest, AViewerGivenEveryObjectIsOk) {
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     co_await checker().addViewers(co_await connectToHub(0));
     hubs_[0]->publishGroup(kTrack, 0);
     hubs_[0]->publishGroup(kTrack, 1);
@@ -318,7 +319,7 @@ TEST_F(SwitchCheckerTest, AViewerGivenEveryObjectIsOk) {
 }
 
 TEST_F(SwitchCheckerTest, AGroupThatNeverArrivesIsMissingButNotAViolation) {
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     co_await checker().addViewers(co_await connectToHub(0));
     hubs_[0]->publishGroup(kTrack, 0);
     hubs_[0]->publishGroup(kTrack, 2);
@@ -335,7 +336,7 @@ TEST_F(SwitchCheckerTest, AGroupThatNeverArrivesIsMissingButNotAViolation) {
 // What the origins published is what any viewer got: hub 1's viewer stopped
 // a group short of hub 0's, so it is behind on group 2, not missing it.
 TEST_F(SwitchCheckerTest, AViewerIsBehindOnWhatOthersGotPastItsLastObject) {
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     co_await checker().addViewers(co_await connectToHub(0));
     co_await checker().addViewers(co_await connectToHub(1));
     hubs_[0]->publishGroup(kTrack, 0);
@@ -355,7 +356,7 @@ TEST_F(SwitchCheckerTest, AViewerIsBehindOnWhatOthersGotPastItsLastObject) {
 }
 
 TEST_F(SwitchCheckerTest, AViewerThatReceivesNothingIsNotOk) {
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     co_await checker().addViewers(co_await connectToHub(0));
     co_await settle();
 
@@ -372,7 +373,7 @@ TEST_F(SwitchCheckerTest, NoViewersIsNotOk) {
 }
 
 TEST_F(SwitchCheckerTest, AnUnexpectedPublishDoneIsAViolation) {
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     co_await checker().addViewers(co_await connectToHub(0));
     hubs_[0]->publishGroup(kTrack, 0);
     hubs_[0]->endSubscriptions(kTrack, PublishDoneStatusCode::GOING_AWAY);
@@ -392,7 +393,7 @@ TEST_F(SwitchCheckerTest, AnUnexpectedPublishDoneIsAViolation) {
 TEST_F(SwitchCheckerTest, TheExpectedPublishDoneIsOk) {
   options_.expectedEnd = PublishDoneStatusCode::GOING_AWAY;
   options_.maxStall = 1s;
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     co_await checker().addViewers(co_await connectToHub(0));
     hubs_[0]->publishGroup(kTrack, 0);
     hubs_[0]->endSubscriptions(kTrack, PublishDoneStatusCode::GOING_AWAY);
@@ -406,7 +407,7 @@ TEST_F(SwitchCheckerTest, TheExpectedPublishDoneIsOk) {
 // Mid-group, the track's open subgroup stream is reset before PUBLISH_DONE.
 TEST_F(SwitchCheckerTest, AResetMidGroupIsAViolation) {
   options_.expectedEnd = PublishDoneStatusCode::GOING_AWAY;
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     co_await checker().addViewers(co_await connectToHub(0));
     hubs_[0]->publish(kTrack, 0, 2);
     co_await settle();
@@ -427,7 +428,7 @@ TEST_F(SwitchCheckerTest, AResetMidGroupIsAViolation) {
 TEST_F(SwitchCheckerTest, TheExpectedResetIsOk) {
   options_.expectedEnd = PublishDoneStatusCode::GOING_AWAY;
   options_.expectedReset = ResetStreamErrorCode::CANCELLED;
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     co_await checker().addViewers(co_await connectToHub(0));
     hubs_[0]->publish(kTrack, 0, 2);
     co_await settle();
@@ -439,7 +440,7 @@ TEST_F(SwitchCheckerTest, TheExpectedResetIsOk) {
 }
 
 TEST_F(SwitchCheckerTest, AViewerThatCannotSubscribeIsNotOk) {
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     // A proxy with no upstream refuses every SUBSCRIBE.
     proxy_ = MoQProxy::create({provider_}, MoQProxyOptions{});
     co_await checker().addViewers(co_await connectToProxy());
@@ -461,7 +462,7 @@ TEST_F(SwitchCheckerTest, AConnectErrorIsNotOk) {
 
 // The viewer subscribed at 0, got group 0 at 100ms and group 1 at 400ms.
 TEST_F(SwitchCheckerTest, TheLongestStallIncludesTheStretchSinceTheLastObject) {
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     co_await checker().addViewers(co_await connectToHub(0));
     now_ += 100ms;
     hubs_[0]->publishGroup(kTrack, 0);
@@ -479,7 +480,7 @@ TEST_F(SwitchCheckerTest, TheLongestStallIncludesTheStretchSinceTheLastObject) {
 
 TEST_F(SwitchCheckerTest, AStallOverTheBoundIsNotOk) {
   options_.maxStall = 500ms;
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     co_await checker().addViewers(co_await connectToHub(0));
     hubs_[0]->publishGroup(kTrack, 0);
     co_await settle();
@@ -497,7 +498,7 @@ TEST_F(SwitchCheckerTest, AStallOverTheBoundIsNotOk) {
 
 TEST_F(SwitchCheckerTest, AnObjectOutsideTheShapeIsAViolation) {
   shape_.objectsPerGroup = 2;
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     co_await checker().addViewers(co_await connectToHub(0));
     hubs_[0]->publishGroup(kTrack, 0);
     co_await settle();
@@ -512,7 +513,7 @@ TEST_F(SwitchCheckerTest, AnObjectOutsideTheShapeIsAViolation) {
 }
 
 TEST_F(SwitchCheckerTest, AJoinerChecksTheGroupsBeforeItsStart) {
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     co_await startProxy();
     co_await checker().addViewers(co_await connectToProxy());
     for (uint64_t group = 0; group < 3; group++) {
@@ -545,7 +546,7 @@ TEST_F(SwitchCheckerTest, AJoinerChecksTheGroupsBeforeItsStart) {
 
 // A hub answers standalone FETCH only, so a joiner straight to it is refused.
 TEST_F(SwitchCheckerTest, AJoinerWhoseHistoryFailsIsNotOk) {
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     hubs_[0]->publishGroup(kTrack, 0);
     co_await checker().addJoiners(co_await connectToHub(0));
     co_await settle();
@@ -562,7 +563,7 @@ TEST_F(SwitchCheckerTest, AJoinerWhoseHistoryFailsIsNotOk) {
 TEST_F(SwitchCheckerTest, HistoryNoViewerSawIsUnverified) {
   auto history = std::make_shared<HistoryPublisher>(
       hubs_[0], std::vector<AbsoluteLocation>{{2, 0}, {2, 1}, {2, 2}, {2, 3}});
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     co_await joinThrough(history);
     history->end();
     co_await settle();
@@ -581,7 +582,7 @@ TEST_F(SwitchCheckerTest, EverySubscribeAndFetchCarriesTheAuthToken) {
   auto history = std::make_shared<HistoryPublisher>(
       hubs_[0], std::vector<AbsoluteLocation>{});
   options_.authToken = "viewer-token";
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     co_await joinThrough(history);
 
     const std::vector<std::pair<uint64_t, std::string>> token{
@@ -594,7 +595,7 @@ TEST_F(SwitchCheckerTest, EverySubscribeAndFetchCarriesTheAuthToken) {
 TEST_F(SwitchCheckerTest, WithoutAnAuthTokenRequestsCarryNone) {
   auto history = std::make_shared<HistoryPublisher>(
       hubs_[0], std::vector<AbsoluteLocation>{});
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     co_await joinThrough(history);
 
     EXPECT_THAT(history->subscribeTokens, ElementsAre(IsEmpty()));
@@ -607,7 +608,7 @@ TEST_F(SwitchCheckerTest, AFetchOkEndingShortOfTheStartIsNotOk) {
   auto history = std::make_shared<HistoryPublisher>(
       hubs_[0], std::vector<AbsoluteLocation>{{1, 0}, {1, 1}, {1, 2}, {1, 3}});
   history->okEnd = AbsoluteLocation{2, 0};
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     co_await joinThrough(history);
     history->end();
     co_await settle();
@@ -625,7 +626,7 @@ TEST_F(SwitchCheckerTest, AFetchOkEndingShortOfTheStartIsNotOk) {
 TEST_F(SwitchCheckerTest, AHistoryResetAfterItsFetchOkIsNotOk) {
   auto history = std::make_shared<HistoryPublisher>(
       hubs_[0], std::vector<AbsoluteLocation>{{2, 0}});
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     co_await joinThrough(history);
     history->reset();
     co_await settle();
@@ -642,7 +643,7 @@ TEST_F(SwitchCheckerTest, AHistoryResetAfterItsFetchOkIsNotOk) {
 TEST_F(SwitchCheckerTest, AnUnfinishedHistoryIsNotOk) {
   auto history = std::make_shared<HistoryPublisher>(
       hubs_[0], std::vector<AbsoluteLocation>{{2, 0}});
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     co_await joinThrough(history);
 
     EXPECT_FALSE(checker().settled());
@@ -656,7 +657,7 @@ TEST_F(SwitchCheckerTest, AnUnfinishedHistoryIsNotOk) {
 
 TEST_F(SwitchCheckerTest, ASubscribeWithNoReplyYetIsNotOk) {
   auto gated = std::make_shared<GatedPublisher>(hubs_[0]);
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     auto adding =
         folly::coro::co_withExecutor(
             co_await folly::coro::co_current_executor,
@@ -677,7 +678,7 @@ TEST_F(SwitchCheckerTest, ASubscribeWithNoReplyYetIsNotOk) {
 // The SUBSCRIBE took 300ms, and the first object came with its reply.
 TEST_F(SwitchCheckerTest, TheStallCountsFromSubscribeOk) {
   auto gated = std::make_shared<GatedPublisher>(hubs_[0]);
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     auto adding =
         folly::coro::co_withExecutor(
             co_await folly::coro::co_current_executor,
@@ -704,7 +705,7 @@ TEST_F(SwitchCheckerTest, AHistoryIsSettledOnceItsFetchOkArrives) {
       std::vector<AbsoluteLocation>{
           {1, 0}, {1, 1}, {1, 2}, {1, 3}, {2, 0}, {2, 1}, {2, 2}, {2, 3}});
   history->gated = true;
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     co_await joinThrough(history);
     history->end();
     co_await settle();
@@ -720,7 +721,7 @@ TEST_F(SwitchCheckerTest, AHistoryIsSettledOnceItsFetchOkArrives) {
 // Group 0's stream stays open though group 1 arrives and the track goes on,
 // until later publishing finishes it.
 TEST_F(SwitchCheckerTest, ASubgroupLeftOpenBehindALaterGroupIsAViolation) {
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     co_await checker().addViewers(co_await connectToHub(0));
     hubs_[0]->publish(kTrack, 0, 2);
     hubs_[0]->publishGroup(kTrack, 1);
@@ -744,7 +745,7 @@ TEST_F(SwitchCheckerTest, ASubgroupLeftOpenBehindALaterGroupIsAViolation) {
 // finishes it.
 TEST_F(SwitchCheckerTest, AnEndedTrackWaitsForItsOpenStreams) {
   options_.expectedEnd = PublishDoneStatusCode::TRACK_ENDED;
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     co_await checker().addViewers(co_await connectToHub(0));
     hubs_[0]->publish(kTrack, 0, 2);
     co_await settle();
@@ -770,7 +771,7 @@ TEST_F(SwitchCheckerTest, AnEndedTrackWaitsForItsOpenStreams) {
 TEST_F(SwitchCheckerTest, TheStallBeforeALatePublishDoneCounts) {
   options_.expectedEnd = PublishDoneStatusCode::GOING_AWAY;
   options_.maxStall = 1s;
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     co_await checker().addViewers(co_await connectToHub(0));
     hubs_[0]->publishGroup(kTrack, 0);
     co_await settle();
@@ -788,7 +789,7 @@ TEST_F(SwitchCheckerTest, TheStallBeforeALatePublishDoneCounts) {
 TEST_F(SwitchCheckerTest, AHistoryObjectOutsideTheShapeIsAViolation) {
   auto history = std::make_shared<HistoryPublisher>(
       hubs_[0], std::vector<AbsoluteLocation>{{1, 4}});
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     co_await joinThrough(history);
     history->end();
     co_await settle();
@@ -811,7 +812,7 @@ TEST_F(SwitchCheckerTest, TheWatchStartIsReported) {
 }
 
 TEST_F(SwitchCheckerTest, ObjectsSpanningImplausiblyManyGroupsAreAnError) {
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     co_await checker().addViewers(co_await connectToHub(0));
     hubs_[0]->publishGroup(kTrack, 0);
     hubs_[0]->publishGroup(kTrack, 1'000'000'000);
@@ -828,7 +829,7 @@ TEST_F(SwitchCheckerTest, ObjectsSpanningImplausiblyManyGroupsAreAnError) {
 }
 
 TEST_F(SwitchCheckerTest, AJoinerOnADraftWithoutJoiningFetchOnlyWatches) {
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     hubs_[0]->publishGroup(kTrack, 0);
     auto* link = co_await links22_.connect(hubs_[0]);
     hubs_[0]->attach(link->server);
@@ -850,7 +851,7 @@ TEST_F(SwitchCheckerTest, AJoinerOnADraftWithoutJoiningFetchOnlyWatches) {
 // Hub 0 goes away after group 1, and the proxy hands the track to hub 1 at
 // group 2.
 TEST_F(SwitchCheckerTest, AnUpstreamSwitchShowsWhichHubServedEachGroup) {
-  run(folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+  run(folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
     co_await startProxy();
     co_await checker().addViewers(co_await connectToProxy());
     for (uint64_t group = 0; group < 2; group++) {

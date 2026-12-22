@@ -245,31 +245,31 @@ class PublisherFilter : public Publisher {
   explicit PublisherFilter(std::shared_ptr<Publisher> downstream)
       : downstream_(std::move(downstream)) {}
 
-  folly::coro::Task<TrackStatusResult> trackStatus(
+  folly::coro::movable_task<TrackStatusResult> trackStatus(
       const TrackStatus trackStatus) override {
     return downstream_->trackStatus(trackStatus);
   }
 
-  folly::coro::Task<SubscribeResult> subscribe(
+  folly::coro::movable_task<SubscribeResult> subscribe(
       SubscribeRequest sub,
       std::shared_ptr<TrackConsumer> callback) override {
     return downstream_->subscribe(std::move(sub), std::move(callback));
   }
 
-  folly::coro::Task<FetchResult> fetch(
+  folly::coro::movable_task<FetchResult> fetch(
       Fetch fetch,
       std::shared_ptr<FetchConsumer> fetchCallback) override {
     return downstream_->fetch(std::move(fetch), std::move(fetchCallback));
   }
 
-  folly::coro::Task<SubscribeNamespaceResult> subscribeNamespace(
+  folly::coro::movable_task<SubscribeNamespaceResult> subscribeNamespace(
       SubscribeNamespace subNs,
       std::shared_ptr<NamespacePublishHandle> namespacePublishHandle) override {
     return downstream_->subscribeNamespace(
         std::move(subNs), std::move(namespacePublishHandle));
   }
 
-  folly::coro::Task<SubscribeTracksResult> subscribeTracks(
+  folly::coro::movable_task<SubscribeTracksResult> subscribeTracks(
       SubscribeTracks subTracks,
       std::shared_ptr<TracksPublishHandle> tracksPublishHandle =
           nullptr) override {
@@ -294,7 +294,7 @@ class SubscriberFilter : public Subscriber {
   explicit SubscriberFilter(std::shared_ptr<Subscriber> downstream)
       : downstream_(std::move(downstream)) {}
 
-  folly::coro::Task<PublishNamespaceResult> publishNamespace(
+  folly::coro::movable_task<PublishNamespaceResult> publishNamespace(
       PublishNamespace pubNs,
       std::shared_ptr<PublishNamespaceCallback> callback = nullptr) override {
     return downstream_->publishNamespace(std::move(pubNs), std::move(callback));
@@ -342,7 +342,7 @@ class SubscriptionHandleFilter : public SubscriptionHandle {
     downstream_->cancelFill(requestID, code);
   }
 
-  folly::coro::Task<RequestUpdateResult> requestUpdate(
+  folly::coro::movable_task<RequestUpdateResult> requestUpdate(
       RequestUpdate reqUpdate) override {
     return downstream_->requestUpdate(std::move(reqUpdate));
   }
@@ -365,7 +365,7 @@ class FetchHandleFilter : public Publisher::FetchHandle {
     downstream_->fetchCancel(code);
   }
 
-  folly::coro::Task<RequestUpdateResult> requestUpdate(
+  folly::coro::movable_task<RequestUpdateResult> requestUpdate(
       RequestUpdate reqUpdate) override {
     return downstream_->requestUpdate(std::move(reqUpdate));
   }
@@ -390,7 +390,7 @@ class SubscribeNamespaceHandleFilter
     downstream_->unsubscribeNamespace(code);
   }
 
-  folly::coro::Task<RequestUpdateResult> requestUpdate(
+  folly::coro::movable_task<RequestUpdateResult> requestUpdate(
       RequestUpdate reqUpdate) override {
     return downstream_->requestUpdate(std::move(reqUpdate));
   }
@@ -441,7 +441,7 @@ class SubscribeTracksHandleFilter : public Publisher::SubscribeTracksHandle {
     downstream_->unsubscribeTracks(code);
   }
 
-  folly::coro::Task<RequestUpdateResult> requestUpdate(
+  folly::coro::movable_task<RequestUpdateResult> requestUpdate(
       RequestUpdate reqUpdate) override {
     return downstream_->requestUpdate(std::move(reqUpdate));
   }
@@ -486,7 +486,7 @@ class PublishNamespaceHandleFilter : public Subscriber::PublishNamespaceHandle {
     downstream_->publishNamespaceDone(code);
   }
 
-  folly::coro::Task<RequestUpdateResult> requestUpdate(
+  folly::coro::movable_task<RequestUpdateResult> requestUpdate(
       RequestUpdate reqUpdate) override {
     return downstream_->requestUpdate(std::move(reqUpdate));
   }

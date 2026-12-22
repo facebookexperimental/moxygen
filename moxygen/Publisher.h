@@ -22,7 +22,7 @@
 //
 // And the remote peer will receive a callback
 //
-// folly::coro::Task<SubscribeResult> subscribe(...) {
+// folly::coro::movable_task<SubscribeResult> subscribe(...) {
 //   verify subscribe
 //   create SubscriptionHandle
 //   Fill in subscribeOK
@@ -57,7 +57,7 @@ class SubscriptionHandle {
   // Updates request parameters (start/end locations, priority, forward).
   // This is a coroutine because it may do async work, such as forwarding the
   // update to the upstream publisher in a relay scenario.
-  virtual folly::coro::Task<RequestUpdateResult> requestUpdate(
+  virtual folly::coro::movable_task<RequestUpdateResult> requestUpdate(
       RequestUpdate reqUpdate) = 0;
 
   virtual const SubscribeOk& subscribeOk() const {
@@ -86,7 +86,7 @@ class Publisher {
 
   // Send/respond to TRACK_STATUS_REQUEST
   using TrackStatusResult = folly::Expected<TrackStatusOk, TrackStatusError>;
-  virtual folly::coro::Task<TrackStatusResult> trackStatus(
+  virtual folly::coro::movable_task<TrackStatusResult> trackStatus(
       const TrackStatus trackStatus) {
     return folly::coro::makeTask<TrackStatusResult>(
         folly::makeUnexpected<TrackStatusError>(TrackStatusError{
@@ -101,7 +101,7 @@ class Publisher {
   // Send/respond to a SUBSCRIBE
   using SubscribeResult =
       folly::Expected<std::shared_ptr<SubscriptionHandle>, SubscribeError>;
-  virtual folly::coro::Task<SubscribeResult> subscribe(
+  virtual folly::coro::movable_task<SubscribeResult> subscribe(
       SubscribeRequest sub,
       std::shared_ptr<TrackConsumer> callback) {
     return folly::coro::makeTask<SubscribeResult>(folly::makeUnexpected(
@@ -124,7 +124,7 @@ class Publisher {
         ResetStreamErrorCode code = ResetStreamErrorCode::CANCELLED) = 0;
 
     using RequestUpdateResult = folly::Expected<RequestOk, RequestError>;
-    virtual folly::coro::Task<RequestUpdateResult> requestUpdate(
+    virtual folly::coro::movable_task<RequestUpdateResult> requestUpdate(
         RequestUpdate reqUpdate) = 0;
 
     virtual const FetchOk& fetchOk() const {
@@ -141,7 +141,7 @@ class Publisher {
 
   // Send/respond to a FETCH
   using FetchResult = folly::Expected<std::shared_ptr<FetchHandle>, FetchError>;
-  virtual folly::coro::Task<FetchResult> fetch(
+  virtual folly::coro::movable_task<FetchResult> fetch(
       Fetch fetch,
       std::shared_ptr<FetchConsumer> fetchCallback) {
     return folly::coro::makeTask<FetchResult>(folly::makeUnexpected(
@@ -165,7 +165,7 @@ class Publisher {
         ResetStreamErrorCode code = ResetStreamErrorCode::CANCELLED) = 0;
 
     using RequestUpdateResult = folly::Expected<RequestOk, RequestError>;
-    virtual folly::coro::Task<RequestUpdateResult> requestUpdate(
+    virtual folly::coro::movable_task<RequestUpdateResult> requestUpdate(
         RequestUpdate reqUpdate) = 0;
 
     virtual const SubscribeNamespaceOk& subscribeNamespaceOk() const {
@@ -205,7 +205,8 @@ class Publisher {
   using SubscribeNamespaceResult = folly::Expected<
       std::shared_ptr<SubscribeNamespaceHandle>,
       SubscribeNamespaceError>;
-  virtual folly::coro::Task<SubscribeNamespaceResult> subscribeNamespace(
+  virtual folly::coro::movable_task<SubscribeNamespaceResult>
+  subscribeNamespace(
       SubscribeNamespace subNs,
       std::shared_ptr<NamespacePublishHandle> namespacePublishHandle) {
     return folly::coro::makeTask<SubscribeNamespaceResult>(
@@ -233,7 +234,7 @@ class Publisher {
         ResetStreamErrorCode code = ResetStreamErrorCode::CANCELLED) = 0;
 
     using RequestUpdateResult = folly::Expected<RequestOk, RequestError>;
-    virtual folly::coro::Task<RequestUpdateResult> requestUpdate(
+    virtual folly::coro::movable_task<RequestUpdateResult> requestUpdate(
         RequestUpdate reqUpdate) = 0;
 
     virtual const SubscribeTracksOk& subscribeTracksOk() const {
@@ -264,7 +265,7 @@ class Publisher {
 
   using SubscribeTracksResult = folly::
       Expected<std::shared_ptr<SubscribeTracksHandle>, SubscribeTracksError>;
-  virtual folly::coro::Task<SubscribeTracksResult> subscribeTracks(
+  virtual folly::coro::movable_task<SubscribeTracksResult> subscribeTracks(
       SubscribeTracks subTracks,
       std::shared_ptr<TracksPublishHandle> /*tracksPublishHandle*/ = nullptr) {
     return folly::coro::makeTask<SubscribeTracksResult>(folly::makeUnexpected(

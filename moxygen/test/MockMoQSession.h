@@ -49,7 +49,7 @@ class MockMoQSession : public MoQSession {
   }
 
   MOCK_METHOD(
-      folly::coro::Task<PublishNamespaceResult>,
+      folly::coro::movable_task<PublishNamespaceResult>,
       publishNamespace,
       (PublishNamespace, std::shared_ptr<Subscriber::PublishNamespaceCallback>),
       (override));
@@ -61,13 +61,13 @@ class MockMoQSession : public MoQSession {
       (override));
 
   MOCK_METHOD(
-      folly::coro::Task<SubscribeResult>,
+      folly::coro::movable_task<SubscribeResult>,
       subscribe,
       (SubscribeRequest, std::shared_ptr<TrackConsumer>),
       (override));
 
   MOCK_METHOD(
-      folly::coro::Task<Publisher::FetchResult>,
+      folly::coro::movable_task<Publisher::FetchResult>,
       fetch,
       (Fetch, std::shared_ptr<FetchConsumer>),
       (override));
@@ -75,7 +75,7 @@ class MockMoQSession : public MoQSession {
   MOCK_METHOD(uint64_t, getNegotiatedVersion, (), (const, override));
 
   MOCK_METHOD(
-      folly::coro::Task<Publisher::TrackStatusResult>,
+      folly::coro::movable_task<Publisher::TrackStatusResult>,
       trackStatus,
       (TrackStatus),
       (override));

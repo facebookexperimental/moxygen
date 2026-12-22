@@ -68,7 +68,7 @@ class MoQFlvStreamerClient
         fullVideoTrackName_(std::move(fvtn)),
         fullAudioTrackName_(std::move(fatn)) {}
 
-  folly::coro::Task<void> run(PublishNamespace pubNs) noexcept {
+  folly::coro::movable_task<void> run(PublishNamespace pubNs) noexcept {
     XLOG(INFO) << __func__;
     auto g =
         folly::makeGuard([func = __func__] { XLOG(INFO) << "exit " << func; });
@@ -167,7 +167,7 @@ class MoQFlvStreamerClient
     }
   }
 
-  folly::coro::Task<SubscribeResult> subscribe(
+  folly::coro::movable_task<SubscribeResult> subscribe(
       SubscribeRequest subscribeReq,
       std::shared_ptr<TrackConsumer> consumer) override {
     XLOG(INFO) << "SubscribeRequest track ns="
@@ -331,7 +331,7 @@ class MoQFlvStreamerClient
 
     const TrackConsumer* consumer{nullptr};
 
-    folly::coro::Task<RequestUpdateResult> requestUpdate(
+    folly::coro::movable_task<RequestUpdateResult> requestUpdate(
         RequestUpdate reqUpdate) override {
       co_return folly::makeUnexpected(
           RequestError{

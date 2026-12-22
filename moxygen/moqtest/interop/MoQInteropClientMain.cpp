@@ -137,7 +137,7 @@ bool isUseQuicTransport(const std::string& url) {
 }
 
 // Run a single test case by name
-folly::coro::Task<moxygen::InteropTestResult> runTest(
+folly::coro::movable_task<moxygen::InteropTestResult> runTest(
     moxygen::MoQInteropClient& client,
     const std::string& testName) {
   if (testName == "setup-only") {

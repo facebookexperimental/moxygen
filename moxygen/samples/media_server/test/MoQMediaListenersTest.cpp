@@ -47,7 +47,7 @@ const FullTrackName kCatalogFtn{
 
 class CatalogOnlyResolver : public MediaSourceResolver {
  public:
-  folly::coro::Task<std::shared_ptr<SegmentSource>> openTrack(
+  folly::coro::movable_task<std::shared_ptr<SegmentSource>> openTrack(
       const TrackNamespace& /*ns*/,
       const std::string& trackName) override {
     if (trackName != kCatalogTrackName) {
@@ -134,7 +134,7 @@ struct CatalogSubscriber {
 };
 
 // Returns the catalog document received over the joining FETCH.
-folly::coro::Task<std::string> subscribeAndFetchCatalog(
+folly::coro::movable_task<std::string> subscribeAndFetchCatalog(
     CatalogSubscriber& sub,
     const FullTrackName& ftn) {
   co_await sub.client->setup(

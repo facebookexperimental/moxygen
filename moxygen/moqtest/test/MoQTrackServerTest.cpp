@@ -80,7 +80,7 @@ class MoQTrackServerTest : public testing::Test {
 
   // subscribe() reads the requesting session out of the RequestContext, the
   // way MoQSession sets it up for a real request.
-  folly::coro::Task<moxygen::Publisher::SubscribeResult> SubscribeAs(
+  folly::coro::movable_task<moxygen::Publisher::SubscribeResult> SubscribeAs(
       std::shared_ptr<moxygen::MoQSession> session,
       moxygen::SubscribeRequest sub,
       std::shared_ptr<moxygen::TrackConsumer> consumer) {
@@ -95,7 +95,7 @@ class MoQTrackServerTest : public testing::Test {
 
   // Only a joining FETCH reads the session; standalone fetches can call
   // publisher_->fetch() directly.
-  folly::coro::Task<moxygen::Publisher::FetchResult> FetchAs(
+  folly::coro::movable_task<moxygen::Publisher::FetchResult> FetchAs(
       std::shared_ptr<moxygen::MoQSession> session,
       moxygen::Fetch fetch,
       std::shared_ptr<moxygen::FetchConsumer> consumer) {
@@ -1616,7 +1616,7 @@ class GroupRecorder {
   }
 
   // The generator runs on real time, so wait for its output, not the clock.
-  folly::coro::Task<void> waitForGroups(size_t count) {
+  folly::coro::movable_task<void> waitForGroups(size_t count) {
     if (state_->recorded.size() >= count) {
       co_return;
     }

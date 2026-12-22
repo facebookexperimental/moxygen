@@ -268,7 +268,7 @@ class MoQMp4Receiver {
                 std::move(verifier),
                 transportType)) {}
 
-  folly::coro::Task<bool> run(TrackNamespace ns) noexcept {
+  folly::coro::movable_task<bool> run(TrackNamespace ns) noexcept {
     bool success = true;
     try {
       auto alpns = getMoqtProtocols(FLAGS_versions, true);
@@ -405,7 +405,7 @@ class MoQMp4Receiver {
   // object. The two are issued sequentially (subscribe established first) so
   // the joining fetch never races ahead of the subscription it references.
   // Returns the parsed catalog document.
-  folly::coro::Task<std::optional<MediaCatalog>> fetchCatalog(
+  folly::coro::movable_task<std::optional<MediaCatalog>> fetchCatalog(
       TrackNamespace ns) {
     FullTrackName catFtn{std::move(ns), std::string(kCatalogTrackName)};
     auto catSub = SubscribeRequest::make(
@@ -455,7 +455,7 @@ class MoQMp4Receiver {
             catalogHandler_->bytes.size()));
   }
 
-  folly::coro::Task<void> waitForEnd() {
+  folly::coro::movable_task<void> waitForEnd() {
     for (const auto& dl : downloads_) {
       co_await dl->handler->baton;
     }

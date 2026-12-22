@@ -86,7 +86,7 @@ class MoQLaneManager : public std::enable_shared_from_this<MoQLaneManager> {
   MoQLaneManager& operator=(MoQLaneManager&&) = delete;
 
   // Called on the client session's executor, in its request context.
-  folly::coro::Task<Publisher::SubscribeResult> subscribe(
+  folly::coro::movable_task<Publisher::SubscribeResult> subscribe(
       SubscribeRequest request,
       std::shared_ptr<TrackConsumer> client,
       Role role,
@@ -94,7 +94,7 @@ class MoQLaneManager : public std::enable_shared_from_this<MoQLaneManager> {
 
   // Serves a joining FETCH on the virtual track from the lane its SUBSCRIBE_OK
   // came from.
-  folly::coro::Task<Publisher::FetchResult>
+  folly::coro::movable_task<Publisher::FetchResult>
   fetch(Fetch fetch, std::shared_ptr<FetchConsumer> client, Role role);
 
   // The policy's inputs changed: drops the pending switch and asks again.

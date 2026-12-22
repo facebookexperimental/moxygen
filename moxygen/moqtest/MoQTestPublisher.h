@@ -31,7 +31,7 @@ class MoQTestFetchHandle : public Publisher::FetchHandle {
   virtual void fetchCancel(
       ResetStreamErrorCode /*code*/ = ResetStreamErrorCode::CANCELLED) override;
   using RequestUpdateResult = folly::Expected<RequestOk, RequestError>;
-  virtual folly::coro::Task<RequestUpdateResult> requestUpdate(
+  virtual folly::coro::movable_task<RequestUpdateResult> requestUpdate(
       RequestUpdate reqUpdate) override;
 
  private:
@@ -90,19 +90,19 @@ class MoQTestPublisher : public Publisher,
 
   // Answers with what a SUBSCRIBE_OK for the track would carry, without
   // starting it.  A track that is not being generated has no largest location.
-  virtual folly::coro::Task<TrackStatusResult> trackStatus(
+  virtual folly::coro::movable_task<TrackStatusResult> trackStatus(
       TrackStatus trackStatus) override;
 
   // Subscribing Methods.  Subscribers to the same track share one forwarder
   // and one generator, so a late subscriber joins the track in progress.
-  virtual folly::coro::Task<SubscribeResult> subscribe(
+  virtual folly::coro::movable_task<SubscribeResult> subscribe(
       SubscribeRequest sub,
       std::shared_ptr<TrackConsumer> callback) override;
 
   // Emits the track according to the forwarding preference, then publishDone.
   // Shared by the SUBSCRIBE path and by callers that drive a server-initiated
   // PUBLISH.
-  folly::coro::Task<void> sendTrackData(
+  folly::coro::movable_task<void> sendTrackData(
       MoQTestParameters params,
       RequestID requestID,
       std::shared_ptr<TrackConsumer> callback,
@@ -113,46 +113,46 @@ class MoQTestPublisher : public Publisher,
   // a caller that must act after the peer has accepted the PUBLISH -- such as
   // sending the SUBSCRIBE_TRACKS that triggers the unpause -- can do so in
   // between. No prior PUBLISH_NAMESPACE is required. Throws on failure.
-  folly::coro::Task<folly::coro::Task<void>> startPublishTrack(
+  folly::coro::movable_task<folly::coro::movable_task<void>> startPublishTrack(
       const std::shared_ptr<MoQSession>& session,
       FullTrackName ftn,
       MoQTestParameters params,
       RequestID requestID);
 
   // startPublishTrack for callers with nothing to do in between.
-  folly::coro::Task<void> publishTrack(
+  folly::coro::movable_task<void> publishTrack(
       const std::shared_ptr<MoQSession>& session,
       FullTrackName ftn,
       MoQTestParameters params,
       RequestID requestID);
 
-  folly::coro::Task<void> sendOneSubgroupPerGroup(
+  folly::coro::movable_task<void> sendOneSubgroupPerGroup(
       MoQTestParameters params,
       std::shared_ptr<TrackConsumer> callback,
       TrackTiming timing);
 
-  folly::coro::Task<void> sendOneSubgroupPerObject(
+  folly::coro::movable_task<void> sendOneSubgroupPerObject(
       MoQTestParameters params,
       std::shared_ptr<TrackConsumer> callback,
       TrackTiming timing);
 
-  folly::coro::Task<void> sendTwoSubgroupsPerGroup(
+  folly::coro::movable_task<void> sendTwoSubgroupsPerGroup(
       MoQTestParameters params,
       std::shared_ptr<TrackConsumer> callback,
       TrackTiming timing);
 
-  folly::coro::Task<void> sendDatagram(
+  folly::coro::movable_task<void> sendDatagram(
       RequestID requestID,
       MoQTestParameters params,
       std::shared_ptr<TrackConsumer> callback,
       TrackTiming timing);
 
   // Fetching Methods
-  virtual folly::coro::Task<FetchResult> fetch(
+  virtual folly::coro::movable_task<FetchResult> fetch(
       Fetch fetch,
       std::shared_ptr<FetchConsumer> fetchCallback) override;
 
-  folly::coro::Task<void> onFetch(
+  folly::coro::movable_task<void> onFetch(
       MoQTestParameters params,
       MoQTestFetchWindow window,
       std::shared_ptr<FetchConsumer> callback,
@@ -161,7 +161,7 @@ class MoQTestPublisher : public Publisher,
   // Emits every object the window covers and then ends the fetch.  The
   // subgroup each object lands on follows the track's fetch forwarding
   // preference; see fetchSubgroupID.
-  folly::coro::Task<void> fetchObjects(
+  folly::coro::movable_task<void> fetchObjects(
       MoQTestParameters params,
       std::shared_ptr<FetchConsumer> callback,
       MoQTestFetchWindow window,
@@ -222,7 +222,7 @@ class MoQTestPublisher : public Publisher,
   };
 
   // Second phase of startPublishTrack.
-  folly::coro::Task<void> streamPublishedTrack(
+  folly::coro::movable_task<void> streamPublishedTrack(
       std::shared_ptr<PublishedTrack> published,
       std::shared_ptr<MoQForwarder> forwarder,
       MoQTestParameters params,
@@ -239,7 +239,7 @@ class MoQTestPublisher : public Publisher,
 
   // Runs onFetch and drops the fetch's cancellation source from
   // activeFetches_ however it ends.
-  folly::coro::Task<void> runFetch(
+  folly::coro::movable_task<void> runFetch(
       std::shared_ptr<folly::CancellationSource> cancelSource,
       MoQTestParameters params,
       MoQTestFetchWindow window,
@@ -275,7 +275,7 @@ class MoQTestPublisher : public Publisher,
         std::vector<Extension>& extensions,
         AbsoluteLocation location);
 
-    folly::coro::Task<void> awaitNextObject();
+    folly::coro::movable_task<void> awaitNextObject();
 
    private:
     std::chrono::nanoseconds period_;
@@ -307,7 +307,7 @@ class MoQTestPublisher : public Publisher,
       const TrackTiming& timing);
 
   // Generates the track and retires it from tracks_ however it ends.
-  folly::coro::Task<void> runTrack(
+  folly::coro::movable_task<void> runTrack(
       FullTrackName ftn,
       std::shared_ptr<MoQForwarder> forwarder,
       MoQTestParameters params,

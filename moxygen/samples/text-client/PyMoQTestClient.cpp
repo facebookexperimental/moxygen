@@ -276,7 +276,7 @@ class PyMoQSubscriber : public Subscriber,
     return publishResponse;
   }
 
-  folly::coro::Task<int> run(SubscribeRequest sub) noexcept {
+  folly::coro::movable_task<int> run(SubscribeRequest sub) noexcept {
     try {
       std::vector<std::string> alpns =
           getDefaultMoqtProtocols(!options_.useLegacySetup);

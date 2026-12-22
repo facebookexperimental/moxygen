@@ -27,7 +27,7 @@ class RequestUpdateGoawayTest : public MoQSessionTest {
     std::shared_ptr<TrackConsumer> serverConsumer;
   };
 
-  folly::coro::Task<OpenSubscription> openSubscription() {
+  folly::coro::movable_task<OpenSubscription> openSubscription() {
     co_await setupMoQSession();
 
     OpenSubscription subscription;
@@ -63,7 +63,7 @@ class RequestUpdateGoawayTest : public MoQSessionTest {
     return keepAliveConsumer;
   }
 
-  folly::coro::Task<std::shared_ptr<Publisher::SubscriptionHandle>>
+  folly::coro::movable_task<std::shared_ptr<Publisher::SubscriptionHandle>>
   openServerSubscriptionToKeepDrainOpen() {
     expectSubscribe(
         [](auto sub, auto /* pub */) -> TaskSubscribeResult {
@@ -85,7 +85,7 @@ class RequestUpdateGoawayTest : public MoQSessionTest {
     std::shared_ptr<MockTrackConsumer> serverConsumer;
   };
 
-  folly::coro::Task<OpenPublish> openClientPublish() {
+  folly::coro::movable_task<OpenPublish> openClientPublish() {
     co_await setupMoQSessionForPublish(initialMaxRequestID_);
 
     OpenPublish publish;
@@ -123,7 +123,7 @@ class RequestUpdateGoawayTest : public MoQSessionTest {
     co_return publish;
   }
 
-  folly::coro::Task<void> sendGoawayToClient() {
+  folly::coro::movable_task<void> sendGoawayToClient() {
     folly::coro::Baton goawayReceived;
     EXPECT_CALL(*clientPublisher, goaway(_))
         .WillOnce([&goawayReceived](const Goaway&) { goawayReceived.post(); });
@@ -768,7 +768,7 @@ CO_TEST_P_X(Draft18Test, SubscribeRequestUpdatePriorityTransitions) {
 
   const auto majorVersion = getDraftMajorVersion(getServerSelectedVersion());
   auto sendUpdate =
-      [&](std::optional<uint8_t> priority) -> folly::coro::Task<void> {
+      [&](std::optional<uint8_t> priority) -> folly::coro::movable_task<void> {
     RequestUpdate update;
     update.priority = priority;
     update.forward = true;
@@ -810,7 +810,7 @@ namespace {
 constexpr int kNumCoalescedUpdates = 3;
 
 template <typename HandleT>
-folly::coro::Task<void> fireCoalescedUpdates(
+folly::coro::movable_task<void> fireCoalescedUpdates(
     folly::Executor* executor,
     const std::shared_ptr<HandleT>& handle,
     uint64_t majorVersion,
@@ -820,7 +820,8 @@ folly::coro::Task<void> fireCoalescedUpdates(
         kNumCoalescedUpdates>& results) {
   for (int i = 0; i < kNumCoalescedUpdates; ++i) {
     folly::coro::co_withExecutor(
-        executor, folly::coro::co_invoke([&, i]() -> folly::coro::Task<void> {
+        executor,
+        folly::coro::co_invoke([&, i]() -> folly::coro::movable_task<void> {
           RequestUpdate update;
           // Distinct priority per update; the last fired has the highest
           // requestID, so it is the newest.
@@ -963,7 +964,7 @@ CO_TEST_P_X(Draft18Test, SubscribeRequestUpdateCoalescesCumulatively) {
     folly::coro::co_withExecutor(
         MoQExecutor_.get(),
         folly::coro::co_invoke(
-            [&, i, forward, priority]() -> folly::coro::Task<void> {
+            [&, i, forward, priority]() -> folly::coro::movable_task<void> {
               RequestUpdate update;
               update.priority = priority;
               update.forward = forward;
@@ -1041,15 +1042,16 @@ CO_TEST_P_X(
   auto fire = [&](int i, uint8_t priority) {
     folly::coro::co_withExecutor(
         MoQExecutor_.get(),
-        folly::coro::co_invoke([&, i, priority]() -> folly::coro::Task<void> {
-          RequestUpdate update;
-          update.priority = priority;
-          update.forward = true;
-          update.params.setMajorVersion(majorVersion);
-          results[i] =
-              co_await subscribeHandler->requestUpdate(std::move(update));
-          updateDone[i].post();
-        }))
+        folly::coro::co_invoke(
+            [&, i, priority]() -> folly::coro::movable_task<void> {
+              RequestUpdate update;
+              update.priority = priority;
+              update.forward = true;
+              update.params.setMajorVersion(majorVersion);
+              results[i] =
+                  co_await subscribeHandler->requestUpdate(std::move(update));
+              updateDone[i].post();
+            }))
         .start();
   };
   fire(0, kDefaultPriority + 1);
@@ -1408,8 +1410,8 @@ class BlockingRequestUpdateHandle : public MockSubscriptionHandle {
  public:
   using MockSubscriptionHandle::MockSubscriptionHandle;
 
-  folly::coro::Task<folly::Expected<RequestOk, RequestError>> requestUpdate(
-      RequestUpdate update) override {
+  folly::coro::movable_task<folly::Expected<RequestOk, RequestError>>
+  requestUpdate(RequestUpdate update) override {
     const int index = nextInvocation_++;
     requestUpdateCalled(update);
     invoked[index].post();
@@ -1616,13 +1618,14 @@ CO_TEST_P_X(Draft18Test, LaterResumeSupersedesInFlightPause) {
   auto fire = [&](int i, bool paused) {
     folly::coro::co_withExecutor(
         MoQExecutor_.get(),
-        folly::coro::co_invoke([&, i, paused]() -> folly::coro::Task<void> {
-          RequestUpdate update;
-          update.forward = !paused;
-          update.params.setMajorVersion(majorVersion);
-          co_await subscribeHandle->requestUpdate(std::move(update));
-          done[i].post();
-        }))
+        folly::coro::co_invoke(
+            [&, i, paused]() -> folly::coro::movable_task<void> {
+              RequestUpdate update;
+              update.forward = !paused;
+              update.params.setMajorVersion(majorVersion);
+              co_await subscribeHandle->requestUpdate(std::move(update));
+              done[i].post();
+            }))
         .start();
   };
 
@@ -1708,15 +1711,16 @@ CO_TEST_P_X(Draft18Test, SubscribeRequestUpdateInFlightDoesNotFlushLaterBurst) {
   auto fire = [&](int i, uint8_t priority) {
     folly::coro::co_withExecutor(
         MoQExecutor_.get(),
-        folly::coro::co_invoke([&, i, priority]() -> folly::coro::Task<void> {
-          RequestUpdate update;
-          update.priority = priority;
-          update.forward = true;
-          update.params.setMajorVersion(majorVersion);
-          results[i] =
-              co_await subscribeHandler->requestUpdate(std::move(update));
-          done[i].post();
-        }))
+        folly::coro::co_invoke(
+            [&, i, priority]() -> folly::coro::movable_task<void> {
+              RequestUpdate update;
+              update.priority = priority;
+              update.forward = true;
+              update.params.setMajorVersion(majorVersion);
+              results[i] =
+                  co_await subscribeHandler->requestUpdate(std::move(update));
+              done[i].post();
+            }))
         .start();
   };
 
@@ -1796,7 +1800,7 @@ CO_TEST_P_X(Draft18Test, SubscribeRequestUpdateFailsOnPeerStopSending) {
   folly::coro::Baton updateDone;
   folly::coro::co_withExecutor(
       MoQExecutor_.get(),
-      folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+      folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
         RequestUpdate update;
         update.priority = kDefaultPriority + 1;
         update.forward = true;
@@ -1882,7 +1886,7 @@ CO_TEST_P_X(Draft18Test, PublishRequestUpdateFailsOnPeerStopSending) {
   folly::coro::Baton updateDone;
   folly::coro::co_withExecutor(
       MoQExecutor_.get(),
-      folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+      folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
         updateResult = co_await serverHandle->requestUpdate(
             SubscribeUpdate{
                 RequestID(0),
@@ -2315,8 +2319,8 @@ class EndingRequestUpdateHandle : public MockSubscriptionHandle {
  public:
   using MockSubscriptionHandle::MockSubscriptionHandle;
 
-  folly::coro::Task<folly::Expected<RequestOk, RequestError>> requestUpdate(
-      RequestUpdate update) override {
+  folly::coro::movable_task<folly::Expected<RequestOk, RequestError>>
+  requestUpdate(RequestUpdate update) override {
     requestUpdateCalled(update);
     if (auto trackConsumer = consumer.lock()) {
       trackConsumer->publishDone(std::move(done));
@@ -2508,8 +2512,8 @@ class SuspendingFetchHandle : public MockFetchHandle {
  public:
   using MockFetchHandle::MockFetchHandle;
 
-  folly::coro::Task<folly::Expected<RequestOk, RequestError>> requestUpdate(
-      RequestUpdate update) override {
+  folly::coro::movable_task<folly::Expected<RequestOk, RequestError>>
+  requestUpdate(RequestUpdate update) override {
     co_await baton_;
     co_return RequestOk{.requestID = update.requestID};
   }
@@ -2525,8 +2529,8 @@ class BlockingFetchRequestUpdateHandle : public MockFetchHandle {
  public:
   using MockFetchHandle::MockFetchHandle;
 
-  folly::coro::Task<folly::Expected<RequestOk, RequestError>> requestUpdate(
-      RequestUpdate update) override {
+  folly::coro::movable_task<folly::Expected<RequestOk, RequestError>>
+  requestUpdate(RequestUpdate update) override {
     const int index = nextInvocation_++;
     requestUpdateCalled(update);
     invoked[index].post();
@@ -2549,8 +2553,8 @@ class OutOfOrderFetchRequestUpdateHandle : public MockFetchHandle {
  public:
   using MockFetchHandle::MockFetchHandle;
 
-  folly::coro::Task<folly::Expected<RequestOk, RequestError>> requestUpdate(
-      RequestUpdate update) override {
+  folly::coro::movable_task<folly::Expected<RequestOk, RequestError>>
+  requestUpdate(RequestUpdate update) override {
     const int index = nextInvocation_++;
     requestUpdateCalled(update);
     invoked[index].post();
@@ -2926,7 +2930,8 @@ CO_TEST_P_X(Draft18Test, SubscribeNamespaceRequestUpdateFailureClosesBidi) {
   EXPECT_CALL(*serverPublisher, subscribeNamespace(_, _))
       .WillOnce(
           [&](auto subNs, auto /*handler*/)
-              -> folly::coro::Task<Publisher::SubscribeNamespaceResult> {
+              -> folly::coro::movable_task<
+                  Publisher::SubscribeNamespaceResult> {
             serverRequestID = subNs.requestID;
             serverHandle = std::make_shared<MockSubscribeNamespaceHandle>(
                 SubscribeNamespaceOk(
@@ -2994,7 +2999,8 @@ CO_TEST_P_X(Draft18Test, SubscribeNamespaceRequestUpdatePrefixRoundTrip) {
   EXPECT_CALL(*serverPublisher, subscribeNamespace(_, _))
       .WillOnce(
           [&](auto subNs, auto /*handler*/)
-              -> folly::coro::Task<Publisher::SubscribeNamespaceResult> {
+              -> folly::coro::movable_task<
+                  Publisher::SubscribeNamespaceResult> {
             serverRequestID = subNs.requestID;
             serverHandle = std::make_shared<MockSubscribeNamespaceHandle>(
                 SubscribeNamespaceOk(
@@ -3071,7 +3077,8 @@ CO_TEST_P_X(PreDraft18Test, SubscribeNamespaceRequestUpdateRoundTrip) {
   EXPECT_CALL(*serverPublisher, subscribeNamespace(_, _))
       .WillOnce(
           [&](auto subNs, auto /*handler*/)
-              -> folly::coro::Task<Publisher::SubscribeNamespaceResult> {
+              -> folly::coro::movable_task<
+                  Publisher::SubscribeNamespaceResult> {
             serverRequestID = subNs.requestID;
             serverHandle = std::make_shared<MockSubscribeNamespaceHandle>(
                 SubscribeNamespaceOk(
@@ -3123,7 +3130,8 @@ CO_TEST_P_X(
   EXPECT_CALL(*serverPublisher, subscribeNamespace(_, _))
       .WillOnce(
           [&](auto subNs, auto /*handler*/)
-              -> folly::coro::Task<Publisher::SubscribeNamespaceResult> {
+              -> folly::coro::movable_task<
+                  Publisher::SubscribeNamespaceResult> {
             serverRequestID = subNs.requestID;
             serverHandle = std::make_shared<MockSubscribeNamespaceHandle>(
                 SubscribeNamespaceOk(
@@ -3181,7 +3189,8 @@ CO_TEST_P_X(
   EXPECT_CALL(*serverPublisher, subscribeNamespace(_, _))
       .WillOnce(
           [&](auto subNs, auto /*handler*/)
-              -> folly::coro::Task<Publisher::SubscribeNamespaceResult> {
+              -> folly::coro::movable_task<
+                  Publisher::SubscribeNamespaceResult> {
             co_return std::make_shared<MockSubscribeNamespaceHandle>(
                 SubscribeNamespaceOk(
                     {.requestID = subNs.requestID,
@@ -3212,7 +3221,7 @@ CO_TEST_P_X(
   folly::coro::Baton done;
   folly::coro::co_withExecutor(
       MoQExecutor_.get(),
-      folly::coro::co_invoke([&]() -> folly::coro::Task<void> {
+      folly::coro::co_invoke([&]() -> folly::coro::movable_task<void> {
         RequestUpdate update;
         update.params.setMajorVersion(getDraftMajorVersion(kVersionDraft18));
         update.params.insertParam(
@@ -3254,7 +3263,8 @@ CO_TEST_P_X(
   EXPECT_CALL(*serverPublisher, subscribeNamespace(_, _))
       .WillOnce(
           [&](auto subNs, auto /*handler*/)
-              -> folly::coro::Task<Publisher::SubscribeNamespaceResult> {
+              -> folly::coro::movable_task<
+                  Publisher::SubscribeNamespaceResult> {
             co_return std::make_shared<MockSubscribeNamespaceHandle>(
                 SubscribeNamespaceOk(
                     {.requestID = subNs.requestID,
@@ -3306,7 +3316,7 @@ CO_TEST_P_X(Draft18Test, PublishNamespaceRequestUpdateFailureClosesBidi) {
   EXPECT_CALL(*serverSubscriber, publishNamespace(_, _))
       .WillOnce(
           [&](auto pubNs, auto /*cb*/)
-              -> folly::coro::Task<Subscriber::PublishNamespaceResult> {
+              -> folly::coro::movable_task<Subscriber::PublishNamespaceResult> {
             serverRequestID = pubNs.requestID;
             serverHandle =
                 std::make_shared<MockPublishNamespaceHandle>(PublishNamespaceOk(
@@ -3371,7 +3381,7 @@ CO_TEST_P_X(Draft18Test, SubscribeTracksRequestUpdatePrefixRoundTrip) {
   EXPECT_CALL(*serverPublisher, subscribeTracks(_, _))
       .WillOnce(
           [&](auto subTracks, auto /*tracksPublishHandle*/)
-              -> folly::coro::Task<Publisher::SubscribeTracksResult> {
+              -> folly::coro::movable_task<Publisher::SubscribeTracksResult> {
             serverRequestID = subTracks.requestID;
             serverHandle =
                 std::make_shared<MockSubscribeTracksHandle>(SubscribeTracksOk(
@@ -3443,7 +3453,7 @@ CO_TEST_P_X(Draft18Test, SubscribeTracksRequestUpdateForwardRoundTrip) {
   EXPECT_CALL(*serverPublisher, subscribeTracks(_, _))
       .WillOnce(
           [&](auto subTracks, auto /*tracksPublishHandle*/)
-              -> folly::coro::Task<Publisher::SubscribeTracksResult> {
+              -> folly::coro::movable_task<Publisher::SubscribeTracksResult> {
             serverRequestID = subTracks.requestID;
             serverHandle =
                 std::make_shared<MockSubscribeTracksHandle>(SubscribeTracksOk(
@@ -3495,7 +3505,7 @@ CO_TEST_P_X(Draft18Test, SubscribeTracksRequestUpdateFailureClosesBidi) {
   EXPECT_CALL(*serverPublisher, subscribeTracks(_, _))
       .WillOnce(
           [&](auto subTracks, auto /*tracksPublishHandle*/)
-              -> folly::coro::Task<Publisher::SubscribeTracksResult> {
+              -> folly::coro::movable_task<Publisher::SubscribeTracksResult> {
             serverRequestID = subTracks.requestID;
             serverHandle =
                 std::make_shared<MockSubscribeTracksHandle>(SubscribeTracksOk(
@@ -3552,7 +3562,8 @@ CO_TEST_P_X(PreDraft18Test, SubscribeNamespaceRequestUpdateNormalizesErrorID) {
   EXPECT_CALL(*serverPublisher, subscribeNamespace(_, _))
       .WillOnce(
           [&](auto subAnn, auto /*handler*/)
-              -> folly::coro::Task<Publisher::SubscribeNamespaceResult> {
+              -> folly::coro::movable_task<
+                  Publisher::SubscribeNamespaceResult> {
             serverHandle = std::make_shared<MockSubscribeNamespaceHandle>(
                 SubscribeNamespaceOk(
                     {.requestID = subAnn.requestID,
@@ -3774,7 +3785,7 @@ class Draft22UpdateFillOrderTest : public Draft22Test {
 
   // Subscribes, refuses the SUBSCRIBE's own fill, then serves a REQUEST_UPDATE
   // fill whose objects are published in `publishedGroups` order.
-  folly::coro::Task<void> runUpdateFill(
+  folly::coro::movable_task<void> runUpdateFill(
       std::optional<GroupOrder> requestedOrder,
       std::optional<GroupOrder> updateFillOrder,
       std::vector<uint64_t> publishedGroups) {
@@ -4090,7 +4101,7 @@ namespace {
 // Sends two REQUEST_UPDATEs back to back, so that both are queued before either
 // is applied, with a priority that tells them apart. Returns the request ID
 // from each REQUEST_OK.
-folly::coro::Task<std::pair<RequestID, RequestID>> fireFillUpdatePair(
+folly::coro::movable_task<std::pair<RequestID, RequestID>> fireFillUpdatePair(
     folly::Executor* executor,
     const std::shared_ptr<Publisher::SubscriptionHandle>& handle,
     uint64_t majorVersion,
@@ -4103,7 +4114,8 @@ folly::coro::Task<std::pair<RequestID, RequestID>> fireFillUpdatePair(
       std::move(firstFill), std::move(secondFill)};
   for (int i = 0; i < 2; ++i) {
     folly::coro::co_withExecutor(
-        executor, folly::coro::co_invoke([&, i]() -> folly::coro::Task<void> {
+        executor,
+        folly::coro::co_invoke([&, i]() -> folly::coro::movable_task<void> {
           RequestUpdate update;
           update.forward = true;
           update.priority = static_cast<uint8_t>(kDefaultPriority + i);
@@ -4146,7 +4158,7 @@ class Draft22FillCoalesceTest : public Draft22Test {
 
   // Subscribes and runs a two-update burst, recording the request IDs the
   // publisher opened fills for alongside the IDs of the two updates.
-  folly::coro::Task<void> runFillBurst(
+  folly::coro::movable_task<void> runFillBurst(
       std::optional<FillParameters> firstFill,
       std::optional<FillParameters> secondFill,
       size_t expectedFills) {
@@ -4240,7 +4252,7 @@ class Draft22FillCoalesceTest : public Draft22Test {
   }
 
   // Closes any fill left open, then ends the subscription.
-  folly::coro::Task<void> finishBurst() {
+  folly::coro::movable_task<void> finishBurst() {
     if (heldFill_) {
       heldFill_->endOfFetch();
       heldFill_.reset();

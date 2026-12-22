@@ -39,7 +39,7 @@ class ReplayWriter {
         config_(config),
         token_(std::move(token)) {}
 
-  folly::coro::Task<WriteOutcome> write(WriteAttempt attempt) {
+  folly::coro::movable_task<WriteOutcome> write(WriteAttempt attempt) {
     if (token_.isCancellationRequested()) {
       co_return WriteOutcome::Cancelled;
     }
@@ -60,7 +60,7 @@ class ReplayWriter {
   }
 
  private:
-  folly::coro::Task<WriteOutcome> awaitReadiness() {
+  folly::coro::movable_task<WriteOutcome> awaitReadiness() {
     auto ready = consumer_->awaitReadyToConsume();
     if (ready.hasError()) {
       co_return ready.error().code == MoQPublishError::CANCELLED
@@ -96,7 +96,7 @@ class ReplayWriter {
   folly::CancellationToken token_;
 };
 
-folly::coro::Task<WriteOutcome> writeEntry(
+folly::coro::movable_task<WriteOutcome> writeEntry(
     ReplayWriter& writer,
     std::shared_ptr<FetchConsumer> consumer,
     MoQReplayPlan::Entry entry) {
@@ -130,7 +130,7 @@ folly::coro::Task<WriteOutcome> writeEntry(
   });
 }
 
-folly::coro::Task<MoQGroupCache::Coverage> waitForCoverage(
+folly::coro::movable_task<MoQGroupCache::Coverage> waitForCoverage(
     std::shared_ptr<MoQGroupCache> cache,
     AbsoluteLocation start,
     AbsoluteLocation end) {
@@ -151,7 +151,8 @@ folly::coro::Task<MoQGroupCache::Coverage> waitForCoverage(
 
 } // namespace
 
-folly::coro::Task<void> awaitCacheChange(std::shared_ptr<MoQGroupCache> cache) {
+folly::coro::movable_task<void> awaitCacheChange(
+    std::shared_ptr<MoQGroupCache> cache) {
   auto changed = std::make_shared<TimedBaton>();
   const auto waiter = cache->addWaiter([changed] { changed->signal(); });
   SCOPE_EXIT {
@@ -160,7 +161,7 @@ folly::coro::Task<void> awaitCacheChange(std::shared_ptr<MoQGroupCache> cache) {
   co_await changed->wait();
 }
 
-folly::coro::Task<MoQGroupCache::Coverage> awaitCacheCoverage(
+folly::coro::movable_task<MoQGroupCache::Coverage> awaitCacheCoverage(
     std::shared_ptr<MoQGroupCache> cache,
     AbsoluteLocation start,
     AbsoluteLocation end,
@@ -175,7 +176,7 @@ folly::coro::Task<MoQGroupCache::Coverage> awaitCacheCoverage(
   co_return cache->inspect(start, end);
 }
 
-folly::coro::Task<MoQReplayOutcome> runReplay(
+folly::coro::movable_task<MoQReplayOutcome> runReplay(
     MoQReplayPlan plan,
     std::shared_ptr<FetchConsumer> consumer,
     MoQReplayConfig config) {
@@ -225,7 +226,7 @@ folly::coro::Task<MoQReplayOutcome> runReplay(
   co_return MoQReplayOutcome::Failed;
 }
 
-folly::coro::Task<Publisher::FetchHandle::RequestUpdateResult>
+folly::coro::movable_task<Publisher::FetchHandle::RequestUpdateResult>
 MoQLocalFetchHandle::requestUpdate(RequestUpdate requestUpdate) {
   co_return folly::makeUnexpected(
       RequestError{
