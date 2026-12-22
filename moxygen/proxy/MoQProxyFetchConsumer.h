@@ -54,7 +54,8 @@ class MoQProxyFetchConsumer final : public FetchConsumer {
       Payload payload,
       Extensions extensions,
       bool finFetch,
-      bool forwardingPreferenceIsDatagram) override {
+      bool forwardingPreferenceIsDatagram,
+      std::optional<uint8_t> priority = std::nullopt) override {
     if (!consumer_) {
       return detached();
     }
@@ -67,7 +68,8 @@ class MoQProxyFetchConsumer final : public FetchConsumer {
         std::move(payload),
         std::move(extensions),
         finFetch,
-        forwardingPreferenceIsDatagram);
+        forwardingPreferenceIsDatagram,
+        priority);
   }
 
   void checkpoint() override {
@@ -82,7 +84,8 @@ class MoQProxyFetchConsumer final : public FetchConsumer {
       uint64_t objectID,
       uint64_t length,
       Payload initialPayload,
-      Extensions extensions) override {
+      Extensions extensions,
+      std::optional<uint8_t> priority = std::nullopt) override {
     if (!consumer_) {
       return detached();
     }
@@ -94,7 +97,8 @@ class MoQProxyFetchConsumer final : public FetchConsumer {
         objectID,
         length,
         std::move(initialPayload),
-        std::move(extensions));
+        std::move(extensions),
+        priority);
   }
 
   folly::Expected<ObjectPublishStatus, MoQPublishError> objectPayload(

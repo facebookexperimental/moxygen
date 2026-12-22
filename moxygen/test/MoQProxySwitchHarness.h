@@ -403,14 +403,16 @@ class CheckingFetch : public FetchConsumer {
       Payload payload,
       Extensions extensions,
       bool finFetch,
-      bool forwardingPreferenceIsDatagram) override;
+      bool forwardingPreferenceIsDatagram,
+      std::optional<uint8_t> priority = std::nullopt) override;
   folly::Expected<folly::Unit, MoQPublishError> beginObject(
       uint64_t groupID,
       uint64_t subgroupID,
       uint64_t objectID,
       uint64_t length,
       Payload initialPayload,
-      Extensions extensions) override;
+      Extensions extensions,
+      std::optional<uint8_t> priority = std::nullopt) override;
   folly::Expected<ObjectPublishStatus, MoQPublishError> objectPayload(
       Payload payload,
       bool finSubgroup) override;

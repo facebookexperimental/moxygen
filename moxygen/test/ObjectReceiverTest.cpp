@@ -50,7 +50,8 @@ class CountingFillConsumer : public FetchConsumer {
       Payload,
       Extensions = noExtensions(),
       bool finFetch = false,
-      bool = false) override {
+      bool = false,
+      std::optional<uint8_t> = std::nullopt) override {
     ++objects;
     if (finFetch) {
       ++terminals;
@@ -64,7 +65,8 @@ class CountingFillConsumer : public FetchConsumer {
       uint64_t,
       uint64_t,
       Payload,
-      Extensions = noExtensions()) override {
+      Extensions = noExtensions(),
+      std::optional<uint8_t> = std::nullopt) override {
     return folly::unit;
   }
 

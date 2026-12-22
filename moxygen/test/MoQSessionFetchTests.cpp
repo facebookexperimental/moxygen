@@ -123,36 +123,47 @@ CO_TEST_P_X(MoQSessionTest, Fetch) {
   clientSession_->close(SessionCloseErrorCode::NO_ERROR);
 }
 
-// Per spec, a FETCH object carries its own publisher priority. The cache does
-// not store that yet, so this expects the default until it does.
-CO_TEST_P_X(MoQSessionTest, FetchObjectsCarryDefaultPublisherPriority) {
-  auto clientLogger =
-      std::make_shared<FetchPriorityLogger>(VantagePoint::CLIENT);
-  clientSession_->setLogger(clientLogger);
+// A FETCH object carries the priority it was published with, and the
+// subscriber's FetchConsumer receives it. An object published without one goes
+// at the publisher's priority, the default for a standalone FETCH.
+CO_TEST_P_X(MoQSessionTest, FetchObjectsCarryTheirOwnPriority) {
   co_await setupMoQSession();
-  expectFetch([](Fetch fetch, auto fetchPub) -> TaskFetchResult {
-    fetchPub->object(
-        0,
-        0,
-        0,
-        moxygen::test::makeBuf(100),
-        noExtensions(),
-        /*finFetch=*/true);
+  std::shared_ptr<FetchConsumer> fetchPub;
+  expectFetch([&fetchPub](Fetch fetch, auto pub) -> TaskFetchResult {
+    fetchPub = pub;
+    pub->object(
+        0, 0, 0, makeBuf(10), noExtensions(), false, false, /*priority=*/5);
+    pub->object(
+        0, 0, 1, makeBuf(10), noExtensions(), false, false, /*priority=*/5);
+    pub->object(0, 0, 2, makeBuf(10));
+    pub->beginObject(0, 0, 3, 10, makeBuf(5), noExtensions(), /*priority=*/9);
     co_return makeFetchOkResult(fetch, AbsoluteLocation{100, 100});
   });
-  folly::coro::Baton baton;
-  EXPECT_CALL(*fetchCallback_, object(0, 0, 0, _, _, true, _)).WillOnce([&] {
-    baton.post();
+  EXPECT_CALL(*fetchCallback_, object(0, 0, _, _, _, false, _))
+      .Times(3)
+      .WillRepeatedly(testing::Return(folly::unit));
+  folly::coro::Baton begun;
+  EXPECT_CALL(*fetchCallback_, beginObject(0, 0, 3, 10, _, _)).WillOnce([&] {
+    begun.post();
     return folly::unit;
   });
   expectFetchSuccess();
   auto res =
-      co_await clientSession_->fetch(getFetch({0, 0}, {0, 1}), fetchCallback_);
+      co_await clientSession_->fetch(getFetch({0, 0}, {0, 4}), fetchCallback_);
   EXPECT_FALSE(res.hasError());
-  co_await baton;
+  co_await begun;
+  folly::coro::Baton done;
+  EXPECT_CALL(*fetchCallback_, objectPayload(_, false))
+      .WillOnce(testing::Return(ObjectPublishStatus::DONE));
+  EXPECT_CALL(*fetchCallback_, endOfFetch()).WillOnce([&] {
+    done.post();
+    return folly::unit;
+  });
+  fetchPub->objectPayload(makeBuf(5), /*finSubgroup=*/true);
+  co_await done;
   EXPECT_EQ(
-      clientLogger->priorities,
-      std::vector<std::optional<uint8_t>>{kDefaultPriority});
+      fetchCallback_->priorities,
+      (std::vector<std::optional<uint8_t>>{5, 5, kDefaultPriority, 9}));
   clientSession_->close(SessionCloseErrorCode::NO_ERROR);
 }
 

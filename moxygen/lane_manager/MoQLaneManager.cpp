@@ -594,7 +594,8 @@ class InitFetchConsumer : public FetchConsumer {
       Payload payload,
       Extensions extensions,
       bool finFetch,
-      bool forwardingPreferenceIsDatagram) override {
+      bool forwardingPreferenceIsDatagram,
+      std::optional<uint8_t> priority) override {
     prependInit(payload, init_);
     if (describeLanes_) {
       stripLaneExtensions(extensions);
@@ -606,7 +607,8 @@ class InitFetchConsumer : public FetchConsumer {
         std::move(payload),
         std::move(extensions),
         finFetch,
-        forwardingPreferenceIsDatagram);
+        forwardingPreferenceIsDatagram,
+        priority);
   }
   void checkpoint() override {
     downstream_->checkpoint();
@@ -617,7 +619,8 @@ class InitFetchConsumer : public FetchConsumer {
       uint64_t objectID,
       uint64_t length,
       Payload initialPayload,
-      Extensions extensions) override {
+      Extensions extensions,
+      std::optional<uint8_t> priority) override {
     const auto prefixedLength = length + prependInit(initialPayload, init_);
     if (prefixedLength < length) {
       return folly::makeUnexpected(
@@ -634,7 +637,8 @@ class InitFetchConsumer : public FetchConsumer {
         objectID,
         prefixedLength,
         std::move(initialPayload),
-        std::move(extensions));
+        std::move(extensions),
+        priority);
   }
   folly::Expected<ObjectPublishStatus, MoQPublishError> objectPayload(
       Payload payload,

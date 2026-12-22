@@ -134,6 +134,7 @@ class MoQGroupCache {
     Extensions extensions;
     bool datagram;
     bool updateSubgroupProgress{true};
+    std::optional<uint8_t> priority{std::nullopt};
   };
 
   bool admitGroup(uint64_t group);

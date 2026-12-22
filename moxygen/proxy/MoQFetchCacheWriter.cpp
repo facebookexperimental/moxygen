@@ -526,7 +526,8 @@ folly::Expected<folly::Unit, MoQPublishError> MoQFetchCacheTee::object(
     Payload payload,
     Extensions extensions,
     bool finFetch,
-    bool forwardingPreferenceIsDatagram) {
+    bool forwardingPreferenceIsDatagram,
+    std::optional<uint8_t> priority) {
   if (!beforeForward(true)) {
     return folly::makeUnexpected(inactiveError());
   }
@@ -538,7 +539,8 @@ folly::Expected<folly::Unit, MoQPublishError> MoQFetchCacheTee::object(
         payload ? payload->clone() : nullptr,
         extensions,
         finFetch,
-        forwardingPreferenceIsDatagram));
+        forwardingPreferenceIsDatagram,
+        priority));
   }
   auto result = consumer_->object(
       groupID,
@@ -547,7 +549,8 @@ folly::Expected<folly::Unit, MoQPublishError> MoQFetchCacheTee::object(
       std::move(payload),
       std::move(extensions),
       finFetch,
-      forwardingPreferenceIsDatagram);
+      forwardingPreferenceIsDatagram,
+      priority);
   if (finFetch) {
     finish();
   }
@@ -566,7 +569,8 @@ folly::Expected<folly::Unit, MoQPublishError> MoQFetchCacheTee::beginObject(
     uint64_t objectID,
     uint64_t length,
     Payload initialPayload,
-    Extensions extensions) {
+    Extensions extensions,
+    std::optional<uint8_t> priority) {
   if (!beforeForward(true)) {
     return folly::makeUnexpected(inactiveError());
   }
@@ -577,7 +581,8 @@ folly::Expected<folly::Unit, MoQPublishError> MoQFetchCacheTee::beginObject(
         objectID,
         length,
         initialPayload ? initialPayload->clone() : nullptr,
-        extensions));
+        extensions,
+        priority));
   }
   return consumer_->beginObject(
       groupID,
@@ -585,7 +590,8 @@ folly::Expected<folly::Unit, MoQPublishError> MoQFetchCacheTee::beginObject(
       objectID,
       length,
       std::move(initialPayload),
-      std::move(extensions));
+      std::move(extensions),
+      priority);
 }
 
 folly::Expected<ObjectPublishStatus, MoQPublishError>

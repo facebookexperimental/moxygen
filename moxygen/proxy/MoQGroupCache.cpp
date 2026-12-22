@@ -233,7 +233,8 @@ MoQGroupCache::Result MoQGroupCache::storeFetchObject(
           .payloadLength = *header.length,
           .extensions = std::move(header.extensions),
           .datagram = datagram,
-          .updateSubgroupProgress = false},
+          .updateSubgroupProgress = false,
+          .priority = header.priority},
       std::move(charge));
 }
 
@@ -598,6 +599,7 @@ MoQGroupCache::Result MoQGroupCache::store(
   cached->payload = std::move(object.payload);
   cached->payloadLength = object.payloadLength;
   cached->datagram = object.datagram;
+  cached->priority = object.priority;
   cached->charge = std::move(charge);
   group->insertObject(
       object.objectID, std::move(cached), object.updateSubgroupProgress);

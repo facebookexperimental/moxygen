@@ -68,10 +68,17 @@ class ObjectSubgroupReceiver : public SubgroupConsumer {
     parent_ = std::move(parent);
   }
 
-  void setFetchGroupAndSubgroup(uint64_t groupID, uint64_t subgroupID) {
+  // An object without a priority keeps the previous one.
+  void setFetchGroupAndSubgroup(
+      uint64_t groupID,
+      uint64_t subgroupID,
+      std::optional<uint8_t> priority = std::nullopt) {
     streamType_ = StreamType::FETCH_HEADER;
     header_.group = groupID;
     header_.subgroup = subgroupID;
+    if (priority) {
+      header_.priority = priority;
+    }
   }
 
   folly::Expected<folly::Unit, MoQPublishError> object(
@@ -199,7 +206,8 @@ class ObjectFillReceiver : public FetchConsumer {
       Payload payload,
       Extensions extensions = noExtensions(),
       bool finFetch = false,
-      bool forwardingPreferenceIsDatagram = false) override {
+      bool forwardingPreferenceIsDatagram = false,
+      std::optional<uint8_t> priority = std::nullopt) override {
     auto res = inner_->object(
         groupID,
         subgroupID,
@@ -207,7 +215,8 @@ class ObjectFillReceiver : public FetchConsumer {
         std::move(payload),
         std::move(extensions),
         finFetch,
-        forwardingPreferenceIsDatagram);
+        forwardingPreferenceIsDatagram,
+        priority);
     if (finFetch) {
       notifyParentFinished();
     }
@@ -224,14 +233,16 @@ class ObjectFillReceiver : public FetchConsumer {
       uint64_t objectID,
       uint64_t length,
       Payload initialPayload,
-      Extensions extensions = noExtensions()) override {
+      Extensions extensions = noExtensions(),
+      std::optional<uint8_t> priority = std::nullopt) override {
     return inner_->beginObject(
         groupID,
         subgroupID,
         objectID,
         length,
         std::move(initialPayload),
-        std::move(extensions));
+        std::move(extensions),
+        priority);
   }
 
   folly::Expected<ObjectPublishStatus, MoQPublishError> objectPayload(
@@ -461,8 +472,9 @@ class ObjectReceiver : public TrackConsumer,
       Payload payload,
       Extensions extensions,
       bool finFetch,
-      bool /*forwardingPreferenceIsDatagram*/ = false) override {
-    fetchPublisher_->setFetchGroupAndSubgroup(groupID, subgroupID);
+      bool /*forwardingPreferenceIsDatagram*/ = false,
+      std::optional<uint8_t> priority = std::nullopt) override {
+    fetchPublisher_->setFetchGroupAndSubgroup(groupID, subgroupID, priority);
     auto res = fetchPublisher_->object(
         objectID, std::move(payload), std::move(extensions), finFetch);
     if (finFetch) {
@@ -478,8 +490,9 @@ class ObjectReceiver : public TrackConsumer,
       uint64_t objectID,
       uint64_t length,
       Payload initialPayload,
-      Extensions extensions) override {
-    fetchPublisher_->setFetchGroupAndSubgroup(groupID, subgroupID);
+      Extensions extensions,
+      std::optional<uint8_t> priority = std::nullopt) override {
+    fetchPublisher_->setFetchGroupAndSubgroup(groupID, subgroupID, priority);
     return fetchPublisher_->beginObject(
         objectID, length, std::move(initialPayload), std::move(extensions));
   }

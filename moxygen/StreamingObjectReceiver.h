@@ -141,9 +141,16 @@ class StreamingObjectSubgroupReceiver : public SubgroupConsumer {
     subgroupOptions_.reset();
   }
 
-  void setFetchGroupAndSubgroup(uint64_t groupID, uint64_t subgroupID) {
+  // An object without a priority keeps the previous one.
+  void setFetchGroupAndSubgroup(
+      uint64_t groupID,
+      uint64_t subgroupID,
+      std::optional<uint8_t> priority) {
     header_.group = groupID;
     header_.subgroup = subgroupID;
+    if (priority) {
+      header_.priority = priority;
+    }
   }
 
   void setForwardingPreferenceIsDatagram(bool forwardingPreferenceIsDatagram) {
@@ -508,8 +515,6 @@ class StreamingObjectReceiver
       GroupOrder fetchGroupOrder = GroupOrder::OldestFirst)
       : callback_(std::move(callback)), fetchGroupOrder_(fetchGroupOrder) {
     if (type == FETCH) {
-      // FetchConsumer does not carry the wire priority, so FETCH objects
-      // report kDefaultPriority.
       fetchReceiver_ = std::make_shared<StreamingObjectSubgroupReceiver>(
           callback_, trackAlias_);
       fetchReceiver_->markFetchStream();
@@ -597,8 +602,10 @@ class StreamingObjectReceiver
       Payload payload,
       Extensions extensions,
       bool finFetch,
-      bool forwardingPreferenceIsDatagram = false) override {
-    auto ordering = prepareFetchLocation(groupID, subgroupID, objectID);
+      bool forwardingPreferenceIsDatagram = false,
+      std::optional<uint8_t> priority = std::nullopt) override {
+    auto ordering =
+        prepareFetchLocation(groupID, subgroupID, objectID, priority);
     if (ordering.hasError()) {
       return ordering;
     }
@@ -615,8 +622,10 @@ class StreamingObjectReceiver
       uint64_t objectID,
       uint64_t length,
       Payload initialPayload,
-      Extensions extensions) override {
-    auto ordering = prepareFetchLocation(groupID, subgroupID, objectID);
+      Extensions extensions,
+      std::optional<uint8_t> priority = std::nullopt) override {
+    auto ordering =
+        prepareFetchLocation(groupID, subgroupID, objectID, priority);
     if (ordering.hasError()) {
       return ordering;
     }
@@ -758,7 +767,8 @@ class StreamingObjectReceiver
   folly::Expected<folly::Unit, MoQPublishError> prepareFetchLocation(
       uint64_t groupID,
       uint64_t subgroupID,
-      uint64_t objectID) {
+      uint64_t objectID,
+      std::optional<uint8_t> priority = std::nullopt) {
     if (!fetchReceiver_) {
       return apiError("FETCH object delivered to SUBSCRIBE receiver");
     }
@@ -767,7 +777,7 @@ class StreamingObjectReceiver
           fetchFailed_ ? "FETCH already failed"
                        : "Object delivered after FETCH terminal");
     }
-    fetchReceiver_->setFetchGroupAndSubgroup(groupID, subgroupID);
+    fetchReceiver_->setFetchGroupAndSubgroup(groupID, subgroupID, priority);
     if (lastFetchGroup_ && !fetchLocationAdvances(groupID, objectID)) {
       return failFetch("FETCH locations are out of order");
     }

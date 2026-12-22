@@ -12,6 +12,7 @@
 #include <folly/portability/GTest.h>
 #include <optional>
 
+#include "moxygen/proxy/MoQFetchCacheWriter.h"
 #include "moxygen/proxy/test/RecordingFetchConsumer.h"
 
 namespace moxygen::test {
@@ -111,6 +112,25 @@ TEST_F(MoQJoinReplayTest, WritesPlanInOrderAndFinishesOnce) {
   EXPECT_EQ(consumer_->log, expected);
   EXPECT_FALSE(consumer_->resetCode.has_value());
   EXPECT_EQ(outcome(), MoQReplayOutcome::Finished);
+}
+
+TEST_F(MoQJoinReplayTest, ReplaysEachCachedFetchObjectsPriority) {
+  auto cache = std::make_shared<MoQGroupCache>(3, budget_);
+  MoQFetchCacheTee tee(
+      std::make_shared<MoQFetchCacheWriter>(cache, nullptr),
+      std::make_shared<RecordingFetchConsumer>());
+  tee.setRange({1, 0}, {1, 2});
+  ASSERT_TRUE(tee.object(1, 0, 0, bytes(10), noExtensions(), false, false, 0)
+                  .hasValue());
+  ASSERT_TRUE(tee.object(1, 0, 1, bytes(10), noExtensions(), true, false, 5)
+                  .hasValue());
+  auto plan = cache->snapshot({1, 0}, {1, 2}, GroupOrder::OldestFirst);
+  ASSERT_TRUE(plan.has_value());
+
+  startReplay(std::move(*plan));
+
+  const std::vector<std::optional<uint8_t>> expected{0, 5};
+  EXPECT_EQ(consumer_->priorities, expected);
 }
 
 TEST_F(MoQJoinReplayTest, WaitsForReadinessEvenAfterAnAcceptedWrite) {

@@ -1018,6 +1018,26 @@ TEST(StreamingObjectReceiverTest, FinalFetchObjectSignalsOnlyAllDataReceived) {
   EXPECT_EQ(callback->allDataReceivedCount, 1);
 }
 
+// Each FETCH object's context carries its priority. One delivered without a
+// priority keeps the previous object's.
+TEST(StreamingObjectReceiverTest, FetchObjectsReportTheirPriority) {
+  auto callback = std::make_shared<RecordingReceiverCallback>();
+  auto receiver = std::make_shared<StreamingObjectReceiver>(
+      StreamingObjectReceiver::FETCH, callback);
+
+  ASSERT_TRUE(receiver->object(0, 0, 0, makePayload("a"), {}, false, false, 5)
+                  .hasValue());
+  ASSERT_TRUE(
+      receiver->object(0, 0, 1, makePayload("b"), {}, false).hasValue());
+  ASSERT_TRUE(
+      receiver->beginObject(0, 0, 2, 1, makePayload("c"), {}, 9).hasValue());
+
+  ASSERT_EQ(callback->contexts.size(), 3);
+  EXPECT_EQ(callback->contexts[0].header.priority, 5);
+  EXPECT_EQ(callback->contexts[1].header.priority, 5);
+  EXPECT_EQ(callback->contexts[2].header.priority, 9);
+}
+
 TEST(StreamingObjectReceiverTest, LatePayloadDoesNotFailFinishedFetch) {
   auto callback = std::make_shared<RecordingReceiverCallback>();
   auto receiver = std::make_shared<StreamingObjectReceiver>(

@@ -30,7 +30,9 @@ class RecordingFetchConsumer : public FetchConsumer {
       Payload payload,
       Extensions /*extensions*/,
       bool finFetch,
-      bool /*forwardingPreferenceIsDatagram*/) override {
+      bool /*forwardingPreferenceIsDatagram*/,
+      std::optional<uint8_t> priority) override {
+    priorities.push_back(priority);
     auto res = accept(
         fmt::format(
             "object {}/{} {}",
@@ -52,7 +54,8 @@ class RecordingFetchConsumer : public FetchConsumer {
       uint64_t objectID,
       uint64_t length,
       Payload initialPayload,
-      Extensions /*extensions*/) override {
+      Extensions /*extensions*/,
+      std::optional<uint8_t> /*priority*/) override {
     return accept(
         fmt::format(
             "begin {}/{} {} {}",
@@ -117,6 +120,7 @@ class RecordingFetchConsumer : public FetchConsumer {
   }
 
   std::vector<std::string> log;
+  std::vector<std::optional<uint8_t>> priorities;
   size_t readinessCalls{0};
   size_t readyWrites{std::numeric_limits<size_t>::max()};
   size_t blockedWrites{0};

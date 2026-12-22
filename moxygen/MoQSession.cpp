@@ -269,10 +269,12 @@ class StreamPublisherImpl
       Payload payload,
       Extensions extensions,
       bool finFetch,
-      bool forwardingPreferenceIsDatagram = false) override {
+      bool forwardingPreferenceIsDatagram = false,
+      std::optional<uint8_t> priority = std::nullopt) override {
     if (!setGroupAndSubgroup(groupID, subgroupID)) {
       return publishFailure(MoQPublishError::API_ERROR, "Group moved back");
     }
+    header_.priority = priority.value_or(publisherPriority());
     header_.status = ObjectStatus::NORMAL;
     return objectImpl(
         objectID,
@@ -288,10 +290,12 @@ class StreamPublisherImpl
       uint64_t objectID,
       uint64_t length,
       Payload initialPayload,
-      Extensions extensions) override {
+      Extensions extensions,
+      std::optional<uint8_t> priority = std::nullopt) override {
     if (!setGroupAndSubgroup(groupID, subgroupID)) {
       return publishFailure(MoQPublishError::API_ERROR, "Group moved back");
     }
+    header_.priority = priority.value_or(publisherPriority());
     header_.status = ObjectStatus::NORMAL;
     return beginObject(
         objectID, length, std::move(initialPayload), std::move(extensions));
@@ -538,6 +542,10 @@ class StreamPublisherImpl
     return true;
   }
 
+  uint8_t publisherPriority() const {
+    return publisher_->getPublisherPriority().value_or(kDefaultPriority);
+  }
+
   folly::Expected<folly::Unit, MoQPublishError> ensureWriteHandle();
   // Writes held for stream credit are flushed when it arrives, whether or not
   // the producer waits for readiness again.
@@ -632,7 +640,7 @@ StreamPublisherImpl::StreamPublisherImpl(
           0,
           0,
           std::numeric_limits<uint64_t>::max(),
-          kDefaultPriority,
+          std::nullopt,
           ObjectStatus::NORMAL),
       moqFrameWriter_(publisher->getVersion()) {
   deliveryCallback_ = std::move(deliveryCallback);
@@ -1255,12 +1263,11 @@ StreamPublisherImpl::ensureWriteHandle() {
     return folly::unit;
   }
 
-  // Only a FETCH gets here, before its first object. FetchConsumer does not
-  // take a priority, so every object is sent at the publisher's.
-  header_.priority =
-      publisher_->getPublisherPriority().value_or(kDefaultPriority);
+  // Only a FETCH gets here. Its stream takes the first object's priority.
   auto priority = publisher_->elementPriority(
-      header_.group, header_.subgroup, *header_.priority);
+      header_.group,
+      header_.subgroup,
+      header_.priority.value_or(publisherPriority()));
   // Streams already waiting for credit go first.
   if (publisher_->numUniStreamRequests() == 0) {
     if (auto* stream = wt->createUniStream().value_or(nullptr)) {
@@ -5306,6 +5313,7 @@ class ObjectStreamCallback : public MoQObjectStreamCodec::ObjectCallback {
       uint64_t group,
       uint64_t subgroup,
       uint64_t objectID,
+      std::optional<uint8_t> priority,
       Extensions extensions,
       uint64_t length,
       Payload initialPayload,
@@ -5324,9 +5332,6 @@ class ObjectStreamCallback : public MoQObjectStreamCodec::ObjectCallback {
     }
     folly::Expected<folly::Unit, MoQPublishError> res{folly::unit};
     if (objectComplete) {
-      // Handle fetch and subscribe consumers differently due to different
-      // signatures for FetchConsumer::object (has
-      // forwardingPreferenceIsDatagram)
       if (fetchState_) {
         res = fetchState_->getFetchCallback()->object(
             group,
@@ -5335,7 +5340,8 @@ class ObjectStreamCallback : public MoQObjectStreamCodec::ObjectCallback {
             std::move(initialPayload),
             std::move(extensions),
             streamComplete,
-            forwardingPreferenceIsDatagram);
+            forwardingPreferenceIsDatagram,
+            priority);
       } else {
         res = subgroupCallback_->object(
             objectID,
@@ -5346,16 +5352,18 @@ class ObjectStreamCallback : public MoQObjectStreamCodec::ObjectCallback {
       if (streamComplete) {
         endOfSubgroup();
       }
-    } else {
-      res = invokeCallback(
-          &SubgroupConsumer::beginObject,
-          &FetchConsumer::beginObject,
+    } else if (fetchState_) {
+      res = fetchState_->getFetchCallback()->beginObject(
           group,
           subgroup,
           objectID,
           length,
           std::move(initialPayload),
-          std::move(extensions));
+          std::move(extensions),
+          priority);
+    } else {
+      res = subgroupCallback_->beginObject(
+          objectID, length, std::move(initialPayload), std::move(extensions));
     }
     return toParseResult(res);
   }

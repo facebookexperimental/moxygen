@@ -126,7 +126,8 @@ class MoQPerfClientFetchConsumer : public FetchConsumer {
       Payload payload,
       Extensions extensions = noExtensions(),
       bool finFetch = false,
-      bool forwardingPreferenceIsDatagram = false) override;
+      bool forwardingPreferenceIsDatagram = false,
+      std::optional<uint8_t> priority = std::nullopt) override;
 
   void incrementFetchDataSent(uint64_t amount);
 
@@ -140,7 +141,8 @@ class MoQPerfClientFetchConsumer : public FetchConsumer {
       uint64_t objectID,
       uint64_t length,
       Payload initialPayload,
-      Extensions extensions = noExtensions()) override;
+      Extensions extensions = noExtensions(),
+      std::optional<uint8_t> priority = std::nullopt) override;
 
   virtual folly::Expected<ObjectPublishStatus, MoQPublishError> objectPayload(
       Payload payload,

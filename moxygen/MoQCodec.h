@@ -404,6 +404,7 @@ class MoQObjectStreamCodec : public MoQCodec {
         uint64_t group,
         uint64_t subgroup,
         uint64_t objectID,
+        std::optional<uint8_t> priority,
         Extensions extensions,
         uint64_t length,
         Payload initialPayload,

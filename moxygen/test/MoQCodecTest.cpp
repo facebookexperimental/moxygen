@@ -683,6 +683,30 @@ TEST_P(MoQCodecTest, Fetch) {
   objectStreamCodec_.onIngress(writeBuf.move(), false);
 }
 
+// A FETCH object without the Priority field has the prior object's, so each
+// object reaches the callback with its own priority.
+TEST_P(MoQCodecTest, FetchObjectPriorities) {
+  folly::IOBufQueue writeBuf{folly::IOBufQueue::cacheChainLength()};
+  (void)moqFrameWriter_.writeFetchHeader(writeBuf, RequestID(1));
+  for (auto [id, priority] :
+       {std::pair<uint64_t, uint8_t>{0, 5}, {1, 5}, {2, 9}}) {
+    ObjectHeader obj(2, 3, id, priority);
+    obj.length = 1;
+    (void)moqFrameWriter_.writeStreamObject(
+        writeBuf, StreamType::FETCH_HEADER, obj, folly::IOBuf::copyBuffer("a"));
+  }
+
+  EXPECT_CALL(objectStreamCodecCallback_, onFetchHeader(_));
+  EXPECT_CALL(
+      objectStreamCodecCallback_,
+      onObjectBegin(2, 3, _, _, 1, _, true, false, _))
+      .Times(3);
+  objectStreamCodec_.onIngress(writeBuf.move(), false);
+  EXPECT_EQ(
+      objectStreamCodecCallback_.objectPriorities,
+      (std::vector<std::optional<uint8_t>>{5, 5, 9}));
+}
+
 TEST(MoQCodecTest, FetchObjectUsesCallbackGroupOrderForV18DeltaDecode) {
   folly::IOBufQueue writeBuf{folly::IOBufQueue::cacheChainLength()};
   writeVarintTo(writeBuf, folly::to_underlying(StreamType::FETCH_HEADER));

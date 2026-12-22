@@ -78,7 +78,8 @@ class MoQFetchCacheTee final : public FetchConsumer {
       Payload payload,
       Extensions extensions,
       bool finFetch,
-      bool forwardingPreferenceIsDatagram) override;
+      bool forwardingPreferenceIsDatagram,
+      std::optional<uint8_t> priority) override;
   void checkpoint() override;
   folly::Expected<folly::Unit, MoQPublishError> beginObject(
       uint64_t groupID,
@@ -86,7 +87,8 @@ class MoQFetchCacheTee final : public FetchConsumer {
       uint64_t objectID,
       uint64_t length,
       Payload initialPayload,
-      Extensions extensions) override;
+      Extensions extensions,
+      std::optional<uint8_t> priority) override;
   folly::Expected<ObjectPublishStatus, MoQPublishError> objectPayload(
       Payload payload,
       bool finFetch) override;

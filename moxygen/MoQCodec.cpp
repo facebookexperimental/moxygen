@@ -382,6 +382,7 @@ MoQCodec::ParseResult MoQObjectStreamCodec::onIngress(
                 curObjectHeader_.group,
                 curObjectHeader_.subgroup,
                 curObjectHeader_.id,
+                curObjectHeader_.priority,
                 std::move(curObjectHeader_.extensions),
                 *curObjectHeader_.length,
                 std::move(payload),

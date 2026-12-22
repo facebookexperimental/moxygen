@@ -18,7 +18,8 @@ MoQPerfClientFetchConsumer::object(
     Payload payload,
     Extensions extensions,
     bool finFetch,
-    bool /*forwardingPreferenceIsDatagram*/) {
+    bool /*forwardingPreferenceIsDatagram*/,
+    std::optional<uint8_t> /*priority*/) {
   incrementFetchDataSent(payload->computeChainDataLength());
   return folly::Unit();
 }
@@ -40,7 +41,8 @@ MoQPerfClientFetchConsumer::beginObject(
     uint64_t objectID,
     uint64_t length,
     Payload initialPayload,
-    Extensions extensions) {
+    Extensions extensions,
+    std::optional<uint8_t> /*priority*/) {
   incrementFetchDataSent(initialPayload->computeChainDataLength());
   return folly::Unit();
 }

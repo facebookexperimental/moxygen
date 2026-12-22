@@ -799,7 +799,8 @@ folly::Expected<folly::Unit, MoQPublishError> CheckingFetch::object(
     Payload payload,
     Extensions extensions,
     bool finFetch,
-    bool /*forwardingPreferenceIsDatagram*/) {
+    bool /*forwardingPreferenceIsDatagram*/,
+    std::optional<uint8_t> /*priority*/) {
   if (!open("an object")) {
     return folly::unit;
   }
@@ -814,7 +815,8 @@ folly::Expected<folly::Unit, MoQPublishError> CheckingFetch::beginObject(
     uint64_t objectID,
     uint64_t length,
     Payload initialPayload,
-    Extensions extensions) {
+    Extensions extensions,
+    std::optional<uint8_t> /*priority*/) {
   if (!open("an object")) {
     return folly::unit;
   }

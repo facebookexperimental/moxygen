@@ -41,6 +41,7 @@ struct MoQCachedObject {
   Payload payload;
   uint64_t payloadLength{0};
   bool datagram{false};
+  std::optional<uint8_t> priority;
   MoQCacheCharge charge;
 };
 

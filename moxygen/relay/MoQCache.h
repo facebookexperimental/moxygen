@@ -155,6 +155,7 @@ class MoQCache {
         size_t inPayloadSize,
         bool inComplete,
         bool inForwardingPreferenceIsDatagram = false,
+        std::optional<uint8_t> inPriority = std::nullopt,
         TimePoint inCachedAt = TimePoint::min())
         : subgroup(inSubgroup),
           status(inStatus),
@@ -163,6 +164,7 @@ class MoQCache {
           payloadSize(inPayloadSize),
           complete(inComplete),
           forwardingPreferenceIsDatagram(inForwardingPreferenceIsDatagram),
+          priority(inPriority),
           cachedAt(inCachedAt) {}
 
     uint64_t subgroup{0};
@@ -172,6 +174,8 @@ class MoQCache {
     size_t payloadSize; // Cached byte count — avoids recomputing chain length
     bool complete{false};
     bool forwardingPreferenceIsDatagram{false};
+    // Unset if the publisher did not set one.
+    std::optional<uint8_t> priority;
     TimePoint cachedAt;
   };
 
@@ -211,6 +215,7 @@ class MoQCache {
         Payload payload,
         bool complete,
         bool forwardingPreferenceIsDatagram,
+        std::optional<uint8_t> priority,
         TimePoint now);
 
     // Ends the group at lastObjectID, so later objects in it are gaps. Fails
@@ -425,6 +430,7 @@ class MoQCache {
       Payload payload,
       bool complete,
       bool forwardingPreferenceIsDatagram,
+      std::optional<uint8_t> priority,
       TimePoint now);
 };
 

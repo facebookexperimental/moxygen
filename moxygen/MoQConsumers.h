@@ -248,6 +248,10 @@ class FetchConsumer {
   //
   // It's an error to begin delivering any object or status, or close in the
   // middle of a streaming object.
+  //
+  // priority is the object's Publisher Priority. Objects received from a peer
+  // always carry it. An object published without one is sent at the
+  // publisher's priority for the request.
 
   // Deliver the next object in this FETCH response.
   virtual folly::Expected<folly::Unit, MoQPublishError> object(
@@ -257,7 +261,8 @@ class FetchConsumer {
       Payload payload,
       Extensions extensions = noExtensions(),
       bool finFetch = false,
-      bool forwardingPreferenceIsDatagram = false) = 0;
+      bool forwardingPreferenceIsDatagram = false,
+      std::optional<uint8_t> priority = std::nullopt) = 0;
 
   // Advance the reliable offset of the fetch stream to the current offset.
   virtual void checkpoint() {}
@@ -269,7 +274,8 @@ class FetchConsumer {
       uint64_t objectID,
       uint64_t length,
       Payload initialPayload,
-      Extensions extensions = noExtensions()) = 0;
+      Extensions extensions = noExtensions(),
+      std::optional<uint8_t> priority = std::nullopt) = 0;
 
   virtual folly::Expected<ObjectPublishStatus, MoQPublishError> objectPayload(
       Payload payload,

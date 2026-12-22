@@ -102,7 +102,8 @@ class TerminalTrackingFetchConsumer : public FetchConsumer {
       Payload payload,
       Extensions extensions = noExtensions(),
       bool finFetch = false,
-      bool forwardingPreferenceIsDatagram = false) override {
+      bool forwardingPreferenceIsDatagram = false,
+      std::optional<uint8_t> priority = std::nullopt) override {
     markStreamOpened();
     if (finFetch) {
       terminalCount_++;
@@ -115,7 +116,8 @@ class TerminalTrackingFetchConsumer : public FetchConsumer {
         std::move(payload),
         std::move(extensions),
         finFetch,
-        forwardingPreferenceIsDatagram);
+        forwardingPreferenceIsDatagram,
+        priority);
   }
 
   void checkpoint() override {
@@ -129,7 +131,8 @@ class TerminalTrackingFetchConsumer : public FetchConsumer {
       uint64_t objectID,
       uint64_t length,
       Payload initialPayload,
-      Extensions extensions = noExtensions()) override {
+      Extensions extensions = noExtensions(),
+      std::optional<uint8_t> priority = std::nullopt) override {
     markStreamOpened();
     return inner_->beginObject(
         groupID,
@@ -137,7 +140,8 @@ class TerminalTrackingFetchConsumer : public FetchConsumer {
         objectID,
         length,
         std::move(initialPayload),
-        std::move(extensions));
+        std::move(extensions),
+        priority);
   }
 
   folly::Expected<ObjectPublishStatus, MoQPublishError> objectPayload(
@@ -635,6 +639,53 @@ CO_TEST_F(MoQCacheTest, LastInGroupDatagramEndsGroup) {
   auto res = co_await cache_.fetch(
       getFetch({0, 0}, {2, 0}), trackingConsumer_, upstream_);
   EXPECT_TRUE(res.hasValue());
+}
+
+// Objects served from the cache keep the priority they arrived with, whether
+// from their subgroup or from a datagram's header.
+CO_TEST_F(MoQCacheTest, CachedObjectsKeepSubscribedPriority) {
+  auto writeback = cache_.getSubscribeWriteback(kTestTrackName, trackConsumer_);
+  auto subgroup = writeback->beginSubgroup(
+      0, 0, /*priority=*/3, {.containsLastInGroup = true});
+  CO_ASSERT_TRUE(subgroup.hasValue());
+  (*subgroup)->object(0, makeBuf(100), noExtensions(), false);
+  (*subgroup)->beginObject(1, 100, makeBuf(50), noExtensions());
+  (*subgroup)->objectPayload(makeBuf(50), /*finSubgroup=*/true);
+  writeback->datagram(
+      ObjectHeader(1, 0, 0, /*priorityIn=*/9, 100), makeBuf(100));
+
+  expectFetchObjects({0, 0}, {1, 1}, false, /*objectsPerGroup=*/2);
+  auto res = co_await cache_.fetch(
+      getFetch({0, 0}, {1, 1}), trackingConsumer_, upstream_);
+  EXPECT_TRUE(res.hasValue());
+  // On a live track, fetch() returns before it serves the cached objects.
+  co_await folly::coro::co_reschedule_on_current_executor;
+  EXPECT_EQ(
+      consumer_->priorities, (std::vector<std::optional<uint8_t>>{3, 3, 9}));
+}
+
+// Upstream FETCH object priorities are forwarded, and served from the cache
+// afterward.
+CO_TEST_F(MoQCacheTest, FetchWritebackKeepsUpstreamPriority) {
+  expectUpstreamFetch({0, 0}, {0, 2}, false, AbsoluteLocation{1, 0});
+  auto res = co_await cache_.fetch(
+      getFetch({0, 0}, {0, 2}), trackingConsumer_, upstream_);
+  EXPECT_TRUE(res.hasValue());
+  expectFetchObjects({0, 0}, {0, 2}, true);
+  upstreamFetchConsumer_->object(
+      0, 0, 0, makeBuf(100), noExtensions(), false, false, /*priority=*/5);
+  upstreamFetchConsumer_->object(
+      0, 0, 1, makeBuf(100), noExtensions(), false, false, /*priority=*/6);
+  upstreamFetchConsumer_->endOfFetch();
+  co_await folly::coro::co_reschedule_on_current_executor;
+
+  expectFetchObjects({0, 0}, {0, 2}, false);
+  res = co_await cache_.fetch(
+      getFetch({0, 0}, {0, 2}), trackingConsumer_, upstream_);
+  EXPECT_TRUE(res.hasValue());
+  co_await folly::coro::co_reschedule_on_current_executor;
+  EXPECT_EQ(
+      consumer_->priorities, (std::vector<std::optional<uint8_t>>{5, 6, 5, 6}));
 }
 
 // A subgroup flagged as last in its group that ends below an object already

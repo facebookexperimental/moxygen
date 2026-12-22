@@ -126,7 +126,8 @@ folly::coro::movable_task<WriteOutcome> writeEntry(
         object->payload ? object->payload->clone() : nullptr,
         object->extensions,
         /*finFetch=*/false,
-        object->datagram);
+        object->datagram,
+        object->priority);
   });
 }
 

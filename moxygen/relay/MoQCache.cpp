@@ -252,7 +252,8 @@ folly::Expected<folly::Unit, MoQPublishError> publishObject(
           object.payload ? object.payload->clone() : nullptr,
           object.extensions,
           lastObject,
-          object.forwardingPreferenceIsDatagram);
+          object.forwardingPreferenceIsDatagram,
+          object.priority);
     case ObjectStatus::END_OF_GROUP:
       return consumer->endOfGroup(
           current.group, object.subgroup, current.object, lastObject);
@@ -278,6 +279,7 @@ folly::Expected<folly::Unit, MoQPublishError> MoQCache::CacheGroup::cacheObject(
     Payload payload,
     bool complete,
     bool forwardingPreferenceIsDatagram,
+    std::optional<uint8_t> priority,
     TimePoint now) {
   XLOG(DBG1) << "caching group=" << groupID << " objID=" << objectID
              << " status=" << (uint32_t)status
@@ -355,6 +357,7 @@ folly::Expected<folly::Unit, MoQPublishError> MoQCache::CacheGroup::cacheObject(
     // implicit from the gap information.
     cachedObject->status = status;
     cachedObject->extensions = extensions;
+    cachedObject->priority = priority;
     totalBytes -= cachedObject->payloadSize;
     cachedObject->payload = std::move(payload);
     cachedObject->payloadSize = newPayloadSize;
@@ -370,6 +373,7 @@ folly::Expected<folly::Unit, MoQPublishError> MoQCache::CacheGroup::cacheObject(
         newPayloadSize,
         complete,
         forwardingPreferenceIsDatagram,
+        priority,
         now);
     totalBytes += newPayloadSize;
     objects[objectID] = std::move(entry);
@@ -617,6 +621,7 @@ class MoQCache::SubgroupWriteback : public SubgroupConsumer {
   SubgroupWriteback(
       uint64_t group,
       uint64_t subgroup,
+      Priority priority,
       std::shared_ptr<SubgroupConsumer> consumer,
       std::shared_ptr<CacheTrack> cacheTrackPtr,
       std::shared_ptr<CacheGroup> cacheGroupPtr,
@@ -624,6 +629,7 @@ class MoQCache::SubgroupWriteback : public SubgroupConsumer {
       bool containsLastInGroup)
       : group_(group),
         subgroup_(subgroup),
+        priority_(priority),
         consumer_(std::move(consumer)),
         cacheTrackPtr_(std::move(cacheTrackPtr)),
         cacheTrack_(*cacheTrackPtr_),
@@ -671,6 +677,7 @@ class MoQCache::SubgroupWriteback : public SubgroupConsumer {
         std::move(cPayload),
         true /* complete */,
         false /* forwardingPreferenceIsDatagram */,
+        priority_,
         cache_.now());
     if (cacheRes.hasError()) {
       consumer_->reset(ResetStreamErrorCode::INTERNAL_ERROR);
@@ -715,6 +722,7 @@ class MoQCache::SubgroupWriteback : public SubgroupConsumer {
         initialPayload ? initialPayload->clone() : nullptr,
         false,
         false,
+        priority_,
         cache_.now());
     if (cacheRes.hasError()) {
       consumer_->reset(ResetStreamErrorCode::INTERNAL_ERROR);
@@ -788,6 +796,7 @@ class MoQCache::SubgroupWriteback : public SubgroupConsumer {
         nullptr,
         true,
         false,
+        priority_,
         cache_.now());
     if (cacheRes.hasError()) {
       consumer_->reset(ResetStreamErrorCode::INTERNAL_ERROR);
@@ -817,6 +826,7 @@ class MoQCache::SubgroupWriteback : public SubgroupConsumer {
         nullptr,
         true,
         false,
+        priority_,
         cache_.now());
     if (cacheRes.hasError()) {
       consumer_->reset(ResetStreamErrorCode::INTERNAL_ERROR);
@@ -853,6 +863,7 @@ class MoQCache::SubgroupWriteback : public SubgroupConsumer {
 
   uint64_t group_;
   uint64_t subgroup_;
+  Priority priority_;
   std::shared_ptr<SubgroupConsumer> consumer_;
   std::shared_ptr<CacheTrack> cacheTrackPtr_; // Prevent UAF if cache cleared
   CacheTrack& cacheTrack_;
@@ -921,6 +932,7 @@ class MoQCache::SubscribeWriteback : public TrackConsumer {
       return std::make_shared<SubgroupWriteback>(
           groupID,
           subgroupID,
+          priority,
           std::move(res.value()),
           trackPtr_,
           trackPtr_->groups[groupID],
@@ -960,6 +972,7 @@ class MoQCache::SubscribeWriteback : public TrackConsumer {
         payload ? payload->clone() : nullptr,
         true,
         false,
+        header.priority,
         cache_.now());
     if (cacheRes.hasError()) {
       return cacheRes;
@@ -990,6 +1003,7 @@ class MoQCache::SubscribeWriteback : public TrackConsumer {
         payload ? payload->clone() : nullptr,
         true,
         true /* forwardingPreferenceIsDatagram */,
+        header.priority,
         cache_.now());
     if (cacheRes.hasError()) {
       return cacheRes;
@@ -1110,7 +1124,8 @@ class MoQCache::FetchWriteback : public FetchConsumer {
       Payload payload,
       Extensions ext,
       bool fin,
-      bool forwardingPreferenceIsDatagram = false) override {
+      bool forwardingPreferenceIsDatagram = false,
+      std::optional<uint8_t> priority = std::nullopt) override {
     if (auto res = checkInRange({gID, objID}); !res) {
       return res;
     }
@@ -1122,7 +1137,8 @@ class MoQCache::FetchWriteback : public FetchConsumer {
           std::move(payload),
           std::move(ext),
           fin && proxyFin_,
-          forwardingPreferenceIsDatagram);
+          forwardingPreferenceIsDatagram,
+          priority);
     }
     constexpr auto kNormal = ObjectStatus::NORMAL;
     auto res = cacheImpl(
@@ -1134,7 +1150,8 @@ class MoQCache::FetchWriteback : public FetchConsumer {
         payload ? payload->clone() : nullptr,
         true,
         fin,
-        forwardingPreferenceIsDatagram);
+        forwardingPreferenceIsDatagram,
+        priority);
     if (!res) {
       return res;
     }
@@ -1146,7 +1163,8 @@ class MoQCache::FetchWriteback : public FetchConsumer {
         std::move(payload),
         std::move(ext),
         fin && proxyFin_,
-        forwardingPreferenceIsDatagram);
+        forwardingPreferenceIsDatagram,
+        priority);
   }
 
   void checkpoint() override {
@@ -1159,7 +1177,8 @@ class MoQCache::FetchWriteback : public FetchConsumer {
       uint64_t objID,
       uint64_t len,
       Payload initPayload,
-      Extensions ext) override {
+      Extensions ext,
+      std::optional<uint8_t> priority = std::nullopt) override {
     auto inRange = checkInRange({gID, objID});
     beginObjectAccepted_ = inRange.hasValue();
     if (!inRange) {
@@ -1167,12 +1186,27 @@ class MoQCache::FetchWriteback : public FetchConsumer {
     }
     if (fetchRangeIt_.track->evicted) {
       return consumer_->beginObject(
-          gID, sgID, objID, len, std::move(initPayload), std::move(ext));
+          gID,
+          sgID,
+          objID,
+          len,
+          std::move(initPayload),
+          std::move(ext),
+          priority);
     }
     constexpr auto kNormal = ObjectStatus::NORMAL;
     auto payload = initPayload ? initPayload->clone() : nullptr;
     auto res = cacheImpl(
-        gID, sgID, objID, kNormal, ext, std::move(payload), false, false);
+        gID,
+        sgID,
+        objID,
+        kNormal,
+        ext,
+        std::move(payload),
+        /*complete=*/false,
+        /*finFetch=*/false,
+        /*forwardingPreferenceIsDatagram=*/false,
+        priority);
     if (!res) {
       return res;
     }
@@ -1183,7 +1217,13 @@ class MoQCache::FetchWriteback : public FetchConsumer {
       currentLength_ -= initBytes;
     }
     return consumer_->beginObject(
-        gID, sgID, objID, len, std::move(initPayload), std::move(ext));
+        gID,
+        sgID,
+        objID,
+        len,
+        std::move(initPayload),
+        std::move(ext),
+        priority);
   }
 
   folly::Expected<ObjectPublishStatus, MoQPublishError> objectPayload(
@@ -1468,7 +1508,8 @@ class MoQCache::FetchWriteback : public FetchConsumer {
       Payload payload,
       bool complete,
       bool finFetch,
-      bool forwardingPreferenceIsDatagram = false) {
+      bool forwardingPreferenceIsDatagram = false,
+      std::optional<uint8_t> priority = std::nullopt) {
     auto& group =
         fetchRangeIt_.track->getOrCreateGroupWithEviction(groupID, cache_);
     auto cacheRes = cache_.cacheObjectAndUpdateBytes(
@@ -1482,6 +1523,7 @@ class MoQCache::FetchWriteback : public FetchConsumer {
         std::move(payload),
         complete,
         forwardingPreferenceIsDatagram,
+        priority,
         cache_.now());
     // In a fetch, positions between received objects are known to not exist
     // (fetch is ordered, gaps indicate non-existence)
@@ -2661,6 +2703,7 @@ MoQCache::cacheObjectAndUpdateBytes(
     Payload payload,
     bool complete,
     bool forwardingPreferenceIsDatagram,
+    std::optional<uint8_t> priority,
     TimePoint now) {
   size_t oldGroupBytes = group.totalBytes;
   auto res = group.cacheObject(
@@ -2673,6 +2716,7 @@ MoQCache::cacheObjectAndUpdateBytes(
       std::move(payload),
       complete,
       forwardingPreferenceIsDatagram,
+      priority,
       now);
   if (res.hasValue()) {
     if (group.totalBytes >= oldGroupBytes) {
