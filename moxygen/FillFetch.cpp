@@ -6,9 +6,9 @@
 
 #include "moxygen/FillFetch.h"
 
+#include <folly/coro/Invoke.h>
 #include <folly/logging/xlog.h>
 #include "moxygen/MoQLocation.h"
-#include "moxygen/MoQSession.h"
 
 namespace moxygen {
 
@@ -47,14 +47,10 @@ std::optional<Fetch> makeFillFetch(
 }
 
 void serveFillFromFetch(
+    folly::Executor* exec,
     FillFetchFn fetchFn,
     std::shared_ptr<TrackConsumer> consumer,
     Fetch fetch) {
-  auto session = MoQSession::getRequestSession();
-  if (!session) {
-    XLOG(ERR) << "Fill requested outside a session id=" << fetch.requestID;
-    return;
-  }
   auto opened = consumer->beginFill(fetch.requestID);
   if (opened.hasError()) {
     XLOG(DBG1) << "Fill refused id=" << fetch.requestID
@@ -64,7 +60,7 @@ void serveFillFromFetch(
   // A cancelled fill reaches the publisher as a failed write, so the returned
   // handle is dropped.
   co_withExecutor(
-      session->getExecutor(),
+      folly::getKeepAliveToken(exec),
       folly::coro::co_invoke(
           [fetchFn = std::move(fetchFn),
            fill = std::move(opened.value()),
@@ -82,10 +78,12 @@ void serveFillFromFetch(
 }
 
 void serveFillFromFetch(
+    folly::Executor* exec,
     std::shared_ptr<Publisher> publisher,
     std::shared_ptr<TrackConsumer> consumer,
     Fetch fetch) {
   serveFillFromFetch(
+      exec,
       [publisher = std::move(publisher)](
           Fetch fetch, std::shared_ptr<FetchConsumer> fill) {
         return publisher->fetch(std::move(fetch), std::move(fill));

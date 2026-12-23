@@ -556,7 +556,8 @@ void MoQSessionTest::serveFill(
       kDefaultPriority,
       TrackRequestParameters{FrameType::SUBSCRIBE});
   if (fetch) {
-    serveFillFromFetch(serverPublisher, std::move(pub), std::move(*fetch));
+    serveFillFromFetch(
+        getExecutor(), serverPublisher, std::move(pub), std::move(*fetch));
   }
 }
 

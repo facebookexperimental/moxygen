@@ -184,8 +184,14 @@ void MoQTestPublisher::TrackCallback::fillRequested(
     MoQForwarder* /*forwarder*/,
     std::shared_ptr<TrackConsumer> consumer,
     Fetch fetch) {
-  if (auto p = publisher.lock()) {
-    serveFillFromFetch(std::move(p), std::move(consumer), std::move(fetch));
+  auto p = publisher.lock();
+  auto session = MoQSession::getRequestSession();
+  if (p && session) {
+    serveFillFromFetch(
+        session->getExecutor(),
+        std::move(p),
+        std::move(consumer),
+        std::move(fetch));
   }
 }
 

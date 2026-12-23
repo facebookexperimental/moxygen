@@ -2173,8 +2173,14 @@ void MoQRelay::fillRequested(
     MoQForwarder* /*forwarder*/,
     std::shared_ptr<TrackConsumer> consumer,
     Fetch fetch) {
+  auto session = MoQSession::getRequestSession();
+  if (!session) {
+    XLOG(ERR) << "Fill requested outside a session id=" << fetch.requestID;
+    return;
+  }
   serveFillFromFetch(
-      [self = shared_from_this(), session = MoQSession::getRequestSession()](
+      session->getExecutor(),
+      [self = shared_from_this(), session](
           Fetch fetch, std::shared_ptr<FetchConsumer> fill) {
         return self->fetch(session, std::move(fetch), std::move(fill));
       },

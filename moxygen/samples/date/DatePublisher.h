@@ -123,7 +123,10 @@ class DatePublisher : public Publisher,
         std::shared_ptr<TrackConsumer> consumer,
         Fetch fetch) override {
       serveFillFromFetch(
-          publisher->shared_from_this(), std::move(consumer), std::move(fetch));
+          publisher->publisherEvb_,
+          publisher->shared_from_this(),
+          std::move(consumer),
+          std::move(fetch));
     }
   };
 
