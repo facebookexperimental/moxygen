@@ -321,13 +321,14 @@ moxygen_add_library(moxygen_moq_qmux_server
     Folly::folly_coro_baton
     Folly::folly_coro_current_executor
     Folly::folly_coro_error
+    Folly::folly_coro_safe_now_task
     Folly::folly_coro_timeout
     Folly::folly_coro_with_cancellation
     Folly::folly_exception_wrapper
     Folly::folly_futures_core
     Folly::folly_io_async_async_socket
     Folly::folly_io_async_event_base_manager
-    Folly::folly_io_coro_socket
+    Folly::folly_io_coro_transport
     Folly::folly_logging_logging
     Folly::folly_scope_guard
   EXPORTED_DEPS

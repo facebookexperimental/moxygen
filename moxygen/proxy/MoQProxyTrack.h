@@ -11,6 +11,7 @@
 #include <folly/Expected.h>
 #include <folly/coro/SharedPromise.h>
 #include <folly/coro/Task.h>
+#include <folly/coro/safe/NowTask.h>
 #include <chrono>
 #include <functional>
 #include <memory>
@@ -409,14 +410,14 @@ class MoQProxyTrack : public std::enable_shared_from_this<MoQProxyTrack> {
   // group twice. An attempt whose upstream is lost before the track adopts it
   // fails, and later attempts replace it; one whose upstream sent a GOAWAY is
   // adopted, and switched from.
-  folly::coro::movable_task<UpstreamEstablishmentResult> establishUpstream(
-      SubscribeRequest subscribeRequest,
+  folly::coro::now_task<UpstreamEstablishmentResult> establishUpstream(
+      const SubscribeRequest& subscribeRequest,
       DownstreamPeer downstream,
       folly::CancellationToken cancelled);
 
-  folly::coro::movable_task<UpstreamEstablishmentResult> establishWithProvider(
+  folly::coro::now_task<UpstreamEstablishmentResult> establishWithProvider(
       std::shared_ptr<MoQUpstreamProvider> upstreamProvider,
-      SubscribeRequest subscribeRequest,
+      const SubscribeRequest& subscribeRequest,
       DownstreamPeer downstream,
       bool hasFallbackProvider,
       folly::CancellationToken cancelled,

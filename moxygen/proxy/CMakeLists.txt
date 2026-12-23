@@ -58,7 +58,9 @@ moxygen_add_library(moxygen_proxy_moq_join_replay
     Folly::folly_coro_current_executor
     Folly::folly_coro_detach_on_cancel
     Folly::folly_coro_future_util
+    Folly::folly_coro_safe_now_task
     Folly::folly_coro_timeout
+    Folly::folly_function
     Folly::folly_logging_logging
     Folly::folly_scope_guard
   EXPORTED_DEPS
@@ -114,6 +116,7 @@ moxygen_add_library(moxygen_proxy_moq_proxy_track
     moxygen_proxy_moq_upstream_provider
     moxygen_stats_moq_proxy_stats
     Folly::folly_cancellation_token
+    Folly::folly_coro_safe_now_task
     Folly::folly_coro_shared_promise
     Folly::folly_coro_task
     Folly::folly_executor
@@ -140,6 +143,7 @@ moxygen_add_library(moxygen_proxy_moq_proxy
     moxygen_proxy_moq_upstream_provider
     Folly::folly_cancellation_token
     Folly::folly_container_f14_hash
+    Folly::folly_coro_safe_now_task
     Folly::folly_futures_core
 )
 

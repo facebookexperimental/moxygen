@@ -6,11 +6,13 @@
 
 #include "moxygen/proxy/MoQJoinReplay.h"
 
+#include <folly/Function.h>
 #include <folly/ScopeGuard.h>
 #include <folly/coro/CurrentExecutor.h>
 #include <folly/coro/DetachOnCancel.h>
 #include <folly/coro/FutureUtil.h>
 #include <folly/coro/Timeout.h>
+#include <folly/coro/safe/NowTask.h>
 #include <folly/logging/xlog.h>
 #include <algorithm>
 
@@ -22,7 +24,7 @@ namespace {
 using WriteResult = folly::Expected<folly::Unit, MoQPublishError>;
 // Attempts capture by reference: GCC 11 destroys a closure that shares a
 // full-expression with co_await twice, over-releasing what it owns.
-using WriteAttempt = folly::Function<WriteResult()>;
+using WriteAttempt = folly::FunctionRef<WriteResult()>;
 
 // Finished: the write was accepted and ended the FETCH stream.
 enum class WriteOutcome { Accepted, Finished, Cancelled, Stalled, Failed };
@@ -39,7 +41,7 @@ class ReplayWriter {
         config_(config),
         token_(std::move(token)) {}
 
-  folly::coro::movable_task<WriteOutcome> write(WriteAttempt attempt) {
+  folly::coro::now_task<WriteOutcome> write(WriteAttempt attempt) {
     if (token_.isCancellationRequested()) {
       co_return WriteOutcome::Cancelled;
     }
@@ -96,22 +98,22 @@ class ReplayWriter {
   folly::CancellationToken token_;
 };
 
-folly::coro::movable_task<WriteOutcome> writeEntry(
+folly::coro::now_task<WriteOutcome> writeEntry(
     ReplayWriter& writer,
-    std::shared_ptr<FetchConsumer> consumer,
+    FetchConsumer& consumer,
     MoQReplayPlan::Entry entry) {
   const auto location = entry.location;
   auto object = std::move(entry.object);
   const auto subgroup = object->subgroup;
   if (object->status == ObjectStatus::END_OF_GROUP) {
     co_return co_await writer.write([&] {
-      return consumer->endOfGroup(
+      return consumer.endOfGroup(
           location.group, subgroup, location.object, /*finFetch=*/false);
     });
   }
   if (object->status == ObjectStatus::END_OF_TRACK) {
     auto outcome = co_await writer.write([&] {
-      return consumer->endOfTrackAndGroup(
+      return consumer.endOfTrackAndGroup(
           location.group, subgroup, location.object);
     });
     // END_OF_TRACK also ends the FETCH stream.
@@ -119,7 +121,7 @@ folly::coro::movable_task<WriteOutcome> writeEntry(
                                                 : outcome;
   }
   co_return co_await writer.write([&] {
-    return consumer->object(
+    return consumer.object(
         location.group,
         subgroup,
         location.object,
@@ -197,7 +199,7 @@ folly::coro::movable_task<MoQReplayOutcome> runReplay(
       continue;
     }
     // Each written object is released as soon as it is handed off.
-    outcome = co_await writeEntry(writer, consumer, std::move(entry));
+    outcome = co_await writeEntry(writer, *consumer, std::move(entry));
     if (outcome != WriteOutcome::Accepted) {
       break;
     }

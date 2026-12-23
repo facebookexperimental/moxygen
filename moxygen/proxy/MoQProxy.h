@@ -8,6 +8,7 @@
 
 #include <folly/CancellationToken.h>
 #include <folly/container/F14Map.h>
+#include <folly/coro/safe/NowTask.h>
 #include <folly/futures/Future.h>
 #include <chrono>
 #include <functional>
@@ -143,7 +144,7 @@ class MoQProxy : public Publisher,
       Fetch fetch,
       std::shared_ptr<FetchConsumer> consumer);
 
-  folly::coro::movable_task<FetchResult> startLocalReplay(
+  folly::coro::now_task<FetchResult> startLocalReplay(
       const std::shared_ptr<MoQProxyTrack>& track,
       RequestID requestID,
       GroupOrder groupOrder,
@@ -168,13 +169,13 @@ class MoQProxy : public Publisher,
       typename Operation,
       typename Cleanup,
       typename... Args>
-  folly::coro::movable_task<folly::Expected<Result, RequestError>> tryUpstreams(
+  folly::coro::now_task<folly::Expected<Result, RequestError>> tryUpstreams(
       RequestID requestID,
       const FullTrackName& fullTrackName,
       const TrackRequestParameters& params,
       Operation operation,
       Cleanup cleanup,
-      Args... args);
+      const Args&... args);
 
   std::shared_ptr<MoQProxyTrack> getOrCreateTrack(
       const FullTrackName& fullTrackName);

@@ -98,14 +98,14 @@ template <
     typename Operation,
     typename Cleanup,
     typename... Args>
-folly::coro::movable_task<folly::Expected<Result, RequestError>>
+folly::coro::now_task<folly::Expected<Result, RequestError>>
 MoQProxy::tryUpstreams(
     RequestID requestID,
     const FullTrackName& fullTrackName,
     const TrackRequestParameters& params,
     Operation operation,
     Cleanup cleanup,
-    Args... args) {
+    const Args&... args) {
   RequestError failure{
       requestID, RequestErrorCode::INTERNAL_ERROR, "no upstream available"};
   auto setInternalFailure = [&](std::string reason) {
@@ -551,7 +551,7 @@ folly::coro::movable_task<Publisher::FetchResult> MoQProxy::joiningFetch(
       std::move(track), std::move(fetch), *range, std::move(consumer));
 }
 
-folly::coro::movable_task<Publisher::FetchResult> MoQProxy::startLocalReplay(
+folly::coro::now_task<Publisher::FetchResult> MoQProxy::startLocalReplay(
     const std::shared_ptr<MoQProxyTrack>& track,
     RequestID requestID,
     GroupOrder groupOrder,

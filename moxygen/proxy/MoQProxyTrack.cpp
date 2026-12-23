@@ -1779,9 +1779,9 @@ void MoQProxyTrack::failJoiningFetch(FetchError error) {
   }
 }
 
-folly::coro::movable_task<MoQProxyTrack::UpstreamEstablishmentResult>
+folly::coro::now_task<MoQProxyTrack::UpstreamEstablishmentResult>
 MoQProxyTrack::establishUpstream(
-    SubscribeRequest subscribeRequest,
+    const SubscribeRequest& subscribeRequest,
     DownstreamPeer downstream,
     folly::CancellationToken cancelled) {
   auto self = shared_from_this();
@@ -1856,10 +1856,10 @@ void MoQProxyTrack::adoptFirstUpstream(UpstreamAttempt attempt) {
   completeUpstreamEstablishment(std::nullopt);
 }
 
-folly::coro::movable_task<MoQProxyTrack::UpstreamEstablishmentResult>
+folly::coro::now_task<MoQProxyTrack::UpstreamEstablishmentResult>
 MoQProxyTrack::establishWithProvider(
     std::shared_ptr<MoQUpstreamProvider> upstreamProvider,
-    SubscribeRequest subscribeRequest,
+    const SubscribeRequest& subscribeRequest,
     DownstreamPeer downstream,
     bool hasFallbackProvider,
     folly::CancellationToken cancelled,

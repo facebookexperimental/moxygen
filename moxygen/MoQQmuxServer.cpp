@@ -14,6 +14,7 @@
 #include <folly/coro/Error.h>
 #include <folly/coro/Timeout.h>
 #include <folly/coro/WithCancellation.h>
+#include <folly/coro/safe/NowTask.h>
 #include <folly/futures/ThreadWheelTimekeeper.h>
 #include <folly/io/async/AsyncSocket.h>
 #include <folly/io/async/EventBaseManager.h>
@@ -286,7 +287,7 @@ folly::coro::movable_task<void> MoQQmuxServer::handleExternallyFedSession(
   };
 
   co_await folly::coro::co_withCancellation(
-      cancelSource_.getToken(), [&]() -> folly::coro::movable_task<void> {
+      cancelSource_.getToken(), [&]() -> folly::coro::now_task<void> {
         co_await runQmuxAndSession(
             workerEvb,
             std::move(fizzCompletedTransport),
@@ -354,7 +355,7 @@ folly::coro::movable_task<void> MoQQmuxServer::handleAccept(
   };
 
   co_await folly::coro::co_withCancellation(
-      cancelSource_.getToken(), [&]() -> folly::coro::movable_task<void> {
+      cancelSource_.getToken(), [&]() -> folly::coro::now_task<void> {
         auto handshakeStart = std::chrono::steady_clock::now();
 
         // Step 1: Fizz handshake on the accepted socket, bounded by
@@ -371,7 +372,7 @@ folly::coro::movable_task<void> MoQQmuxServer::handleAccept(
         folly::EventBaseThreadTimekeeper tk{*workerEvb};
         auto fizzWaitResult = co_await folly::coro::co_awaitTry(
             folly::coro::timeout(
-                [&]() -> folly::coro::movable_task<void> {
+                [&]() -> folly::coro::now_task<void> {
                   auto token =
                       co_await folly::coro::co_current_cancellation_token;
                   folly::CancellationCallback cb(
