@@ -101,6 +101,7 @@ enum class PublishDoneStatusCode : uint32_t {
   UPDATE_FAILED = 0x8,
   EXCESSIVE_LOAD = 0x9,
   MALFORMED_TRACK = 0x12,
+  PUBLISHER_LOST = 0x100, // proposed for the MoQT registry
   //
   SESSION_CLOSED = std::numeric_limits<uint32_t>::max()
 };

@@ -83,6 +83,7 @@ bool retryable(PublishDoneStatusCode code) {
     case PublishDoneStatusCode::GOING_AWAY:
     case PublishDoneStatusCode::TOO_FAR_BEHIND:
     case PublishDoneStatusCode::EXCESSIVE_LOAD:
+    case PublishDoneStatusCode::PUBLISHER_LOST:
     case PublishDoneStatusCode::SESSION_CLOSED:
       return true;
     case PublishDoneStatusCode::UNAUTHORIZED:
