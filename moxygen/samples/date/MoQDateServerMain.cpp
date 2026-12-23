@@ -38,6 +38,11 @@ DEFINE_string(
 DEFINE_bool(quic_transport, false, "Use raw QUIC transport");
 DEFINE_bool(publish, false, "Send PUBLISH to subscriber");
 DEFINE_string(ns, "moq-date", "Namespace for date track");
+DEFINE_int32(
+    interval_ms,
+    1000,
+    "Time between objects in ms. It must divide 60000 evenly. Each object's "
+    "payload is its index in the minute");
 DEFINE_string(
     versions,
     "",
@@ -169,8 +174,18 @@ int main(int argc, char* argv[]) {
     return 1;
   }
 
+  if (FLAGS_interval_ms <= 0 || 60000 % FLAGS_interval_ms != 0) {
+    XLOG(ERR) << "--interval_ms must divide 60000 evenly";
+    return 1;
+  }
+  const std::chrono::milliseconds interval(FLAGS_interval_ms);
+
   // Create publisher
-  auto publisher = std::make_shared<DatePublisher>(mode, FLAGS_ns);
+  auto publisher = std::make_shared<DatePublisher>(
+      mode,
+      FLAGS_ns,
+      [] { return std::chrono::system_clock::now(); },
+      interval);
 
   // Create logger factory if mlog path is specified
   std::shared_ptr<moxygen::FileMLoggerFactory> loggerFactory;
@@ -262,19 +277,27 @@ int main(int argc, char* argv[]) {
 
   // Clock loop: runs on the main evb so the sleep continuation always targets
   // a live executor. tick() hops to the publisher's session evb for fan-out.
-  // Ticks just after each wall-clock second starts, when the Largest Object
-  // that subscribers see first names that second.
+  // Each tick runs just after its interval starts, so the Largest Object that
+  // a new subscriber sees is in the current interval.
   folly::CancellationSource cancelSrc;
   co_withExecutor(
       &evb,
       folly::coro::co_invoke(
-          [&publisher, cancelSrc, &evb]() -> folly::coro::movable_task<void> {
+          [&publisher, cancelSrc, &evb, interval]()
+              -> folly::coro::movable_task<void> {
             folly::EventBaseThreadTimekeeper timekeeper(evb);
+            // Small enough that each wakeup lands in its own interval.
+            const auto offset = std::min<std::chrono::milliseconds>(
+                std::chrono::milliseconds(5), interval / 2);
             while (!cancelSrc.isCancellationRequested()) {
               publisher->tick();
               auto now = std::chrono::system_clock::now();
-              auto next = std::chrono::floor<std::chrono::seconds>(now) +
-                  std::chrono::seconds(1) + std::chrono::milliseconds(5);
+              auto sinceEpoch =
+                  std::chrono::duration_cast<std::chrono::milliseconds>(
+                      now.time_since_epoch());
+              auto next = std::chrono::system_clock::time_point(
+                              sinceEpoch - sinceEpoch % interval + interval) +
+                  offset;
               co_await folly::coro::co_withCancellation(
                   cancelSrc.getToken(),
                   folly::coro::sleep(

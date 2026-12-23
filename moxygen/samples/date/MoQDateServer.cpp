@@ -28,15 +28,26 @@ static const Extensions kExtensions{
     {} // empty immutable extensions
 };
 
+uint64_t ticksPerMinute(std::chrono::milliseconds interval) {
+  XCHECK(
+      interval.count() > 0 &&
+      std::chrono::minutes(1) % interval == std::chrono::milliseconds(0))
+      << "the interval must divide a minute";
+  return std::chrono::minutes(1) / interval;
+}
+
 } // namespace
 
 DatePublisher::DatePublisher(
     Mode mode,
     std::string ns,
-    std::function<std::chrono::system_clock::time_point()> clock)
+    std::function<std::chrono::system_clock::time_point()> clock,
+    std::chrono::milliseconds interval)
     : mode_(mode),
       ns_(std::move(ns)),
       forwarder_(dateTrackName()),
+      interval_(interval),
+      ticksPerMinute_(ticksPerMinute(interval)),
       clock_(std::move(clock)) {
   forwarder_.setLargest(nowLocation());
   auto cb = std::make_shared<FillCallback>();
@@ -67,7 +78,7 @@ folly::coro::movable_task<PublishRequest> DatePublisher::callPublish(
   // Use relayClient to publish to relayServer
   auto session = relayClient->getSession();
   if (!publisherEvb_) {
-    publisherEvb_ = executor.get();
+    startPublishing(executor.get(), nowLocation());
   }
 
   // MoQForwarder::Subscriber is itself a SubscriptionHandle, so add it to
@@ -112,17 +123,28 @@ void DatePublisher::removeSubscriber(
   forwarder_.removeSubscriber(sessionId, std::move(pubDone), reason);
 }
 
+void DatePublisher::startPublishing(
+    folly::Executor* executor,
+    AbsoluteLocation largest) {
+  forwarder_.setLargest(largest);
+  currentMinute_ = largest.group;
+  lastSecond_ = largest.object - 1;
+  publisherEvb_ = executor;
+}
+
 std::pair<uint64_t, uint64_t> DatePublisher::now() {
-  auto now = clock_();
-  auto in_time_t = std::chrono::system_clock::to_time_t(now);
-  // +1 is because object two objects are published at second=0
-  return {uint64_t(in_time_t / 60), uint64_t(in_time_t % 60)};
+  auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                clock_().time_since_epoch())
+                .count();
+  const int64_t minuteMs = 60000;
+  return {
+      uint64_t(ms / minuteMs), uint64_t((ms % minuteMs) / interval_.count())};
 }
 
 AbsoluteLocation DatePublisher::nowLocation() {
-  auto [minute, second] = now();
-  // +1 is because object two objects are published at second=0
-  return {minute, second + 1};
+  auto [minute, tick] = now();
+  // Object 0 is the minute, so tick t is object t + 1.
+  return {minute, tick + 1};
 }
 
 folly::coro::movable_task<Publisher::TrackStatusResult>
@@ -175,10 +197,7 @@ folly::coro::movable_task<Publisher::SubscribeResult> DatePublisher::subscribe(
   const auto reqCtx = MoQSession::getRequestContext();
   if (!publisherEvb_) {
     // The first subscription starts after the second the range check read.
-    forwarder_.setLargest(largest);
-    currentMinute_ = largest.group;
-    lastSecond_ = largest.object - 1;
-    publisherEvb_ = reqCtx.executor;
+    startPublishing(reqCtx.executor, largest);
   }
 
   auto subscriber =
@@ -287,8 +306,8 @@ Payload DatePublisher::secondPayload(uint64_t object) {
 folly::coro::movable_task<void> DatePublisher::catchup(
     std::shared_ptr<FetchConsumer> fetchPub,
     SubscribeRange range) {
-  if (range.start.object > 61) {
-    co_return;
+  if (range.start.object > ticksPerMinute_ + 1) {
+    range.start = AbsoluteLocation{range.start.group + 1, 0};
   }
   XLOG(ERR) << "Range: start=" << range.start.group << "." << range.start.object
             << " end=" << range.end.group << "." << range.end.object;
@@ -304,7 +323,7 @@ folly::coro::movable_task<void> DatePublisher::catchup(
           range.start.object,
           minutePayload(range.start.group),
           kExtensions);
-    } else if (range.start.object <= 60) {
+    } else if (range.start.object <= ticksPerMinute_) {
       res = fetchPub->object(
           range.start.group,
           subgroup,
@@ -331,7 +350,7 @@ folly::coro::movable_task<void> DatePublisher::catchup(
       }
     }
     range.start.object++;
-    if (range.start.object > 61) {
+    if (range.start.object > ticksPerMinute_ + 1) {
       range.start.group++;
       range.start.object = 0;
     }
@@ -356,40 +375,53 @@ void DatePublisher::tick() {
 }
 
 folly::coro::movable_task<void> DatePublisher::publishOnce() {
-  auto [minute, second] = now();
+  if (forwarder_.empty()) {
+    // The forwarder detached the open subgroup when its last subscriber
+    // left.
+    subgroupPub_.reset();
+    startPublishing(publisherEvb_, nowLocation());
+    co_return;
+  }
+  auto [minute, tick] = now();
+  // The clock stepped back into a minute whose group has ended.
+  if (minute < currentMinute_) {
+    co_return;
+  }
+  // At a new minute, publish the rest of the old one first, ending its group.
   if (minute != currentMinute_) {
-    if (subgroupPub_ && lastSecond_) {
-      // A tick can skip second 59, so end the group the minute change leaves
-      // open, one past its last object.
-      subgroupPub_->endOfGroup(*lastSecond_ + 2);
+    if (lastSecond_) {
+      publishTicks(currentMinute_, *lastSecond_ + 1, ticksPerMinute_ - 1);
     }
     subgroupPub_.reset();
     currentMinute_ = minute;
     lastSecond_.reset();
   }
-  if (forwarder_.empty()) {
-    // The forwarder detached the open subgroup when its last subscriber
-    // left.
-    subgroupPub_.reset();
-    forwarder_.setLargest(nowLocation());
+  // Ticks can repeat, or go back after a wall-clock step. MoQSession rejects
+  // an object ID that does not advance.
+  const uint64_t first = lastSecond_ ? *lastSecond_ + 1 : 0;
+  if (tick < first) {
     co_return;
   }
-  // Ticks can repeat a second, or go back after a wall-clock step.
-  // MoQSession rejects an object ID that does not advance.
-  if (lastSecond_ && second <= *lastSecond_) {
-    co_return;
-  }
-  lastSecond_ = second;
-  switch (mode_) {
-    case Mode::STREAM_PER_GROUP:
-      subgroupPub_ = publishDate(subgroupPub_, minute, second);
-      break;
-    case Mode::STREAM_PER_OBJECT:
-      publishDate(minute, second);
-      break;
-    case Mode::DATAGRAM:
-      publishDategram(minute, second);
-      break;
+  publishTicks(minute, first, tick);
+  lastSecond_ = tick;
+}
+
+void DatePublisher::publishTicks(
+    uint64_t group,
+    uint64_t first,
+    uint64_t last) {
+  for (auto tick = first; tick <= last; ++tick) {
+    switch (mode_) {
+      case Mode::STREAM_PER_GROUP:
+        subgroupPub_ = publishDate(subgroupPub_, group, tick);
+        break;
+      case Mode::STREAM_PER_OBJECT:
+        publishDate(group, tick);
+        break;
+      case Mode::DATAGRAM:
+        publishDategram(group, tick);
+        break;
+    }
   }
 }
 
@@ -423,7 +455,7 @@ std::shared_ptr<SubgroupConsumer> DatePublisher::publishDate(
     XLOG(DBG1) << "subgroup write failed: " << res.error().what();
     return nullptr;
   }
-  if (object >= 60) {
+  if (object >= ticksPerMinute_) {
     object++;
     subgroupPublisher->endOfGroup(object);
     return nullptr;
@@ -448,7 +480,7 @@ void DatePublisher::publishDate(uint64_t group, uint64_t second) {
   header.subgroup++;
   header.id++;
   forwarder_.objectStream(header, secondPayload(header.id));
-  if (header.id >= 60) {
+  if (header.id >= ticksPerMinute_) {
     header.subgroup++;
     header.id++;
     header.status = ObjectStatus::END_OF_GROUP;
@@ -471,7 +503,7 @@ void DatePublisher::publishDategram(uint64_t group, uint64_t second) {
   }
   header.id++;
   forwarder_.datagram(header, secondPayload(header.id));
-  if (header.id >= 60) {
+  if (header.id >= ticksPerMinute_) {
     header.id++;
     header.status = ObjectStatus::END_OF_GROUP;
     forwarder_.datagram(header, nullptr);

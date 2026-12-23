@@ -10,7 +10,9 @@
 #include <folly/io/async/Request.h>
 #include <folly/portability/GMock.h>
 #include <folly/portability/GTest.h>
+#include <moxygen/MoQClient.h>
 #include <moxygen/events/MoQFollyExecutorImpl.h>
+#include <moxygen/relay/MoQRelayClient.h>
 #include <moxygen/samples/date/DatePublisher.h>
 #include <moxygen/test/MockMoQSession.h>
 #include <moxygen/test/Mocks.h>
@@ -335,6 +337,11 @@ void append(Calls& to, const Calls& from) {
   to.insert(to.end(), from.begin(), from.end());
 }
 
+folly::coro::movable_task<folly::Expected<PublishOk, PublishError>> publishOk(
+    RequestID requestID) {
+  co_return PublishOk{.requestID = requestID};
+}
+
 // An executor the test drives by hand, as MoQRelayTest's is. MoQExecutor is a
 // member so that this class has a single folly::Executor base.
 class TestMoQExecutor : public folly::DrivableExecutor,
@@ -522,7 +529,8 @@ class DatePublisherTest : public Test {
   std::shared_ptr<DatePublisher> publisher_;
 };
 
-TEST_F(DatePublisherTest, MinuteChangeAfterSecond58EndsTheGroup) {
+// A late tick publishes the second that it missed, which ends the group.
+TEST_F(DatePublisherTest, MinuteChangeAfterSecond58FinishesTheMinute) {
   setClock(kMinute, 56);
   makePublisher();
   auto calls = std::make_shared<Calls>();
@@ -537,7 +545,8 @@ TEST_F(DatePublisherTest, MinuteChangeAfterSecond58EndsTheGroup) {
       beginSubgroupCall(kMinute),
       secondObjectCall(kMinute, 58),
       secondObjectCall(kMinute, 59),
-      endOfGroupCall(kMinute, 60),
+      secondObjectCall(kMinute, 60),
+      endOfGroupCall(kMinute, 61),
       beginSubgroupCall(kMinute + 1),
       minuteObjectCall(kMinute + 1),
       secondObjectCall(kMinute + 1, 1),
@@ -704,6 +713,71 @@ TEST_F(DatePublisherTest, FetchEndingTwoGroupsBeforeItsStartIsRefused) {
   EXPECT_EQ(res.error().errorCode, FetchErrorCode::INVALID_RANGE);
   EXPECT_EQ(res.error().reasonPhrase, "No objects");
   EXPECT_EQ(join(*calls), "");
+}
+
+TEST_F(DatePublisherTest, FetchStartingPastTheEndOfAGroupServesTheNextGroup) {
+  makeFetchPublisher();
+  auto calls = std::make_shared<Calls>();
+
+  auto res = fetch({kGroup - 2, 62}, {kGroup - 1, 0}, calls);
+
+  ASSERT_TRUE(res.hasValue()) << res.error().reasonPhrase;
+  Calls expected = wholeGroup(kGroup - 1);
+  expected.push_back(endOfFetchCall());
+  EXPECT_EQ(join(*calls), join(expected));
+}
+
+TEST_F(DatePublisherTest, ClockStepBackToAnEarlierMinutePublishesNothing) {
+  setClock(kMinute + 1, 10);
+  makePublisher();
+  auto calls = std::make_shared<Calls>();
+  auto session = makeSession();
+  subscribe(session, makeTrackConsumer(calls), 1);
+
+  tick(kMinute + 1, 11);
+  tick(kMinute, 30);
+  tick(kMinute + 1, 12);
+
+  const Calls expected{
+      beginSubgroupCall(kMinute + 1),
+      secondObjectCall(kMinute + 1, 12),
+      secondObjectCall(kMinute + 1, 13),
+  };
+  EXPECT_EQ(join(*calls), join(expected));
+}
+
+// The server makes its publisher before it connects to the relay.
+TEST_F(DatePublisherTest, PublishToARelayStartsAfterTheCurrentTick) {
+  setClock(kMinute, 5);
+  makePublisher();
+  auto calls = std::make_shared<Calls>();
+  auto session =
+      std::make_shared<NiceMock<MockMoQSession>>(exec_->moqExecutor());
+  EXPECT_CALL(*session, publish(_, _))
+      .WillOnce([calls](
+                    const PublishRequest& req,
+                    const std::shared_ptr<Publisher::SubscriptionHandle>&) {
+        return Subscriber::PublishResult(
+            Subscriber::PublishConsumerAndReplyTask{
+                makeTrackConsumer(calls), publishOk(req.requestID)});
+      });
+  auto client = std::make_unique<MoQClient>(
+      exec_->moqExecutor(), proxygen::URL("https://localhost/"));
+  client->moqSession_ = session;
+  MoQRelayClient relayClient(std::move(client));
+
+  setClock(kMinute, 10);
+  folly::coro::blockingWait(
+      publisher_->callPublish(
+          &relayClient, kDateTrack.trackNamespace, 0, exec_->moqExecutor()),
+      exec_.get());
+  tick(kMinute, 11);
+
+  const Calls expected{
+      beginSubgroupCall(kMinute),
+      secondObjectCall(kMinute, 12),
+  };
+  EXPECT_EQ(join(*calls), join(expected));
 }
 
 // Ticks before the first SUBSCRIBE publish nothing, so the publisher's

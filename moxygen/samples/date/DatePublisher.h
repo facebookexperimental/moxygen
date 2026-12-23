@@ -30,9 +30,9 @@ class DatePublisher : public Publisher,
   explicit DatePublisher(
       Mode mode,
       std::string ns = "moq-date",
-      std::function<std::chrono::system_clock::time_point()> clock = [] {
-        return std::chrono::system_clock::now();
-      });
+      std::function<std::chrono::system_clock::time_point()> clock =
+          [] { return std::chrono::system_clock::now(); },
+      std::chrono::milliseconds interval = std::chrono::seconds(1));
 
   folly::coro::movable_task<PublishRequest> callPublish(
       MoQRelayClient* relayClient,
@@ -89,13 +89,16 @@ class DatePublisher : public Publisher,
       std::shared_ptr<FetchConsumer> fetchPub,
       SubscribeRange range);
 
-  // Called each second from the clock loop running on the main evb.
+  // Called each interval from the clock loop running on the main evb.
   // Fires publishOnce on publisherEvb_ and returns immediately.
   void tick();
 
-  // Runs on publisherEvb_. Publishes one second of date data to all
+  // Runs on publisherEvb_. Publishes every tick since the last one to all
   // subscribers.
   folly::coro::movable_task<void> publishOnce();
+
+  // Publishes ticks first through last of group, in order.
+  void publishTicks(uint64_t group, uint64_t first, uint64_t last);
 
   std::shared_ptr<SubgroupConsumer> publishDate(
       std::shared_ptr<SubgroupConsumer> subgroupPublisher,
@@ -110,6 +113,9 @@ class DatePublisher : public Publisher,
   FullTrackName dateTrackName() const {
     return FullTrackName({TrackNamespace({ns_}), "date"});
   }
+
+  // The first tick that goes out is the one after largest.
+  void startPublishing(folly::Executor* executor, AbsoluteLocation largest);
 
   // Serves fills from this publisher's own fetch(). The publisher owns the
   // forwarder that owns this callback, so the pointer outlives it.
@@ -137,6 +143,8 @@ class DatePublisher : public Publisher,
   std::shared_ptr<SubgroupConsumer> subgroupPub_;
   uint64_t currentMinute_{0};
   std::optional<uint64_t> lastSecond_;
+  std::chrono::milliseconds interval_;
+  uint64_t ticksPerMinute_;
   // The wall clock that now() reads.
   std::function<std::chrono::system_clock::time_point()> clock_;
 };
