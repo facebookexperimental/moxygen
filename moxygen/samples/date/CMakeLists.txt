@@ -30,7 +30,7 @@ target_link_libraries(
   moxygen_moq_webtransport_client
   moxygen_moqclient
   moxygen_qmux_utils
-  moxygen_relay_moq_forwarder
+  moxygen_relay_moq_subscription_forwarder
   moxygen_relay_moq_relay_client
   moxygen_samples_util_qmux_relay_utils
   moxygen_util_signal_handler

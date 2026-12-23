@@ -166,11 +166,11 @@ bool MoQTestPublisher::collidesWithTimestamp(
       kObjectTimestampPropertyType;
 }
 
-std::shared_ptr<MoQForwarder> MoQTestPublisher::makeForwarder(
+std::shared_ptr<MoQSubscriptionForwarder> MoQTestPublisher::makeForwarder(
     const FullTrackName& ftn,
     uint64_t /*version*/,
     const TrackTiming& timing) {
-  auto forwarder = std::make_shared<MoQForwarder>(ftn);
+  auto forwarder = std::make_shared<MoQSubscriptionForwarder>(ftn);
   forwarder->setExtensions(makeTrackProperties(timing.info));
 
   auto cb = std::make_shared<TrackCallback>();
@@ -181,7 +181,7 @@ std::shared_ptr<MoQForwarder> MoQTestPublisher::makeForwarder(
 }
 
 void MoQTestPublisher::TrackCallback::fillRequested(
-    MoQForwarder* /*forwarder*/,
+    MoQSubscriptionForwarder* /*forwarder*/,
     std::shared_ptr<TrackConsumer> consumer,
     Fetch fetch) {
   auto p = publisher.lock();
@@ -197,7 +197,7 @@ void MoQTestPublisher::TrackCallback::fillRequested(
 
 void MoQTestPublisher::retireTrack(
     const FullTrackName& ftn,
-    const MoQForwarder* forwarder) {
+    const MoQSubscriptionForwarder* forwarder) {
   auto it = tracks_.find(ftn);
   // A track that ended and restarted has a different forwarder under the same
   // name.
@@ -262,7 +262,7 @@ MoQTestPublisher::subscribe(
   auto trackIt = tracks_.find(sub.fullTrackName);
   const bool isNewTrack = (trackIt == tracks_.end());
   TrackTiming timing;
-  std::shared_ptr<MoQForwarder> forwarder;
+  std::shared_ptr<MoQSubscriptionForwarder> forwarder;
   if (isNewTrack) {
     timing = makeTrackTiming(res.value());
     forwarder = makeForwarder(sub.fullTrackName, reqCtx.version, timing);
@@ -310,7 +310,7 @@ MoQTestPublisher::subscribe(
 
 folly::coro::movable_task<void> MoQTestPublisher::runTrack(
     FullTrackName ftn,
-    std::shared_ptr<MoQForwarder> forwarder,
+    std::shared_ptr<MoQSubscriptionForwarder> forwarder,
     MoQTestParameters params,
     RequestID requestID,
     TrackTiming timing) {
@@ -380,7 +380,7 @@ MoQTestPublisher::startPublishTrack(
         std::runtime_error(
             "PUBLISH failed: test integer extension collides with OBJECT_TIMESTAMP"));
   }
-  auto forwarder = std::make_shared<MoQForwarder>(std::move(ftn));
+  auto forwarder = std::make_shared<MoQSubscriptionForwarder>(std::move(ftn));
   auto timing = makeTrackTiming(params);
   // The pacer starts when the peer unpauses, which can be any time after
   // PUBLISH.
@@ -448,7 +448,7 @@ MoQTestPublisher::startPublishTrack(
 
 folly::coro::movable_task<void> MoQTestPublisher::streamPublishedTrack(
     std::shared_ptr<PublishedTrack> published,
-    std::shared_ptr<MoQForwarder> forwarder,
+    std::shared_ptr<MoQSubscriptionForwarder> forwarder,
     MoQTestParameters params,
     RequestID requestID,
     TrackTiming timing) {

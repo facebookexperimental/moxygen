@@ -26,7 +26,7 @@
 #include "moxygen/events/MoQExecutor.h"
 #include "moxygen/proxy/MoQFetchCacheWriter.h"
 #include "moxygen/proxy/MoQProxyFetchConsumer.h"
-#include "moxygen/relay/MoQForwarder.h"
+#include "moxygen/relay/MoQSubscriptionForwarder.h"
 
 namespace moxygen {
 
@@ -299,14 +299,14 @@ bool expiresBefore(const ReceivedGoaway& a, const ReceivedGoaway& b) {
 } // namespace
 
 struct MoQProxyTrack::TrackEndDrain {
-  std::vector<std::weak_ptr<MoQForwarder::Subscriber>> subscribers;
+  std::vector<std::weak_ptr<MoQSubscriptionForwarder::Subscriber>> subscribers;
 };
 
 class MoQProxyTrack::DownstreamSubscriptionHandle final
     : public SubscriptionHandle {
  public:
   explicit DownstreamSubscriptionHandle(
-      std::shared_ptr<MoQForwarder::Subscriber> subscriber,
+      std::shared_ptr<MoQSubscriptionForwarder::Subscriber> subscriber,
       std::weak_ptr<MoQProxyTrack> track)
       : SubscriptionHandle(subscriber->subscribeOk()),
         subscriber_(std::move(subscriber)),
@@ -356,22 +356,23 @@ class MoQProxyTrack::DownstreamSubscriptionHandle final
   }
 
  private:
-  std::shared_ptr<MoQForwarder::Subscriber> subscriber_;
+  std::shared_ptr<MoQSubscriptionForwarder::Subscriber> subscriber_;
   std::weak_ptr<MoQProxyTrack> track_;
 };
 
-class MoQProxyTrack::ForwarderCallback final : public MoQForwarder::Callback {
+class MoQProxyTrack::ForwarderCallback final
+    : public MoQSubscriptionForwarder::Callback {
  public:
   explicit ForwarderCallback(std::weak_ptr<MoQProxyTrack> track)
       : track_(std::move(track)) {}
 
-  void onEmpty(MoQForwarder*) override {
+  void onEmpty(MoQSubscriptionForwarder*) override {
     if (auto track = track_.lock()) {
       track->onForwarderEmpty();
     }
   }
 
-  void onPublishDone(MoQForwarder*) override {
+  void onPublishDone(MoQSubscriptionForwarder*) override {
     if (auto track = track_.lock()) {
       track->onUpstreamPublishDone();
     }
@@ -397,7 +398,7 @@ class MoQProxyTrack::SubgroupRecorder final : public SubgroupConsumer {
       uint64_t group,
       uint64_t subgroup,
       std::shared_ptr<SubgroupConsumer> leg,
-      std::shared_ptr<MoQForwarder::SubgroupForwarder> cachedLeg,
+      std::shared_ptr<MoQSubscriptionForwarder::SubgroupForwarder> cachedLeg,
       std::shared_ptr<MoQProxyObjectTap> objectTap)
       : attemptActive_(std::move(attemptActive)),
         attemptObjects_(std::move(attemptObjects)),
@@ -688,7 +689,7 @@ class MoQProxyTrack::SubgroupRecorder final : public SubgroupConsumer {
   uint64_t group_;
   uint64_t subgroup_;
   std::shared_ptr<SubgroupConsumer> leg_;
-  std::shared_ptr<MoQForwarder::SubgroupForwarder> cachedLeg_;
+  std::shared_ptr<MoQSubscriptionForwarder::SubgroupForwarder> cachedLeg_;
   std::shared_ptr<MoQProxyObjectTap> objectTap_;
   // The object being streamed, while an observer watches.
   MoQProxyObjectId objectId_;
@@ -710,7 +711,7 @@ class MoQProxyTrack::Recorder final
       public std::enable_shared_from_this<Recorder> {
  public:
   Recorder(
-      std::shared_ptr<MoQForwarder> forwarder,
+      std::shared_ptr<MoQSubscriptionForwarder> forwarder,
       std::weak_ptr<MoQGroupCache> cache,
       std::weak_ptr<MoQProxyTrack> track,
       std::shared_ptr<MoQProxyObjectTap> objectTap)
@@ -1229,7 +1230,7 @@ class MoQProxyTrack::Recorder final
     std::weak_ptr<SubgroupRecorder> subgroup;
   };
 
-  std::shared_ptr<MoQForwarder> forwarder_;
+  std::shared_ptr<MoQSubscriptionForwarder> forwarder_;
   std::weak_ptr<MoQGroupCache> cache_;
   std::weak_ptr<MoQProxyTrack> track_;
   std::shared_ptr<MoQProxyObjectTap> objectTap_;
@@ -1315,7 +1316,7 @@ MoQProxyTrack::MoQProxyTrack(
     std::shared_ptr<MoQProxyTrackObserver> observer)
     : fullTrackName_(std::move(fullTrackName)),
       upstreamProviders_(std::move(upstreamProviders)),
-      forwarder_(std::make_shared<MoQForwarder>(fullTrackName_)),
+      forwarder_(std::make_shared<MoQSubscriptionForwarder>(fullTrackName_)),
       cache_(
           cacheConfig.maxGroups > 0 && cacheConfig.budget
               ? std::make_shared<MoQGroupCache>(

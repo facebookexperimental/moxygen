@@ -18,12 +18,12 @@ moxygen_add_test(TARGET MoQCacheTests
     Folly::folly_io_async_scoped_event_base_thread
 )
 
-moxygen_add_test(TARGET MoQForwarderTest
-  PREFIX "MoQForwarder"
+moxygen_add_test(TARGET MoQSubscriptionForwarderTest
+  PREFIX "MoQSubscriptionForwarder"
   SOURCES
-    MoQForwarderTest.cpp
+    MoQSubscriptionForwarderTest.cpp
   DEPENDS
-    moxygen_relay_moq_forwarder
+    moxygen_relay_moq_subscription_forwarder
     moqtestutils
     testmain
     Folly::folly_coro_gtest_helpers

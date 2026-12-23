@@ -15,8 +15,8 @@
 #include <moxygen/Publisher.h>
 #include <moxygen/Subscriber.h>
 #include <moxygen/events/MoQFollyExecutorImpl.h>
-#include <moxygen/relay/MoQForwarder.h>
 #include <moxygen/relay/MoQRelayClient.h>
+#include <moxygen/relay/MoQSubscriptionForwarder.h>
 #include <atomic>
 #include <memory>
 #include <mutex>
@@ -94,7 +94,7 @@ class MoQAudioPublisher
   std::unique_ptr<folly::ScopedEventBaseThread> evbThread_;
   std::shared_ptr<MoQFollyExecutorImpl> moqExecutor_;
   std::unique_ptr<MoQRelayClient> relayClient_;
-  MoQForwarder audioForwarder_;
+  MoQSubscriptionForwarder audioForwarder_;
   AbsoluteLocation largestAudio_{0, 0};
   std::shared_ptr<TrackConsumer> audioTrackPublisher_;
   bool audioPublishReady_{false};

@@ -9,7 +9,7 @@
 #include <folly/portability/GMock.h>
 #include <folly/portability/GTest.h>
 #include <moxygen/MoQTrackProperties.h>
-#include <moxygen/relay/MoQForwarder.h>
+#include <moxygen/relay/MoQSubscriptionForwarder.h>
 #include <moxygen/test/MockMoQSession.h>
 #include <moxygen/test/Mocks.h>
 #include <moxygen/test/TestUtils.h>
@@ -22,7 +22,7 @@ namespace moxygen::test {
 const TrackNamespace kFwdTestNamespace{{"test", "namespace"}};
 const FullTrackName kFwdTestTrackName{kFwdTestNamespace, "track1"};
 
-class MoQForwarderTest : public ::testing::Test {
+class MoQSubscriptionForwarderTest : public ::testing::Test {
  protected:
   std::shared_ptr<MockMoQSession> createMockSession(
       uint64_t version = kVersionDraftCurrent) {
@@ -108,7 +108,7 @@ class MoQForwarderTest : public ::testing::Test {
     return consumer;
   }
 
-  void endPublish(MoQForwarder& forwarder) {
+  void endPublish(MoQSubscriptionForwarder& forwarder) {
     forwarder.publishDone(
         PublishDone{
             RequestID(0),
@@ -118,8 +118,8 @@ class MoQForwarderTest : public ::testing::Test {
   }
 
   // Add a subscriber to a forwarder using only forwarder APIs.
-  std::shared_ptr<MoQForwarder::Subscriber> addSubscriber(
-      MoQForwarder& forwarder,
+  std::shared_ptr<MoQSubscriptionForwarder::Subscriber> addSubscriber(
+      MoQSubscriptionForwarder& forwarder,
       std::shared_ptr<MoQSession> session,
       std::shared_ptr<TrackConsumer> consumer,
       RequestID requestID = RequestID(0),
@@ -133,7 +133,7 @@ class MoQForwarderTest : public ::testing::Test {
   }
 
   AssertionResult applyForwardUpdate(
-      const std::shared_ptr<MoQForwarder::Subscriber>& subscriber,
+      const std::shared_ptr<MoQSubscriptionForwarder::Subscriber>& subscriber,
       RequestID requestID,
       bool forward) {
     RequestUpdate update;
@@ -150,7 +150,7 @@ class MoQForwarderTest : public ::testing::Test {
   // Runs on executor_, so a waiting resume stays pending until a drain.
   folly::SemiFuture<folly::Expected<RequestOk, RequestError>>
   startForwardUpdate(
-      const std::shared_ptr<MoQForwarder::Subscriber>& subscriber,
+      const std::shared_ptr<MoQSubscriptionForwarder::Subscriber>& subscriber,
       RequestID requestID,
       bool forward) {
     RequestUpdate update;
@@ -177,7 +177,7 @@ class MoQForwarderTest : public ::testing::Test {
   folly::ManualExecutor executor_;
 
   AssertionResult pauseAndResumeForwarding(
-      const std::shared_ptr<MoQForwarder::Subscriber>& subscriber) {
+      const std::shared_ptr<MoQSubscriptionForwarder::Subscriber>& subscriber) {
     auto pauseRes = applyForwardUpdate(subscriber, RequestID(2), false);
     if (!pauseRes) {
       return pauseRes;
@@ -188,39 +188,40 @@ class MoQForwarderTest : public ::testing::Test {
 
 namespace {
 
-class MockSubscriberRemovedCallback : public MoQForwarder::Callback {
+class MockSubscriberRemovedCallback
+    : public MoQSubscriptionForwarder::Callback {
  public:
-  MOCK_METHOD(void, onEmpty, (MoQForwarder*), (override));
+  MOCK_METHOD(void, onEmpty, (MoQSubscriptionForwarder*), (override));
   MOCK_METHOD(
       void,
       onSubscriberRemoved,
-      (MoQForwarder*, SessionId, RequestID),
+      (MoQSubscriptionForwarder*, SessionId, RequestID),
       (override));
 };
 
 // Simulates the production scenario where onEmpty destroys the forwarder.
-class ForwarderDestroyingCallback : public MoQForwarder::Callback {
+class ForwarderDestroyingCallback : public MoQSubscriptionForwarder::Callback {
  public:
   explicit ForwarderDestroyingCallback(
-      std::shared_ptr<MoQForwarder>& forwarderRef)
+      std::shared_ptr<MoQSubscriptionForwarder>& forwarderRef)
       : forwarderRef_(forwarderRef) {}
 
-  void onEmpty(MoQForwarder*) override {
+  void onEmpty(MoQSubscriptionForwarder*) override {
     forwarderRef_.reset();
   }
 
  private:
-  std::shared_ptr<MoQForwarder>& forwarderRef_;
+  std::shared_ptr<MoQSubscriptionForwarder>& forwarderRef_;
 };
 
-struct CountingCallback : public MoQForwarder::Callback {
-  void onEmpty(MoQForwarder*) override {
+struct CountingCallback : public MoQSubscriptionForwarder::Callback {
+  void onEmpty(MoQSubscriptionForwarder*) override {
     onEmptyCount++;
   }
-  void onPublishDone(MoQForwarder*) override {
+  void onPublishDone(MoQSubscriptionForwarder*) override {
     onPublishDoneCount++;
   }
-  void forwardChanged(MoQForwarder*, bool forward) override {
+  void forwardChanged(MoQSubscriptionForwarder*, bool forward) override {
     forwardChanges.push_back(forward);
   }
   size_t onEmptyCount{0};
@@ -230,32 +231,34 @@ struct CountingCallback : public MoQForwarder::Callback {
 
 // Holds each LargestPromise, as a relay does while its upstream update is in
 // flight.
-struct PromiseHoldingCallback : public MoQForwarder::Callback {
-  void onEmpty(MoQForwarder*) override {}
+struct PromiseHoldingCallback : public MoQSubscriptionForwarder::Callback {
+  void onEmpty(MoQSubscriptionForwarder*) override {}
   void forwardChanged(
-      MoQForwarder*,
+      MoQSubscriptionForwarder*,
       bool forward,
-      MoQForwarder::LargestPromise largest) override {
+      MoQSubscriptionForwarder::LargestPromise largest) override {
     if (forward) {
       promises.push_back(std::move(largest));
     }
   }
-  void fillRequested(MoQForwarder*, std::shared_ptr<TrackConsumer>, Fetch fetch)
-      override {
+  void fillRequested(
+      MoQSubscriptionForwarder*,
+      std::shared_ptr<TrackConsumer>,
+      Fetch fetch) override {
     fills.push_back(std::move(fetch));
   }
-  std::vector<MoQForwarder::LargestPromise> promises;
+  std::vector<MoQSubscriptionForwarder::LargestPromise> promises;
   std::vector<Fetch> fills;
 };
 
 // Answers a resume before forwardChanged returns, and reads the forwarder's
 // Largest, which applies the reply.
-struct InlineReplyCallback : public MoQForwarder::Callback {
-  void onEmpty(MoQForwarder*) override {}
+struct InlineReplyCallback : public MoQSubscriptionForwarder::Callback {
+  void onEmpty(MoQSubscriptionForwarder*) override {}
   void forwardChanged(
-      MoQForwarder* fwd,
+      MoQSubscriptionForwarder* fwd,
       bool forward,
-      MoQForwarder::LargestPromise largest) override {
+      MoQSubscriptionForwarder::LargestPromise largest) override {
     if (forward) {
       largest.complete(reply);
       fwd->largest();
@@ -264,9 +267,9 @@ struct InlineReplyCallback : public MoQForwarder::Callback {
   AbsoluteLocation reply;
 };
 
-struct TestNGRCallback : public MoQForwarder::Callback {
-  void onEmpty(MoQForwarder*) override {}
-  void newGroupRequested(MoQForwarder*, uint64_t group) override {
+struct TestNGRCallback : public MoQSubscriptionForwarder::Callback {
+  void onEmpty(MoQSubscriptionForwarder*) override {}
+  void newGroupRequested(MoQSubscriptionForwarder*, uint64_t group) override {
     calls.push_back(group);
   }
   std::vector<uint64_t> calls;
@@ -308,7 +311,9 @@ void expectStopSending(MockSubgroupConsumer& subgroup, uint64_t objectID) {
 
 // Test: Forwarder only gives late-joining subscribers a subgroup at object
 // boundaries, never mid-object.
-TEST_F(MoQForwarderTest, ForwarderOnlyCreatesSubgroupsBeforeObjectData) {
+TEST_F(
+    MoQSubscriptionForwarderTest,
+    ForwarderOnlyCreatesSubgroupsBeforeObjectData) {
   auto subscriber1 = createMockSession();
   auto subscriber2 = createMockSession();
   auto subscriber3 = createMockSession();
@@ -341,7 +346,8 @@ TEST_F(MoQForwarderTest, ForwarderOnlyCreatesSubgroupsBeforeObjectData) {
 
   EXPECT_CALL(*mockConsumer3, beginSubgroup(_, _, _, _)).Times(0);
 
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
 
   auto sub1Handle =
       addSubscriber(*forwarder, subscriber1, mockConsumer1, RequestID(1));
@@ -374,7 +380,7 @@ TEST_F(MoQForwarderTest, ForwarderOnlyCreatesSubgroupsBeforeObjectData) {
 // Test: the subgroup ID encoding a subscriber gets depends on where its stream
 // starts. The implicit "subgroup ID = first object ID" form is only correct for
 // a stream whose opening object has the subgroup ID for its object ID.
-TEST_F(MoQForwarderTest, SubgroupIDFormatDependsOnJoinPoint) {
+TEST_F(MoQSubscriptionForwarderTest, SubgroupIDFormatDependsOnJoinPoint) {
   auto captureBeginSubgroup =
       [this](moxygen::TrackConsumer::BeginSubgroupOptions& captured) {
         auto consumer = createMockConsumer();
@@ -395,7 +401,8 @@ TEST_F(MoQForwarderTest, SubgroupIDFormatDependsOnJoinPoint) {
         return consumer;
       };
 
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
 
   moxygen::TrackConsumer::BeginSubgroupOptions atOpen;
   auto atOpenConsumer = captureBeginSubgroup(atOpen);
@@ -449,13 +456,14 @@ TEST_F(MoQForwarderTest, SubgroupIDFormatDependsOnJoinPoint) {
 // Test: Graceful session draining - publishDone drains subscribers but does
 // not reset open subgroups. Draining subscribers are removed when their last
 // subgroup closes.
-TEST_F(MoQForwarderTest, GracefulSessionDraining) {
+TEST_F(MoQSubscriptionForwarderTest, GracefulSessionDraining) {
   std::array<std::shared_ptr<MoQSession>, 3> subscribers;
   for (auto& s : subscribers) {
     s = createMockSession();
   }
 
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
 
   std::array<std::shared_ptr<MockSubgroupConsumer>, 2> sub0_sgs;
   std::shared_ptr<MockSubgroupConsumer> sub1_sg0;
@@ -521,10 +529,13 @@ TEST_F(MoQForwarderTest, GracefulSessionDraining) {
 // Test: A draining subscriber is not given a subgroup it never opened when
 // that subgroup delivers more objects after publishDone, and the subgroup it
 // is draining still finishes.
-TEST_F(MoQForwarderTest, DrainingSubscriberDoesNotOpenLateSubgroup) {
+TEST_F(
+    MoQSubscriptionForwarderTest,
+    DrainingSubscriberDoesNotOpenLateSubgroup) {
   auto session0 = createMockSession();
   auto session1 = createMockSession();
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
   auto consumer0 = createSessionLikeConsumer();
   auto consumer1 = createSessionLikeConsumer();
   auto drainingSubgroup = createMockSubgroupConsumer();
@@ -553,8 +564,9 @@ TEST_F(MoQForwarderTest, DrainingSubscriberDoesNotOpenLateSubgroup) {
   EXPECT_TRUE(sg0->endOfSubgroup().hasValue());
 }
 
-TEST_F(MoQForwarderTest, DeferredPublishDoneKeepsLateSubscriber) {
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+TEST_F(MoQSubscriptionForwarderTest, DeferredPublishDoneKeepsLateSubscriber) {
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
   forwarder->setDeferPublishDone(true);
   auto callback = std::make_shared<CountingCallback>();
   forwarder->setCallback(callback);
@@ -606,8 +618,11 @@ TEST_F(MoQForwarderTest, DeferredPublishDoneKeepsLateSubscriber) {
   EXPECT_EQ(callback->onEmptyCount, 1);
 }
 
-TEST_F(MoQForwarderTest, DeferredPublishDoneMayDestroyForwarderOnReset) {
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+TEST_F(
+    MoQSubscriptionForwarderTest,
+    DeferredPublishDoneMayDestroyForwarderOnReset) {
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
   forwarder->setDeferPublishDone(true);
   forwarder->setCallback(
       std::make_shared<ForwarderDestroyingCallback>(forwarder));
@@ -632,8 +647,11 @@ TEST_F(MoQForwarderTest, DeferredPublishDoneMayDestroyForwarderOnReset) {
   EXPECT_EQ(forwarder, nullptr);
 }
 
-TEST_F(MoQForwarderTest, DeferredPublishDoneDeliveredWhenOwnerReleases) {
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+TEST_F(
+    MoQSubscriptionForwarderTest,
+    DeferredPublishDoneDeliveredWhenOwnerReleases) {
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
   forwarder->setDeferPublishDone(true);
   auto consumer = createMockConsumer();
   auto subgroup = createMockSubgroupConsumer();
@@ -656,9 +674,10 @@ TEST_F(MoQForwarderTest, DeferredPublishDoneDeliveredWhenOwnerReleases) {
 // Test: A subgroup begun after publishDone is CANCELLED rather than registered
 // with no subscriber able to take it, so the forwarder still empties once the
 // draining subscriber finishes.
-TEST_F(MoQForwarderTest, SubgroupBegunAfterPublishDoneIsCancelled) {
+TEST_F(MoQSubscriptionForwarderTest, SubgroupBegunAfterPublishDoneIsCancelled) {
   auto session = createMockSession();
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
   auto callback = std::make_shared<CountingCallback>();
   forwarder->setCallback(callback);
   auto consumer = createSessionLikeConsumer();
@@ -685,9 +704,12 @@ TEST_F(MoQForwarderTest, SubgroupBegunAfterPublishDoneIsCancelled) {
 
 // Test: A draining subscriber is not sent objectStreams or datagrams, and the
 // subgroup it is draining still finishes.
-TEST_F(MoQForwarderTest, DrainingSubscriberIsNotSentObjectStreamsOrDatagrams) {
+TEST_F(
+    MoQSubscriptionForwarderTest,
+    DrainingSubscriberIsNotSentObjectStreamsOrDatagrams) {
   auto session = createMockSession();
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
   auto consumer = createSessionLikeConsumer();
   auto drainingSubgroup = createMockSubgroupConsumer();
   EXPECT_CALL(*consumer, beginSubgroup(0, 0, _, _))
@@ -711,9 +733,12 @@ TEST_F(MoQForwarderTest, DrainingSubscriberIsNotSentObjectStreamsOrDatagrams) {
 
 // Test: An object on a subgroup that only a draining subscriber could still
 // have taken is CANCELLED.
-TEST_F(MoQForwarderTest, DrainingSubscriberDoesNotKeepLaggingSubgroupAlive) {
+TEST_F(
+    MoQSubscriptionForwarderTest,
+    DrainingSubscriberDoesNotKeepLaggingSubgroupAlive) {
   auto session = createMockSession();
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
   auto consumer = createSessionLikeConsumer();
   EXPECT_CALL(*consumer, beginSubgroup(0, 1, _, _));
   EXPECT_CALL(*consumer, beginSubgroup(0, 0, _, _)).Times(0);
@@ -739,9 +764,12 @@ TEST_F(MoQForwarderTest, DrainingSubscriberDoesNotKeepLaggingSubgroupAlive) {
 
 // Test: Re-beginning a subgroup that only a draining subscriber lacks is
 // CANCELLED, since that subscriber cannot reopen it.
-TEST_F(MoQForwarderTest, DuplicateSubgroupIsNotReopenedForDrainingSubscriber) {
+TEST_F(
+    MoQSubscriptionForwarderTest,
+    DuplicateSubgroupIsNotReopenedForDrainingSubscriber) {
   auto session = createMockSession();
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
   auto consumer = createSessionLikeConsumer();
   EXPECT_CALL(*consumer, beginSubgroup(0, 1, _, _));
   EXPECT_CALL(*consumer, beginSubgroup(0, 0, _, _)).Times(0);
@@ -769,8 +797,9 @@ TEST_F(MoQForwarderTest, DuplicateSubgroupIsNotReopenedForDrainingSubscriber) {
   EXPECT_EQ(duplicate.error().code, MoQPublishError::CANCELLED);
 }
 
-TEST_F(MoQForwarderTest, RemoveSubscriberNotifiesBeforeOnEmpty) {
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+TEST_F(MoQSubscriptionForwarderTest, RemoveSubscriberNotifiesBeforeOnEmpty) {
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
   auto callback = std::make_shared<StrictMock<MockSubscriberRemovedCallback>>();
   forwarder->setCallback(callback);
   auto session = createMockSession();
@@ -783,7 +812,7 @@ TEST_F(MoQForwarderTest, RemoveSubscriberNotifiesBeforeOnEmpty) {
         *callback,
         onSubscriberRemoved(
             forwarder.get(), session->sessionId(), RequestID(32)))
-        .WillOnce([&](MoQForwarder* owner, SessionId, RequestID) {
+        .WillOnce([&](MoQSubscriptionForwarder* owner, SessionId, RequestID) {
           EXPECT_TRUE(owner->empty());
           EXPECT_EQ(subscriber->forwarder, nullptr);
         });
@@ -796,8 +825,11 @@ TEST_F(MoQForwarderTest, RemoveSubscriberNotifiesBeforeOnEmpty) {
   EXPECT_EQ(forwarder->findSubscriber(session->sessionId()), nullptr);
 }
 
-TEST_F(MoQForwarderTest, UnsubscribeNotifiesOnceWhileAnotherSubscriberRemains) {
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+TEST_F(
+    MoQSubscriptionForwarderTest,
+    UnsubscribeNotifiesOnceWhileAnotherSubscriberRemains) {
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
   auto callback = std::make_shared<StrictMock<MockSubscriberRemovedCallback>>();
   forwarder->setCallback(callback);
   auto firstSession = createMockSession();
@@ -822,8 +854,11 @@ TEST_F(MoQForwarderTest, UnsubscribeNotifiesOnceWhileAnotherSubscriberRemains) {
   EXPECT_EQ(first->forwarder, nullptr);
 }
 
-TEST_F(MoQForwarderTest, UnsubscribeNotifiesBeforeOnEmptyDestroysForwarder) {
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+TEST_F(
+    MoQSubscriptionForwarderTest,
+    UnsubscribeNotifiesBeforeOnEmptyDestroysForwarder) {
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
   auto callback = std::make_shared<StrictMock<MockSubscriberRemovedCallback>>();
   forwarder->setCallback(callback);
   auto session = createMockSession();
@@ -836,14 +871,14 @@ TEST_F(MoQForwarderTest, UnsubscribeNotifiesBeforeOnEmptyDestroysForwarder) {
     EXPECT_CALL(
         *callback,
         onSubscriberRemoved(owner, session->sessionId(), RequestID(32)))
-        .WillOnce([&](MoQForwarder* notified, SessionId, RequestID) {
-          EXPECT_EQ(forwarder.get(), notified);
-          EXPECT_TRUE(notified->empty());
-          EXPECT_EQ(subscriber->forwarder, nullptr);
-        });
-    EXPECT_CALL(*callback, onEmpty(owner)).WillOnce([&](MoQForwarder*) {
-      forwarder.reset();
-    });
+        .WillOnce(
+            [&](MoQSubscriptionForwarder* notified, SessionId, RequestID) {
+              EXPECT_EQ(forwarder.get(), notified);
+              EXPECT_TRUE(notified->empty());
+              EXPECT_EQ(subscriber->forwarder, nullptr);
+            });
+    EXPECT_CALL(*callback, onEmpty(owner))
+        .WillOnce([&](MoQSubscriptionForwarder*) { forwarder.reset(); });
   }
 
   subscriber->unsubscribe();
@@ -853,8 +888,11 @@ TEST_F(MoQForwarderTest, UnsubscribeNotifiesBeforeOnEmptyDestroysForwarder) {
   subscriber->unsubscribe();
 }
 
-TEST_F(MoQForwarderTest, UnsubscribeNotifiesOnceWhenResetReentersTheHandle) {
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+TEST_F(
+    MoQSubscriptionForwarderTest,
+    UnsubscribeNotifiesOnceWhenResetReentersTheHandle) {
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
   auto callback = std::make_shared<StrictMock<MockSubscriberRemovedCallback>>();
   forwarder->setCallback(callback);
   auto session = createMockSession();
@@ -889,8 +927,11 @@ TEST_F(MoQForwarderTest, UnsubscribeNotifiesOnceWhenResetReentersTheHandle) {
 
 // An open upstream subgroup holds back onEmpty, so the last subscriber leaving
 // must stop forwarding on its own. onEmpty follows when the subgroup closes.
-TEST_F(MoQForwarderTest, LastUnsubscribeWithOpenSubgroupStopsForwarding) {
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+TEST_F(
+    MoQSubscriptionForwarderTest,
+    LastUnsubscribeWithOpenSubgroupStopsForwarding) {
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
   auto callback = std::make_shared<CountingCallback>();
   forwarder->setCallback(callback);
   auto consumer = createMockConsumer();
@@ -913,8 +954,11 @@ TEST_F(MoQForwarderTest, LastUnsubscribeWithOpenSubgroupStopsForwarding) {
   EXPECT_EQ(callback->forwardChanges, startedThenStopped);
 }
 
-TEST_F(MoQForwarderTest, LastUnsubscribeWithoutOpenSubgroupFiresOnlyOnEmpty) {
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+TEST_F(
+    MoQSubscriptionForwarderTest,
+    LastUnsubscribeWithoutOpenSubgroupFiresOnlyOnEmpty) {
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
   auto callback = std::make_shared<CountingCallback>();
   forwarder->setCallback(callback);
   auto subscriber = addSubscriber(
@@ -929,10 +973,11 @@ TEST_F(MoQForwarderTest, LastUnsubscribeWithoutOpenSubgroupFiresOnlyOnEmpty) {
 }
 
 // Test: removeSubscriber immediately resets all open subgroups.
-TEST_F(MoQForwarderTest, RemoveSessionResetsOpenSubgroups) {
+TEST_F(MoQSubscriptionForwarderTest, RemoveSessionResetsOpenSubgroups) {
   auto subscriber = createMockSession();
 
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
 
   std::array<std::shared_ptr<MockSubgroupConsumer>, 2> sgs;
   auto consumer = createMockConsumer();
@@ -977,10 +1022,11 @@ TEST_F(MoQForwarderTest, RemoveSessionResetsOpenSubgroups) {
 }
 
 // Test: Draining subscriber is removed when subgroup closes with error.
-TEST_F(MoQForwarderTest, DrainingSubscriberRemovedOnSubgroupError) {
+TEST_F(MoQSubscriptionForwarderTest, DrainingSubscriberRemovedOnSubgroupError) {
   auto subscriber = createMockSession();
 
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
 
   std::array<std::shared_ptr<MockSubgroupConsumer>, 3> sgs;
   auto consumer = createMockConsumer();
@@ -1033,7 +1079,9 @@ TEST_F(MoQForwarderTest, DrainingSubscriberRemovedOnSubgroupError) {
 
 // Test: Subscriber that unsubscribes does not receive objects published after
 // publishDone. A late subscriber joining after publishDone is rejected.
-TEST_F(MoQForwarderTest, SubscriberUnsubscribeDoesNotReceiveNewObjects) {
+TEST_F(
+    MoQSubscriptionForwarderTest,
+    SubscriberUnsubscribeDoesNotReceiveNewObjects) {
   auto subscriber1 = createMockSession();
   auto subscriber2 = createMockSession();
 
@@ -1055,7 +1103,8 @@ TEST_F(MoQForwarderTest, SubscriberUnsubscribeDoesNotReceiveNewObjects) {
 
   EXPECT_CALL(*mockConsumer2, beginSubgroup(_, _, _, _)).Times(0);
 
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
 
   auto sub1Handle =
       addSubscriber(*forwarder, subscriber1, mockConsumer1, RequestID(1));
@@ -1085,7 +1134,9 @@ TEST_F(MoQForwarderTest, SubscriberUnsubscribeDoesNotReceiveNewObjects) {
 
 // Test: Data operations return CANCELLED when all subscribers fail and are
 // removed.
-TEST_F(MoQForwarderTest, DataOperationCancelledWhenAllSubscribersFail) {
+TEST_F(
+    MoQSubscriptionForwarderTest,
+    DataOperationCancelledWhenAllSubscribersFail) {
   std::array<std::shared_ptr<MoQSession>, 2> subscribers;
   std::array<std::shared_ptr<MockTrackConsumer>, 2> consumers;
   std::array<std::shared_ptr<MockSubgroupConsumer>, 2> sgs;
@@ -1118,7 +1169,8 @@ TEST_F(MoQForwarderTest, DataOperationCancelledWhenAllSubscribersFail) {
         });
   }
 
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
   for (size_t i = 0; i < 2; ++i) {
     auto h = addSubscriber(
         *forwarder, subscribers[i], consumers[i], RequestID(i + 1));
@@ -1143,7 +1195,9 @@ TEST_F(MoQForwarderTest, DataOperationCancelledWhenAllSubscribersFail) {
 
 // Test: Partial subscriber failure does not cancel data operations while other
 // subscribers remain.
-TEST_F(MoQForwarderTest, PartialSubscriberFailureDoesNotCancelData) {
+TEST_F(
+    MoQSubscriptionForwarderTest,
+    PartialSubscriberFailureDoesNotCancelData) {
   std::array<std::shared_ptr<MoQSession>, 3> subscribers;
   std::array<std::shared_ptr<MockTrackConsumer>, 3> consumers;
   std::array<std::shared_ptr<MockSubgroupConsumer>, 3> sgs;
@@ -1195,7 +1249,8 @@ TEST_F(MoQForwarderTest, PartialSubscriberFailureDoesNotCancelData) {
         });
   }
 
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
   for (size_t i = 0; i < 3; ++i) {
     auto h = addSubscriber(
         *forwarder, subscribers[i], consumers[i], RequestID(i + 1));
@@ -1219,10 +1274,11 @@ TEST_F(MoQForwarderTest, PartialSubscriberFailureDoesNotCancelData) {
 }
 
 // Test: SubscribeUpdate can decrease start location via requestUpdate.
-TEST_F(MoQForwarderTest, SubscribeUpdateStartLocationCanDecrease) {
+TEST_F(MoQSubscriptionForwarderTest, SubscribeUpdateStartLocationCanDecrease) {
   auto subscriberSession = createMockSession();
 
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
   auto consumer = createMockConsumer();
 
   SubscribeRequest sub;
@@ -1255,8 +1311,11 @@ TEST_F(MoQForwarderTest, SubscribeUpdateStartLocationCanDecrease) {
 // Test: a requestUpdate whose new end is before its new start is a
 // request-level error, and leaves the subscription's range untouched rather
 // than half applied.
-TEST_F(MoQForwarderTest, SubscribeUpdateEndBeforeStartLeavesRangeUnchanged) {
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+TEST_F(
+    MoQSubscriptionForwarderTest,
+    SubscribeUpdateEndBeforeStartLeavesRangeUnchanged) {
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
   auto consumer = createMockConsumer();
 
   SubscribeRequest sub;
@@ -1287,8 +1346,10 @@ TEST_F(MoQForwarderTest, SubscribeUpdateEndBeforeStartLeavesRangeUnchanged) {
 
 // A relative or Next Object start in an update resolves against Largest
 // Object, like the same filter on a SUBSCRIBE.
-TEST_F(MoQForwarderTest, RequestUpdateRelativeStartResolvesAgainstLargest) {
-  auto forwarder = std::make_shared<MoQForwarder>(
+TEST_F(
+    MoQSubscriptionForwarderTest,
+    RequestUpdateRelativeStartResolvesAgainstLargest) {
+  auto forwarder = std::make_shared<MoQSubscriptionForwarder>(
       kFwdTestTrackName, AbsoluteLocation{10, 3});
   SubscribeRequest sub;
   sub.fullTrackName = kFwdTestTrackName;
@@ -1322,8 +1383,9 @@ TEST_F(MoQForwarderTest, RequestUpdateRelativeStartResolvesAgainstLargest) {
 
 // With no objects yet, a relative start in an update lands where the same
 // filter on a SUBSCRIBE would.
-TEST_F(MoQForwarderTest, RequestUpdateRelativeStartWithoutLargest) {
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+TEST_F(MoQSubscriptionForwarderTest, RequestUpdateRelativeStartWithoutLargest) {
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
   SubscribeRequest sub;
   sub.fullTrackName = kFwdTestTrackName;
   sub.requestID = RequestID(1);
@@ -1350,9 +1412,10 @@ TEST_F(MoQForwarderTest, RequestUpdateRelativeStartWithoutLargest) {
 }
 
 TEST_F(
-    MoQForwarderTest,
+    MoQSubscriptionForwarderTest,
     RequestUpdateForwardResumeReopensTombstonedSubgroupDraft18) {
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
   auto consumer = createMockConsumer();
   auto sg1 = createMockSubgroupConsumer();
   auto sg2 = createMockSubgroupConsumer();
@@ -1377,9 +1440,10 @@ TEST_F(
 }
 
 TEST_F(
-    MoQForwarderTest,
+    MoQSubscriptionForwarderTest,
     RequestUpdateForwardResumeAllowsDuplicateSubgroupDraft18) {
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
   auto consumer = createMockConsumer();
   auto sg1 = createMockSubgroupConsumer();
   auto sg2 = createMockSubgroupConsumer();
@@ -1405,9 +1469,10 @@ TEST_F(
 }
 
 TEST_F(
-    MoQForwarderTest,
+    MoQSubscriptionForwarderTest,
     RequestUpdateForwardResumeReopensTombstonedSubgroupPreDraft18) {
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
   auto consumer = createMockConsumer();
   auto sg1 = createMockSubgroupConsumer();
   auto sg2 = createMockSubgroupConsumer();
@@ -1433,10 +1498,11 @@ TEST_F(
 
 // Test: Subgroup is tombstoned after CANCELLED error (soft error), keeping the
 // subscription alive for subsequent subgroups.
-TEST_F(MoQForwarderTest, SubgroupTombstonedAfterCancelledError) {
+TEST_F(MoQSubscriptionForwarderTest, SubgroupTombstonedAfterCancelledError) {
   auto subscriber = createMockSession();
 
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
   auto consumer = createMockConsumer();
   std::shared_ptr<MockSubgroupConsumer> sg;
 
@@ -1492,10 +1558,13 @@ TEST_F(MoQForwarderTest, SubgroupTombstonedAfterCancelledError) {
 
 // Test: Objects published to a tombstoned subgroup are skipped for that
 // subscriber.
-TEST_F(MoQForwarderTest, TombstonedSubgroupIgnoresSubsequentObjects) {
+TEST_F(
+    MoQSubscriptionForwarderTest,
+    TombstonedSubgroupIgnoresSubsequentObjects) {
   auto subscriber = createMockSession();
 
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
   auto consumer = createMockConsumer();
   std::shared_ptr<MockSubgroupConsumer> sg;
 
@@ -1540,10 +1609,13 @@ TEST_F(MoQForwarderTest, TombstonedSubgroupIgnoresSubsequentObjects) {
 
 // Test: a subscriber that renews its interest with forward=true is already
 // forwarding, so clearing its tombstones cannot wait for a false->true flip.
-TEST_F(MoQForwarderTest, ForwardUpdateClearsTombstoneWhileForwarding) {
+TEST_F(
+    MoQSubscriptionForwarderTest,
+    ForwardUpdateClearsTombstoneWhileForwarding) {
   auto subscriber = createMockSession();
 
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
   auto consumer = createMockConsumer();
   std::shared_ptr<MockSubgroupConsumer> refused;
   std::shared_ptr<MockSubgroupConsumer> renewed;
@@ -1596,10 +1668,13 @@ TEST_F(MoQForwarderTest, ForwardUpdateClearsTombstoneWhileForwarding) {
 // Test: A subscriber whose only subgroup was tombstoned is removed by
 // publishDone.  The subgroup's stream is already gone, so nothing else would
 // ever close it and the subscriber would drain forever.
-TEST_F(MoQForwarderTest, DrainingSubscriberRemovedWhenOnlyTombstonesRemain) {
+TEST_F(
+    MoQSubscriptionForwarderTest,
+    DrainingSubscriberRemovedWhenOnlyTombstonesRemain) {
   auto subscriber = createMockSession();
 
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
   auto consumer = createMockConsumer();
   std::shared_ptr<MockSubgroupConsumer> sg;
 
@@ -1643,10 +1718,13 @@ TEST_F(MoQForwarderTest, DrainingSubscriberRemovedWhenOnlyTombstonesRemain) {
 
 // Test: Tombstoning the last open subgroup of an already-draining subscriber
 // removes it.
-TEST_F(MoQForwarderTest, TombstoneAfterPublishDoneRemovesDrainingSubscriber) {
+TEST_F(
+    MoQSubscriptionForwarderTest,
+    TombstoneAfterPublishDoneRemovesDrainingSubscriber) {
   auto subscriber = createMockSession();
 
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
   auto consumer = createMockConsumer();
   std::shared_ptr<MockSubgroupConsumer> sg;
 
@@ -1690,10 +1768,11 @@ TEST_F(MoQForwarderTest, TombstoneAfterPublishDoneRemovesDrainingSubscriber) {
 // Test: A soft error on an object that also finishes the subgroup leaves no
 // tombstone behind.  Nothing reopens a finished subgroup to clear it later, so
 // one left here would outlive the subgroup for the life of the subscription.
-TEST_F(MoQForwarderTest, TombstoneClearedWhenSubgroupFinishes) {
+TEST_F(MoQSubscriptionForwarderTest, TombstoneClearedWhenSubgroupFinishes) {
   auto subscriber = createMockSession();
 
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
   auto consumer = createMockConsumer();
   std::shared_ptr<MockSubgroupConsumer> sg;
 
@@ -1724,10 +1803,11 @@ TEST_F(MoQForwarderTest, TombstoneClearedWhenSubgroupFinishes) {
 // Test: onEmpty fires exactly once when beginSubgroup loses its last
 // subscriber.  The new subgroup is not in subgroups_ yet, so the removal
 // inside the loop is already what empties the forwarder.
-TEST_F(MoQForwarderTest, BeginSubgroupErrorFiresOnEmptyOnce) {
+TEST_F(MoQSubscriptionForwarderTest, BeginSubgroupErrorFiresOnEmptyOnce) {
   auto subscriber = createMockSession();
 
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
   auto callback = std::make_shared<CountingCallback>();
   forwarder->setCallback(callback);
   auto consumer = createMockConsumer();
@@ -1750,10 +1830,13 @@ TEST_F(MoQForwarderTest, BeginSubgroupErrorFiresOnEmptyOnce) {
 
 // Test: A draining subscriber with both a tombstoned and a still-open subgroup
 // survives until the open one closes.
-TEST_F(MoQForwarderTest, DrainingSubscriberWaitsForNonTombstonedSubgroup) {
+TEST_F(
+    MoQSubscriptionForwarderTest,
+    DrainingSubscriberWaitsForNonTombstonedSubgroup) {
   auto subscriber = createMockSession();
 
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
   auto consumer = createMockConsumer();
   std::array<std::shared_ptr<MockSubgroupConsumer>, 2> sgs;
 
@@ -1807,7 +1890,9 @@ TEST_F(MoQForwarderTest, DrainingSubscriberWaitsForNonTombstonedSubgroup) {
 // Test: Tombstoning one subscriber mid-iteration does not disturb the others.
 // The forwarder removes subscribers from inside its own subscriber loop, so
 // this pins the iteration against that.
-TEST_F(MoQForwarderTest, TombstoneDuringDrainLeavesOtherSubscribersIntact) {
+TEST_F(
+    MoQSubscriptionForwarderTest,
+    TombstoneDuringDrainLeavesOtherSubscribersIntact) {
   std::array<std::shared_ptr<MoQSession>, 3> subscribers;
   std::array<std::shared_ptr<MockTrackConsumer>, 3> consumers;
   std::array<std::shared_ptr<MockSubgroupConsumer>, 3> sgs;
@@ -1816,7 +1901,8 @@ TEST_F(MoQForwarderTest, TombstoneDuringDrainLeavesOtherSubscribersIntact) {
     consumers[i] = createMockConsumer();
   }
 
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
 
   for (size_t i = 0; i < 3; ++i) {
     EXPECT_CALL(*consumers[i], beginSubgroup(0, 0, _, _))
@@ -1840,7 +1926,7 @@ TEST_F(MoQForwarderTest, TombstoneDuringDrainLeavesOtherSubscribersIntact) {
         });
   }
 
-  std::array<std::shared_ptr<MoQForwarder::Subscriber>, 3> subs;
+  std::array<std::shared_ptr<MoQSubscriptionForwarder::Subscriber>, 3> subs;
   for (size_t i = 0; i < 3; ++i) {
     subs[i] = addSubscriber(
         *forwarder, subscribers[i], consumers[i], RequestID(i + 1));
@@ -1880,10 +1966,13 @@ TEST_F(MoQForwarderTest, TombstoneDuringDrainLeavesOtherSubscribersIntact) {
 // Test: A duplicate subgroup resets the subscriber's open stream for it.  If
 // that was the last stream a draining subscriber was waiting on, and the
 // subgroup can't be reopened, the subscriber has to be retired.
-TEST_F(MoQForwarderTest, DuplicateSubgroupRetiresDrainingSubscriber) {
+TEST_F(
+    MoQSubscriptionForwarderTest,
+    DuplicateSubgroupRetiresDrainingSubscriber) {
   auto subscriber = createMockSession();
 
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
   auto consumer = createMockConsumer();
   std::shared_ptr<MockSubgroupConsumer> sg;
 
@@ -1930,11 +2019,12 @@ TEST_F(MoQForwarderTest, DuplicateSubgroupRetiresDrainingSubscriber) {
 
 // Test: Late joiner gets a subgroup even after another subscriber tombstoned
 // it.
-TEST_F(MoQForwarderTest, LateJoinerGetsSubgroupAfterTombstone) {
+TEST_F(MoQSubscriptionForwarderTest, LateJoinerGetsSubgroupAfterTombstone) {
   auto subscriber1 = createMockSession();
   auto subscriber2 = createMockSession();
 
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
 
   auto consumer1 = createMockConsumer();
   std::shared_ptr<MockSubgroupConsumer> sg1;
@@ -1991,10 +2081,11 @@ TEST_F(MoQForwarderTest, LateJoinerGetsSubgroupAfterTombstone) {
 }
 
 // Test: Hard errors (WRITE_ERROR) remove the entire subscription.
-TEST_F(MoQForwarderTest, HardErrorsRemoveSubscriber) {
+TEST_F(MoQSubscriptionForwarderTest, HardErrorsRemoveSubscriber) {
   auto subscriber = createMockSession();
 
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
   auto consumer = createMockConsumer();
   std::shared_ptr<MockSubgroupConsumer> sg;
 
@@ -2040,10 +2131,11 @@ TEST_F(MoQForwarderTest, HardErrorsRemoveSubscriber) {
 }
 
 // Test: endOfSubgroup returning WRITE_ERROR (hard error) does not crash.
-TEST_F(MoQForwarderTest, EndOfSubgroupHardErrorDoesNotCrash) {
+TEST_F(MoQSubscriptionForwarderTest, EndOfSubgroupHardErrorDoesNotCrash) {
   auto subscriberSession = createMockSession();
 
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
   auto consumer = createMockConsumer();
   std::shared_ptr<MockSubgroupConsumer> sg;
 
@@ -2079,10 +2171,11 @@ TEST_F(MoQForwarderTest, EndOfSubgroupHardErrorDoesNotCrash) {
 
 // Test: Resetting a subgroup while the forwarder's last subscriber is draining
 // must not crash (use-after-free scenario).
-TEST_F(MoQForwarderTest, ResetDuringDrainingDoesNotCrash) {
+TEST_F(MoQSubscriptionForwarderTest, ResetDuringDrainingDoesNotCrash) {
   auto session = createMockSession();
 
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
   auto callback = std::make_shared<ForwarderDestroyingCallback>(forwarder);
   forwarder->setCallback(callback);
 
@@ -2128,11 +2221,14 @@ TEST_F(MoQForwarderTest, ResetDuringDrainingDoesNotCrash) {
 }
 
 // Test: Same as above but with multiple subscribers draining simultaneously.
-TEST_F(MoQForwarderTest, ResetDuringDrainingMultipleSubscribersDoesNotCrash) {
+TEST_F(
+    MoQSubscriptionForwarderTest,
+    ResetDuringDrainingMultipleSubscribersDoesNotCrash) {
   auto session1 = createMockSession();
   auto session2 = createMockSession();
 
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
   auto callback = std::make_shared<ForwarderDestroyingCallback>(forwarder);
   forwarder->setCallback(callback);
 
@@ -2203,10 +2299,13 @@ TEST_F(MoQForwarderTest, ResetDuringDrainingMultipleSubscribersDoesNotCrash) {
 // subgroup, which fires onEmpty and destroys the forwarder.  An upstream owner
 // still holding the SubgroupForwarder (e.g. MoQCache's writeback) then delivers
 // the terminal reset() - that must not touch the destroyed forwarder.
-TEST_F(MoQForwarderTest, SubgroupDetachedWhenErrorDestroysForwarder) {
+TEST_F(
+    MoQSubscriptionForwarderTest,
+    SubgroupDetachedWhenErrorDestroysForwarder) {
   auto session = createMockSession();
 
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
   auto callback = std::make_shared<ForwarderDestroyingCallback>(forwarder);
   forwarder->setCallback(callback);
 
@@ -2242,11 +2341,14 @@ TEST_F(MoQForwarderTest, SubgroupDetachedWhenErrorDestroysForwarder) {
 
 // Test: Extensions set on the forwarder are included in SubscribeOk for all
 // subscribers.
-TEST_F(MoQForwarderTest, ExtensionsIncludedInSubscribeOkForSubscribers) {
+TEST_F(
+    MoQSubscriptionForwarderTest,
+    ExtensionsIncludedInSubscribeOkForSubscribers) {
   auto session1 = createMockSession();
   auto session2 = createMockSession();
 
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
   Extensions ext;
   ext.insertMutableExtension(Extension{kDeliveryTimeoutExtensionType, 7000});
   ext.insertMutableExtension(Extension{0xDEAD'0000, 123});
@@ -2298,9 +2400,10 @@ TEST_F(MoQForwarderTest, ExtensionsIncludedInSubscribeOkForSubscribers) {
 }
 
 // Test: tryProcessNewGroupRequest gating and clearing logic.
-TEST_F(MoQForwarderTest, ForwarderNGRGatingAndClearingLogic) {
+TEST_F(MoQSubscriptionForwarderTest, ForwarderNGRGatingAndClearingLogic) {
   auto cb = std::make_shared<TestNGRCallback>();
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
   forwarder->setCallback(cb);
 
   forwarder->tryProcessNewGroupRequest(makeNGRParams(5));
@@ -2343,10 +2446,11 @@ TEST_F(MoQForwarderTest, ForwarderNGRGatingAndClearingLogic) {
 
 // Test: publishDone on a forwarder with a forward-only subscriber (null
 // trackConsumer) must not crash.
-TEST_F(MoQForwarderTest, PublishDoneWithForwardOnlySubscriber) {
+TEST_F(MoQSubscriptionForwarderTest, PublishDoneWithForwardOnlySubscriber) {
   auto session = createMockSession();
 
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
 
   auto subscriber =
       forwarder->addSubscriber(session->sessionId(), /*forward=*/true);
@@ -2366,10 +2470,13 @@ TEST_F(MoQForwarderTest, PublishDoneWithForwardOnlySubscriber) {
 
 // Test: removeSubscriber with a PublishDone on a forward-only subscriber (null
 // trackConsumer) must not crash.
-TEST_F(MoQForwarderTest, RemoveForwardOnlySubscriberWithPublishDone) {
+TEST_F(
+    MoQSubscriptionForwarderTest,
+    RemoveForwardOnlySubscriberWithPublishDone) {
   auto session = createMockSession();
 
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
 
   auto subscriber =
       forwarder->addSubscriber(session->sessionId(), /*forward=*/true);
@@ -2398,7 +2505,9 @@ TEST_F(MoQForwarderTest, RemoveForwardOnlySubscriberWithPublishDone) {
 //      forwarder re-checked range.start on the existing sg and silently
 //      skipped it, stranding it with a partial object and tripping
 //      validatePublish on the next beginObject downstream.
-TEST_F(MoQForwarderTest, SubscriberOnPublishOkDoesNotStrandPartialObject) {
+TEST_F(
+    MoQSubscriptionForwarderTest,
+    SubscriberOnPublishOkDoesNotStrandPartialObject) {
   auto subscriberSession = createMockSession();
   auto mockConsumer = createMockConsumer();
 
@@ -2428,7 +2537,8 @@ TEST_F(MoQForwarderTest, SubscriberOnPublishOkDoesNotStrandPartialObject) {
                 sg);
       });
 
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
 
   auto subscriber =
       addSubscriber(*forwarder, subscriberSession, mockConsumer, RequestID(1));
@@ -2468,9 +2578,10 @@ TEST_F(MoQForwarderTest, SubscriberOnPublishOkDoesNotStrandPartialObject) {
           std::string(kObjectLength - kInitialLength, 'b'));
 }
 
-TEST_F(MoQForwarderTest, Draft22PublishOkPreservesPublishState) {
+TEST_F(MoQSubscriptionForwarderTest, Draft22PublishOkPreservesPublishState) {
   auto session = createMockSession(kVersionDraft22);
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
   auto subscriber =
       forwarder->addSubscriber(session->sessionId(), /*forward=*/false);
   ASSERT_NE(subscriber, nullptr);
@@ -2490,9 +2601,12 @@ TEST_F(MoQForwarderTest, Draft22PublishOkPreservesPublishState) {
   EXPECT_EQ(subscriber->range.start, (AbsoluteLocation{0, 0}));
 }
 
-TEST_F(MoQForwarderTest, Draft18PublishOkAppliesDefaultForwardState) {
+TEST_F(
+    MoQSubscriptionForwarderTest,
+    Draft18PublishOkAppliesDefaultForwardState) {
   auto session = createMockSession(kVersionDraft18);
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
   auto subscriber =
       forwarder->addSubscriber(session->sessionId(), /*forward=*/false);
   ASSERT_NE(subscriber, nullptr);
@@ -2509,11 +2623,12 @@ TEST_F(MoQForwarderTest, Draft18PublishOkAppliesDefaultForwardState) {
 // Test: Destroying the forwarder detaches all subscribers; subsequent
 // unsubscribe / requestUpdate calls on the surviving Subscriber handle must
 // not crash.
-TEST_F(MoQForwarderTest, SubscriberDetachedOnForwarderDestruction) {
+TEST_F(MoQSubscriptionForwarderTest, SubscriberDetachedOnForwarderDestruction) {
   auto session = createMockSession();
   auto consumer = createMockConsumer();
 
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
   auto subscriber = addSubscriber(*forwarder, session, consumer, RequestID(1));
   ASSERT_NE(subscriber, nullptr);
   ASSERT_NE(subscriber->forwarder, nullptr);
@@ -2551,7 +2666,9 @@ TEST_F(MoQForwarderTest, SubscriberDetachedOnForwarderDestruction) {
 // during detach(), while subscribers are still reachable: once forwarder_ is
 // null, forEachSubscriberSubgroup bails and any later reset() is lost, leaving
 // the consumer without its required terminal.
-TEST_F(MoQForwarderTest, SubgroupConsumersResetOnForwarderDestruction) {
+TEST_F(
+    MoQSubscriptionForwarderTest,
+    SubgroupConsumersResetOnForwarderDestruction) {
   auto session = createMockSession();
   auto consumer = createMockConsumer();
 
@@ -2568,7 +2685,8 @@ TEST_F(MoQForwarderTest, SubgroupConsumersResetOnForwarderDestruction) {
                 sg);
       });
 
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
   auto subscriber = addSubscriber(*forwarder, session, consumer, RequestID(1));
   ASSERT_NE(subscriber, nullptr);
 
@@ -2592,8 +2710,10 @@ TEST_F(MoQForwarderTest, SubgroupConsumersResetOnForwarderDestruction) {
 // Test: A Joining Fetch is only permitted when the associated subscription is
 // in Forward State 1. Against a non-forwarding subscription it must be rejected
 // with a request-level INVALID_RANGE error rather than a session error.
-TEST_F(MoQForwarderTest, JoiningFetchNonForwardingSubscriptionIsRequestError) {
-  auto forwarder = std::make_shared<MoQForwarder>(
+TEST_F(
+    MoQSubscriptionForwarderTest,
+    JoiningFetchNonForwardingSubscriptionIsRequestError) {
+  auto forwarder = std::make_shared<MoQSubscriptionForwarder>(
       kFwdTestTrackName, AbsoluteLocation{10, 5});
   auto session = createMockSession();
 
@@ -2616,8 +2736,10 @@ TEST_F(MoQForwarderTest, JoiningFetchNonForwardingSubscriptionIsRequestError) {
 // Test: the Joining Location follows the last Forward State 0 -> 1 transition,
 // so a subscription that pauses while the track advances rejoins at the point
 // where delivery resumes. REQUEST_UPDATE_OK carries the same Location.
-TEST_F(MoQForwarderTest, JoiningFetchAfterResumeAnchorsAtResumeLargest) {
-  auto forwarder = std::make_shared<MoQForwarder>(
+TEST_F(
+    MoQSubscriptionForwarderTest,
+    JoiningFetchAfterResumeAnchorsAtResumeLargest) {
+  auto forwarder = std::make_shared<MoQSubscriptionForwarder>(
       kFwdTestTrackName, AbsoluteLocation{10, 5});
   auto session = createMockSession();
 
@@ -2654,16 +2776,16 @@ TEST_F(MoQForwarderTest, JoiningFetchAfterResumeAnchorsAtResumeLargest) {
 }
 
 // A paused subscriber on a forwarder at {10, 5}.
-class MoQForwarderResumeTest : public MoQForwarderTest {
+class MoQSubscriptionForwarderResumeTest : public MoQSubscriptionForwarderTest {
  protected:
   void SetUp() override {
-    forwarder_ = std::make_shared<MoQForwarder>(
+    forwarder_ = std::make_shared<MoQSubscriptionForwarder>(
         kFwdTestTrackName, AbsoluteLocation{10, 5});
     forwarder_->setCallback(callback_);
     subscriber_ = addPausedSubscriber(RequestID(1));
   }
 
-  std::shared_ptr<MoQForwarder::Subscriber> addPausedSubscriber(
+  std::shared_ptr<MoQSubscriptionForwarder::Subscriber> addPausedSubscriber(
       RequestID requestID) {
     SubscribeRequest sub;
     sub.fullTrackName = kFwdTestTrackName;
@@ -2674,15 +2796,15 @@ class MoQForwarderResumeTest : public MoQForwarderTest {
         createMockSession()->sessionId(), sub, createMockConsumer());
   }
 
-  std::shared_ptr<MoQForwarder> forwarder_;
+  std::shared_ptr<MoQSubscriptionForwarder> forwarder_;
   std::shared_ptr<PromiseHoldingCallback> callback_{
       std::make_shared<PromiseHoldingCallback>()};
-  std::shared_ptr<MoQForwarder::Subscriber> subscriber_;
+  std::shared_ptr<MoQSubscriptionForwarder::Subscriber> subscriber_;
 };
 
 // Test: the resume's REQUEST_UPDATE_OK waits for upstream and reports the
 // Largest Object from upstream's reply, which ends the gap.
-TEST_F(MoQForwarderResumeTest, ResumeWaitsForUpstreamLargest) {
+TEST_F(MoQSubscriptionForwarderResumeTest, ResumeWaitsForUpstreamLargest) {
   auto ok = startForwardUpdate(subscriber_, RequestID(2), true);
   ASSERT_EQ(callback_->promises.size(), 1);
   EXPECT_FALSE(ok.isReady());
@@ -2699,7 +2821,7 @@ TEST_F(MoQForwarderResumeTest, ResumeWaitsForUpstreamLargest) {
 
 // Test: an object arrives before upstream's reply and goes to the subscriber
 // live, so the OK reports the reply's Largest Object, not the object.
-TEST_F(MoQForwarderResumeTest, UpstreamReplyWinsOverEarlierObject) {
+TEST_F(MoQSubscriptionForwarderResumeTest, UpstreamReplyWinsOverEarlierObject) {
   auto ok = startForwardUpdate(subscriber_, RequestID(2), true);
   ASSERT_EQ(callback_->promises.size(), 1);
   forwarder_->updateLargest(12, 3);
@@ -2716,7 +2838,9 @@ TEST_F(MoQForwarderResumeTest, UpstreamReplyWinsOverEarlierObject) {
 
 // Test: a joining FETCH that resolves after upstream's reply but before the
 // resuming update runs again ends at the reply's Largest Object.
-TEST_F(MoQForwarderResumeTest, ResumeSetsReplyLargestBeforeUpdateResumes) {
+TEST_F(
+    MoQSubscriptionForwarderResumeTest,
+    ResumeSetsReplyLargestBeforeUpdateResumes) {
   auto ok = startForwardUpdate(subscriber_, RequestID(2), true);
   ASSERT_EQ(callback_->promises.size(), 1);
   auto start = subscriber_->range.start;
@@ -2735,7 +2859,9 @@ TEST_F(MoQForwarderResumeTest, ResumeSetsReplyLargestBeforeUpdateResumes) {
 
 // Test: a fill in the resume update resolves against upstream's Largest Object,
 // not the one from before the pause.
-TEST_F(MoQForwarderResumeTest, FillInResumeWaitsForUpstreamLargest) {
+TEST_F(
+    MoQSubscriptionForwarderResumeTest,
+    FillInResumeWaitsForUpstreamLargest) {
   RequestUpdate update;
   update.requestID = RequestID(2);
   update.existingRequestID = RequestID(1);
@@ -2763,7 +2889,9 @@ TEST_F(MoQForwarderResumeTest, FillInResumeWaitsForUpstreamLargest) {
 // Test: a fill-only update that arrives while the subscriber's resume is
 // pending resolves against the reply's Largest Object, not an object that
 // reached the subscriber live first.
-TEST_F(MoQForwarderResumeTest, FillDuringPendingResumeUsesJoiningLocation) {
+TEST_F(
+    MoQSubscriptionForwarderResumeTest,
+    FillDuringPendingResumeUsesJoiningLocation) {
   auto resume = startForwardUpdate(subscriber_, RequestID(2), true);
   ASSERT_EQ(callback_->promises.size(), 1);
   forwarder_->updateLargest(12, 3);
@@ -2793,7 +2921,9 @@ TEST_F(MoQForwarderResumeTest, FillDuringPendingResumeUsesJoiningLocation) {
 
 // Test: a second forward=1 update while the subscriber's resume is pending
 // waits for the reply, so both OKs report the reply's Largest Object.
-TEST_F(MoQForwarderResumeTest, RepeatForwardDuringPendingResumeWaits) {
+TEST_F(
+    MoQSubscriptionForwarderResumeTest,
+    RepeatForwardDuringPendingResumeWaits) {
   auto resume = startForwardUpdate(subscriber_, RequestID(2), true);
   ASSERT_EQ(callback_->promises.size(), 1);
   auto repeat = startForwardUpdate(subscriber_, RequestID(3), true);
@@ -2809,7 +2939,9 @@ TEST_F(MoQForwarderResumeTest, RepeatForwardDuringPendingResumeWaits) {
 
 // Test: a relative filter in the resume update resolves against upstream's
 // Largest Object, not the one from before the pause.
-TEST_F(MoQForwarderResumeTest, RelativeFilterInResumeUsesUpstreamLargest) {
+TEST_F(
+    MoQSubscriptionForwarderResumeTest,
+    RelativeFilterInResumeUsesUpstreamLargest) {
   RequestUpdate update;
   update.requestID = RequestID(2);
   update.existingRequestID = RequestID(1);
@@ -2830,7 +2962,9 @@ TEST_F(MoQForwarderResumeTest, RelativeFilterInResumeUsesUpstreamLargest) {
 // Test: a fill-only update from another subscriber while a resume is in flight
 // waits for upstream's Largest Object instead of using the one before the
 // pause.
-TEST_F(MoQForwarderResumeTest, FillDuringPendingResumeWaitsForUpstreamLargest) {
+TEST_F(
+    MoQSubscriptionForwarderResumeTest,
+    FillDuringPendingResumeWaitsForUpstreamLargest) {
   auto other = addPausedSubscriber(RequestID(5));
   auto resume = startForwardUpdate(subscriber_, RequestID(2), true);
   ASSERT_EQ(callback_->promises.size(), 1);
@@ -2860,7 +2994,9 @@ TEST_F(MoQForwarderResumeTest, FillDuringPendingResumeWaitsForUpstreamLargest) {
 
 // Test: a filter-only update with a relative start from another subscriber
 // while a resume is in flight resolves against upstream's Largest Object.
-TEST_F(MoQForwarderResumeTest, RelativeFilterDuringPendingResumeUsesUpstream) {
+TEST_F(
+    MoQSubscriptionForwarderResumeTest,
+    RelativeFilterDuringPendingResumeUsesUpstream) {
   auto other = addPausedSubscriber(RequestID(5));
   auto resume = startForwardUpdate(subscriber_, RequestID(2), true);
   ASSERT_EQ(callback_->promises.size(), 1);
@@ -2883,7 +3019,7 @@ TEST_F(MoQForwarderResumeTest, RelativeFilterDuringPendingResumeUsesUpstream) {
 
 // Test: a fill that waits for upstream's Largest Object uses the filter and
 // priority from its own update, even if a later update replaces them.
-TEST_F(MoQForwarderResumeTest, FillKeepsFilterFromItsUpdate) {
+TEST_F(MoQSubscriptionForwarderResumeTest, FillKeepsFilterFromItsUpdate) {
   auto other = addPausedSubscriber(RequestID(5));
   auto resume = startForwardUpdate(subscriber_, RequestID(2), true);
   ASSERT_EQ(callback_->promises.size(), 1);
@@ -2922,8 +3058,8 @@ TEST_F(MoQForwarderResumeTest, FillKeepsFilterFromItsUpdate) {
 
 // Test: updateLargest moves a start that depends on Largest, and leaves an
 // absolute or unfiltered start where it was.
-TEST_F(MoQForwarderTest, UpdateLargestMovesARelativeStart) {
-  auto forwarder = std::make_shared<MoQForwarder>(
+TEST_F(MoQSubscriptionForwarderTest, UpdateLargestMovesARelativeStart) {
+  auto forwarder = std::make_shared<MoQSubscriptionForwarder>(
       kFwdTestTrackName, AbsoluteLocation{10, 5});
   auto attach = [&](LocationFilter filter) {
     SubscribeRequest sub;
@@ -2950,7 +3086,9 @@ TEST_F(MoQForwarderTest, UpdateLargestMovesARelativeStart) {
 
 // Test: destroying the LargestPromise, as a relay does when its upstream update
 // fails, releases the OK with the Largest from where the subscriber resumed.
-TEST_F(MoQForwarderResumeTest, DestroyedPromiseReleasesWithJoinPoint) {
+TEST_F(
+    MoQSubscriptionForwarderResumeTest,
+    DestroyedPromiseReleasesWithJoinPoint) {
   auto ok = startForwardUpdate(subscriber_, RequestID(2), true);
   ASSERT_EQ(callback_->promises.size(), 1);
 
@@ -2964,7 +3102,7 @@ TEST_F(MoQForwarderResumeTest, DestroyedPromiseReleasesWithJoinPoint) {
 
 // Test: a second subscriber that resumes while the first resume is in flight
 // does not start another one, and waits on the pending one.
-TEST_F(MoQForwarderResumeTest, SecondResumerWaitsOnPendingResume) {
+TEST_F(MoQSubscriptionForwarderResumeTest, SecondResumerWaitsOnPendingResume) {
   auto second = addPausedSubscriber(RequestID(5));
   auto firstOk = startForwardUpdate(subscriber_, RequestID(2), true);
   auto secondOk = startForwardUpdate(second, RequestID(6), true);
@@ -2982,7 +3120,7 @@ TEST_F(MoQForwarderResumeTest, SecondResumerWaitsOnPendingResume) {
 // Test: forward 1, 0, 1 while upstream answers each in order. The pause does
 // not wait. Each resume waits until no reply is pending, so both report the
 // last upstream reply and the forwarder leaves no waiter flag behind.
-TEST_F(MoQForwarderResumeTest, ForwardFlapReportsNewestResume) {
+TEST_F(MoQSubscriptionForwarderResumeTest, ForwardFlapReportsNewestResume) {
   auto resume1 = startForwardUpdate(subscriber_, RequestID(2), true);
   auto pause = startForwardUpdate(subscriber_, RequestID(3), false);
   auto resume2 = startForwardUpdate(subscriber_, RequestID(4), true);
@@ -3007,7 +3145,7 @@ TEST_F(MoQForwarderResumeTest, ForwardFlapReportsNewestResume) {
 // Test: upstream's reply does not carry a Largest Object. The subscriber
 // received the object that arrived during the wait live, so a joining FETCH
 // and the update's OK both end where the subscriber resumed.
-TEST_F(MoQForwarderResumeTest, EmptyReplyKeepsJoinPoint) {
+TEST_F(MoQSubscriptionForwarderResumeTest, EmptyReplyKeepsJoinPoint) {
   auto ok = startForwardUpdate(subscriber_, RequestID(2), true);
   ASSERT_EQ(callback_->promises.size(), 1);
   forwarder_->updateLargest(11, 0);
@@ -3024,7 +3162,7 @@ TEST_F(MoQForwarderResumeTest, EmptyReplyKeepsJoinPoint) {
 
 // Test: the newest upstream update fails while an older one is in flight. The
 // resume waits for the older reply and reports its Largest Object.
-TEST_F(MoQForwarderResumeTest, EmptyNewestWaitsForOlderReply) {
+TEST_F(MoQSubscriptionForwarderResumeTest, EmptyNewestWaitsForOlderReply) {
   auto resume1 = startForwardUpdate(subscriber_, RequestID(2), true);
   auto pause = startForwardUpdate(subscriber_, RequestID(3), false);
   auto resume2 = startForwardUpdate(subscriber_, RequestID(4), true);
@@ -3044,7 +3182,7 @@ TEST_F(MoQForwarderResumeTest, EmptyNewestWaitsForOlderReply) {
 
 // Test: upstream replies arrive newest first. The resume reports the larger
 // Largest Object.
-TEST_F(MoQForwarderResumeTest, OutOfOrderRepliesReportMax) {
+TEST_F(MoQSubscriptionForwarderResumeTest, OutOfOrderRepliesReportMax) {
   auto resume1 = startForwardUpdate(subscriber_, RequestID(2), true);
   auto pause = startForwardUpdate(subscriber_, RequestID(3), false);
   auto resume2 = startForwardUpdate(subscriber_, RequestID(4), true);
@@ -3063,7 +3201,7 @@ TEST_F(MoQForwarderResumeTest, OutOfOrderRepliesReportMax) {
 }
 
 // Test: the forwarder goes away while a resume waits. The OK still completes.
-TEST_F(MoQForwarderResumeTest, ForwarderDestroyedDuringResume) {
+TEST_F(MoQSubscriptionForwarderResumeTest, ForwarderDestroyedDuringResume) {
   auto ok = startForwardUpdate(subscriber_, RequestID(2), true);
   ASSERT_EQ(callback_->promises.size(), 1);
   auto largest = std::move(callback_->promises[0]);
@@ -3077,7 +3215,9 @@ TEST_F(MoQForwarderResumeTest, ForwarderDestroyedDuringResume) {
 
 // Test: a LargestPromise that completes while no subscriber waits still reaches
 // the Largest in a new subscriber's SUBSCRIBE_OK.
-TEST_F(MoQForwarderResumeTest, CompletedPromiseAppliesWithoutWaiter) {
+TEST_F(
+    MoQSubscriptionForwarderResumeTest,
+    CompletedPromiseAppliesWithoutWaiter) {
   forwarder_->addForwardingSubscriber();
   ASSERT_EQ(callback_->promises.size(), 1);
   callback_->promises[0].complete(AbsoluteLocation{12, 2});
@@ -3087,7 +3227,7 @@ TEST_F(MoQForwarderResumeTest, CompletedPromiseAppliesWithoutWaiter) {
 }
 
 // Test: largestReady is empty unless a promise is still pending.
-TEST_F(MoQForwarderResumeTest, LargestReadyEmptyUnlessPending) {
+TEST_F(MoQSubscriptionForwarderResumeTest, LargestReadyEmptyUnlessPending) {
   EXPECT_FALSE(forwarder_->largestReady().has_value());
 
   forwarder_->addForwardingSubscriber();
@@ -3104,7 +3244,9 @@ TEST_F(MoQForwarderResumeTest, LargestReadyEmptyUnlessPending) {
 // Test: a subscriber added while a resume is pending takes upstream's Largest
 // as joiningLocation when the reply is applied, so a joining FETCH that runs
 // before the SUBSCRIBE resumes ends there.
-TEST_F(MoQForwarderResumeTest, WaitingSubscriberTakesLargestWhenApplied) {
+TEST_F(
+    MoQSubscriptionForwarderResumeTest,
+    WaitingSubscriberTakesLargestWhenApplied) {
   SubscribeRequest sub;
   sub.fullTrackName = kFwdTestTrackName;
   sub.requestID = RequestID(5);
@@ -3125,7 +3267,7 @@ TEST_F(MoQForwarderResumeTest, WaitingSubscriberTakesLargestWhenApplied) {
 
 // Test: a reply that completes before a SUBSCRIBE is added is applied when the
 // subscriber is added, so it joins at the reply and does not wait.
-TEST_F(MoQForwarderResumeTest, SubscriberAddedAfterReplyJoinsAtIt) {
+TEST_F(MoQSubscriptionForwarderResumeTest, SubscriberAddedAfterReplyJoinsAtIt) {
   auto ok = startForwardUpdate(subscriber_, RequestID(2), true);
   ASSERT_EQ(callback_->promises.size(), 1);
   callback_->promises[0].complete(AbsoluteLocation{12, 2});
@@ -3148,7 +3290,9 @@ TEST_F(MoQForwarderResumeTest, SubscriberAddedAfterReplyJoinsAtIt) {
 
 // Test: a SUBSCRIBE that replaces a forwarding subscriber while its resume is
 // pending is marked too, so it ends at the reply.
-TEST_F(MoQForwarderResumeTest, ReplacingForwardingSubscriberTakesReply) {
+TEST_F(
+    MoQSubscriptionForwarderResumeTest,
+    ReplacingForwardingSubscriberTakesReply) {
   forwarder_->setReplaceDuplicateSubscriptions(true);
   auto ok = startForwardUpdate(subscriber_, RequestID(2), true);
   ASSERT_EQ(callback_->promises.size(), 1);
@@ -3172,8 +3316,8 @@ TEST_F(MoQForwarderResumeTest, ReplacingForwardingSubscriberTakesReply) {
 
 // Test: a callback that applies the reply before forwardChanged returns still
 // raises the resuming subscriber, which then does not wait.
-TEST_F(MoQForwarderTest, InlineReplyRaisesResumingSubscriber) {
-  auto forwarder = std::make_shared<MoQForwarder>(
+TEST_F(MoQSubscriptionForwarderTest, InlineReplyRaisesResumingSubscriber) {
+  auto forwarder = std::make_shared<MoQSubscriptionForwarder>(
       kFwdTestTrackName, AbsoluteLocation{10, 5});
   auto callback = std::make_shared<InlineReplyCallback>();
   callback->reply = AbsoluteLocation{12, 2};
@@ -3196,7 +3340,9 @@ TEST_F(MoQForwarderTest, InlineReplyRaisesResumingSubscriber) {
 
 // Test: a waiting subscriber takes the reply's Largest even when an object
 // that arrived first is larger, because the subscriber received that object.
-TEST_F(MoQForwarderResumeTest, WaitingSubscriberTakesReplyOverEarlierObject) {
+TEST_F(
+    MoQSubscriptionForwarderResumeTest,
+    WaitingSubscriberTakesReplyOverEarlierObject) {
   SubscribeRequest sub;
   sub.fullTrackName = kFwdTestTrackName;
   sub.requestID = RequestID(5);
@@ -3217,7 +3363,9 @@ TEST_F(MoQForwarderResumeTest, WaitingSubscriberTakesReplyOverEarlierObject) {
 // Test: a SUBSCRIBE that arrives after an early object starts past it, so it
 // does not receive that object live. Its joining FETCH ends at the object,
 // while the subscriber that resumed earlier ends at the reply.
-TEST_F(MoQForwarderResumeTest, SubscriberAddedAfterEarlyObjectEndsAtIt) {
+TEST_F(
+    MoQSubscriptionForwarderResumeTest,
+    SubscriberAddedAfterEarlyObjectEndsAtIt) {
   auto ok = startForwardUpdate(subscriber_, RequestID(2), true);
   ASSERT_EQ(callback_->promises.size(), 1);
   forwarder_->updateLargest(12, 3);
@@ -3241,7 +3389,7 @@ TEST_F(MoQForwarderResumeTest, SubscriberAddedAfterEarlyObjectEndsAtIt) {
 
 // Test: a paused subscriber that resumes after an early object did not receive
 // it live, so its OK reports the object rather than the reply.
-TEST_F(MoQForwarderResumeTest, ResumeAfterEarlyObjectEndsAtIt) {
+TEST_F(MoQSubscriptionForwarderResumeTest, ResumeAfterEarlyObjectEndsAtIt) {
   auto late = addPausedSubscriber(RequestID(5));
   auto first = startForwardUpdate(subscriber_, RequestID(2), true);
   ASSERT_EQ(callback_->promises.size(), 1);
@@ -3259,7 +3407,9 @@ TEST_F(MoQForwarderResumeTest, ResumeAfterEarlyObjectEndsAtIt) {
 
 // Test: a priority update sent while a resume is pending reports the Largest
 // Object the forwarder has seen, not the Largest from when the resume began.
-TEST_F(MoQForwarderResumeTest, PriorityDuringResumeReportsForwarderLargest) {
+TEST_F(
+    MoQSubscriptionForwarderResumeTest,
+    PriorityDuringResumeReportsForwarderLargest) {
   auto resume = startForwardUpdate(subscriber_, RequestID(2), true);
   ASSERT_EQ(callback_->promises.size(), 1);
   forwarder_->updateLargest(12, 3);
@@ -3280,8 +3430,11 @@ TEST_F(MoQForwarderResumeTest, PriorityDuringResumeReportsForwarderLargest) {
 // Test: a resume on an empty track leaves joiningLocation unset until the
 // reply. A priority update in that window still reports an object that
 // arrived.
-TEST_F(MoQForwarderTest, PriorityDuringResumeOnEmptyTrackReportsLargest) {
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+TEST_F(
+    MoQSubscriptionForwarderTest,
+    PriorityDuringResumeOnEmptyTrackReportsLargest) {
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
   auto subscriber =
       addSubscriber(*forwarder, createMockSession(), createMockConsumer());
   ASSERT_TRUE(applyForwardUpdate(subscriber, RequestID(2), false));
@@ -3306,8 +3459,8 @@ TEST_F(MoQForwarderTest, PriorityDuringResumeOnEmptyTrackReportsLargest) {
 
 // Test: a REQUEST_UPDATE_OK without a forward change still carries the
 // Largest Object, for a filter change and for a paused subscriber.
-TEST_F(MoQForwarderTest, RequestUpdateOkAlwaysCarriesLargest) {
-  auto forwarder = std::make_shared<MoQForwarder>(
+TEST_F(MoQSubscriptionForwarderTest, RequestUpdateOkAlwaysCarriesLargest) {
+  auto forwarder = std::make_shared<MoQSubscriptionForwarder>(
       kFwdTestTrackName, AbsoluteLocation{10, 5});
   auto subscriber =
       addSubscriber(*forwarder, createMockSession(), createMockConsumer());
@@ -3333,8 +3486,8 @@ TEST_F(MoQForwarderTest, RequestUpdateOkAlwaysCarriesLargest) {
 
 // Test: forward=1 from a subscriber that already forwards reports the current
 // Largest Object. It does not move the point where a joining FETCH ends.
-TEST_F(MoQForwarderTest, RepeatForwardReportsCurrentLargest) {
-  auto forwarder = std::make_shared<MoQForwarder>(
+TEST_F(MoQSubscriptionForwarderTest, RepeatForwardReportsCurrentLargest) {
+  auto forwarder = std::make_shared<MoQSubscriptionForwarder>(
       kFwdTestTrackName, AbsoluteLocation{10, 5});
   auto subscriber =
       addSubscriber(*forwarder, createMockSession(), createMockConsumer());
@@ -3348,8 +3501,8 @@ TEST_F(MoQForwarderTest, RepeatForwardReportsCurrentLargest) {
 
 // Test: forward=1 from a subscriber that already forwards waits for a pending
 // Largest and reports it.
-TEST_F(MoQForwarderTest, RepeatForwardWaitsForPendingLargest) {
-  auto forwarder = std::make_shared<MoQForwarder>(
+TEST_F(MoQSubscriptionForwarderTest, RepeatForwardWaitsForPendingLargest) {
+  auto forwarder = std::make_shared<MoQSubscriptionForwarder>(
       kFwdTestTrackName, AbsoluteLocation{10, 5});
   auto subscriber =
       addSubscriber(*forwarder, createMockSession(), createMockConsumer());
@@ -3366,7 +3519,7 @@ TEST_F(MoQForwarderTest, RepeatForwardWaitsForPendingLargest) {
 
 // Test: a subscriber that starts forwarding while a pending Largest from
 // addPendingLargest is outstanding joins at the reply's Largest.
-TEST_F(MoQForwarderResumeTest, PendingLargestHoldsNewSubscriber) {
+TEST_F(MoQSubscriptionForwarderResumeTest, PendingLargestHoldsNewSubscriber) {
   auto pending = forwarder_->addPendingLargest();
   ASSERT_TRUE(forwarder_->largestReady().has_value());
   auto ok = startForwardUpdate(subscriber_, RequestID(2), true);
@@ -3384,7 +3537,9 @@ TEST_F(MoQForwarderResumeTest, PendingLargestHoldsNewSubscriber) {
 }
 
 // Test: destroying a pending Largest releases its waiters.
-TEST_F(MoQForwarderResumeTest, DroppedPendingLargestReleasesWaiters) {
+TEST_F(
+    MoQSubscriptionForwarderResumeTest,
+    DroppedPendingLargestReleasesWaiters) {
   auto ready = [&] {
     auto pending = forwarder_->addPendingLargest();
     return forwarder_->largestReady();
@@ -3399,8 +3554,10 @@ TEST_F(MoQForwarderResumeTest, DroppedPendingLargestReleasesWaiters) {
 
 // Test: an absolute filter change waits for a pending Largest and reports it,
 // so a downstream relay that widens starts where this forwarder's source does.
-TEST_F(MoQForwarderTest, AbsoluteFilterUpdateWaitsForPendingLargest) {
-  auto forwarder = std::make_shared<MoQForwarder>(
+TEST_F(
+    MoQSubscriptionForwarderTest,
+    AbsoluteFilterUpdateWaitsForPendingLargest) {
+  auto forwarder = std::make_shared<MoQSubscriptionForwarder>(
       kFwdTestTrackName, AbsoluteLocation{10, 5});
   auto subscriber =
       addSubscriber(*forwarder, createMockSession(), createMockConsumer());
@@ -3424,8 +3581,8 @@ TEST_F(MoQForwarderTest, AbsoluteFilterUpdateWaitsForPendingLargest) {
 
 // Test: a callback that overrides only forwardChanged(fwd, forward) does not
 // make a resume wait.
-TEST_F(MoQForwarderTest, DefaultCallbackResumeDoesNotWait) {
-  auto forwarder = std::make_shared<MoQForwarder>(
+TEST_F(MoQSubscriptionForwarderTest, DefaultCallbackResumeDoesNotWait) {
+  auto forwarder = std::make_shared<MoQSubscriptionForwarder>(
       kFwdTestTrackName, AbsoluteLocation{10, 5});
   auto callback = std::make_shared<CountingCallback>();
   forwarder->setCallback(callback);
@@ -3441,8 +3598,10 @@ TEST_F(MoQForwarderTest, DefaultCallbackResumeDoesNotWait) {
 
 // Test: a subscription established by PUBLISH with Forward State 1 joins at
 // the Largest that the PUBLISH carried, even after the track moves past it.
-TEST_F(MoQForwarderTest, JoiningFetchOnPublishUsesPublishedLargest) {
-  auto forwarder = std::make_shared<MoQForwarder>(
+TEST_F(
+    MoQSubscriptionForwarderTest,
+    JoiningFetchOnPublishUsesPublishedLargest) {
+  auto forwarder = std::make_shared<MoQSubscriptionForwarder>(
       kFwdTestTrackName, AbsoluteLocation{10, 5});
   auto session = createMockSession();
 
@@ -3465,10 +3624,13 @@ TEST_F(MoQForwarderTest, JoiningFetchOnPublishUsesPublishedLargest) {
 // onEmpty fires and drops the last reference to it. forEachSubscriber reads
 // subscribers_ after the callback returns, which is a use-after-free unless
 // onEmpty is deferred until the operation unwinds.
-TEST_F(MoQForwarderTest, LastSubscriberRemovedDuringObjectStreamIteration) {
+TEST_F(
+    MoQSubscriptionForwarderTest,
+    LastSubscriberRemovedDuringObjectStreamIteration) {
   auto session = createMockSession();
 
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
   auto callback = std::make_shared<ForwarderDestroyingCallback>(forwarder);
   forwarder->setCallback(callback);
 
@@ -3512,8 +3674,11 @@ std::shared_ptr<MockSubgroupConsumer> acceptingSubgroupConsumer() {
 // Test: once a subscriber's filter starts at (43,3), a late object from an
 // older group stays off its live subscription even after the track's Largest
 // has passed the filter start.
-TEST_F(MoQForwarderTest, LateOlderGroupObjectNotForwardedAfterLargestAdvances) {
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+TEST_F(
+    MoQSubscriptionForwarderTest,
+    LateOlderGroupObjectNotForwardedAfterLargestAdvances) {
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
   // The early subscriber joins before any data, so it receives everything.
   auto earlyConsumer = createMockConsumer();
   EXPECT_CALL(*earlyConsumer, beginSubgroup(_, _, _, _))
@@ -3551,8 +3716,10 @@ TEST_F(MoQForwarderTest, LateOlderGroupObjectNotForwardedAfterLargestAdvances) {
 // Test: a stream that only carries objects below a subscriber's start in that
 // group opens for it at the first admitted object, which is not the stream's
 // first object. The upstream stream must survive the excluded objects.
-TEST_F(MoQForwarderTest, SubgroupInStartGroupOpensAtFirstAdmittedObject) {
-  auto forwarder = std::make_shared<MoQForwarder>(
+TEST_F(
+    MoQSubscriptionForwarderTest,
+    SubgroupInStartGroupOpensAtFirstAdmittedObject) {
+  auto forwarder = std::make_shared<MoQSubscriptionForwarder>(
       kFwdTestTrackName, AbsoluteLocation{43, 2});
   auto consumer = createMockConsumer();
   auto subgroup = acceptingSubgroupConsumer();
@@ -3583,8 +3750,8 @@ TEST_F(MoQForwarderTest, SubgroupInStartGroupOpensAtFirstAdmittedObject) {
 
 // Test: a range of one later object in the group keeps the subgroup open
 // through the objects before it.
-TEST_F(MoQForwarderTest, SingleObjectRangeKeepsSubgroupOpen) {
-  auto forwarder = std::make_shared<MoQForwarder>(
+TEST_F(MoQSubscriptionForwarderTest, SingleObjectRangeKeepsSubgroupOpen) {
+  auto forwarder = std::make_shared<MoQSubscriptionForwarder>(
       kFwdTestTrackName, AbsoluteLocation{43, 2});
   auto consumer = createMockConsumer();
   auto subgroup = acceptingSubgroupConsumer();
@@ -3608,8 +3775,10 @@ TEST_F(MoQForwarderTest, SingleObjectRangeKeepsSubgroupOpen) {
 
 // Test: datagrams and single-object streams are filtered by their own
 // location, not by the track-wide Largest.
-TEST_F(MoQForwarderTest, DatagramAndObjectStreamFilteredByObjectLocation) {
-  auto forwarder = std::make_shared<MoQForwarder>(
+TEST_F(
+    MoQSubscriptionForwarderTest,
+    DatagramAndObjectStreamFilteredByObjectLocation) {
+  auto forwarder = std::make_shared<MoQSubscriptionForwarder>(
       kFwdTestTrackName, AbsoluteLocation{43, 2});
   auto consumer = createMockConsumer();
   EXPECT_CALL(*consumer, datagram(_, _, _))
@@ -3642,8 +3811,8 @@ TEST_F(MoQForwarderTest, DatagramAndObjectStreamFilteredByObjectLocation) {
 
 // Test: an END_OF_GROUP status below a subscriber's start must not open a
 // downstream stream for it.
-TEST_F(MoQForwarderTest, ExcludedStatusObjectDoesNotOpenStream) {
-  auto forwarder = std::make_shared<MoQForwarder>(
+TEST_F(MoQSubscriptionForwarderTest, ExcludedStatusObjectDoesNotOpenStream) {
+  auto forwarder = std::make_shared<MoQSubscriptionForwarder>(
       kFwdTestTrackName, AbsoluteLocation{43, 2});
   auto consumer = createMockConsumer();
   EXPECT_CALL(*consumer, beginSubgroup(_, _, _, _)).Times(0);
@@ -3660,8 +3829,11 @@ TEST_F(MoQForwarderTest, ExcludedStatusObjectDoesNotOpenStream) {
 // registered as a successful no-op. A later subscriber attaches at the next
 // object boundary, with a stream that does not claim the subgroup's first
 // object and carries an explicit subgroup ID.
-TEST_F(MoQForwarderTest, CacheInterestRetainsIdleSubgroupForLateSubscriber) {
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+TEST_F(
+    MoQSubscriptionForwarderTest,
+    CacheInterestRetainsIdleSubgroupForLateSubscriber) {
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
   auto firstConsumer = createMockConsumer();
   auto firstSubgroup = acceptingSubgroupConsumer();
   EXPECT_CALL(*firstConsumer, beginSubgroup(43, 4, _, _))
@@ -3718,8 +3890,11 @@ TEST_F(MoQForwarderTest, CacheInterestRetainsIdleSubgroupForLateSubscriber) {
 
 // Test: cache interest never keeps a forwarder without subscribers alive, so
 // the owner still learns the track became empty.
-TEST_F(MoQForwarderTest, CacheInterestDoesNotOutliveLastSubscriber) {
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+TEST_F(
+    MoQSubscriptionForwarderTest,
+    CacheInterestDoesNotOutliveLastSubscriber) {
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
   auto callback = std::make_shared<CountingCallback>();
   forwarder->setCallback(callback);
   auto consumer = createMockConsumer();
@@ -3742,14 +3917,15 @@ TEST_F(MoQForwarderTest, CacheInterestDoesNotOutliveLastSubscriber) {
 // A subscription handle may unsubscribe from inside publishDone, as the
 // proxy's downstream handle does when its session drops it. Draining and
 // removal must not touch the subscriber's map entry afterwards.
-TEST_F(MoQForwarderTest, PublishDoneMayReenterUnsubscribe) {
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+TEST_F(MoQSubscriptionForwarderTest, PublishDoneMayReenterUnsubscribe) {
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
   auto callback = std::make_shared<CountingCallback>();
   forwarder->setCallback(callback);
   auto draining = createMockConsumer();
   auto removed = createMockConsumer();
-  std::shared_ptr<MoQForwarder::Subscriber> drainingSubscriber;
-  std::shared_ptr<MoQForwarder::Subscriber> removedSubscriber;
+  std::shared_ptr<MoQSubscriptionForwarder::Subscriber> drainingSubscriber;
+  std::shared_ptr<MoQSubscriptionForwarder::Subscriber> removedSubscriber;
   EXPECT_CALL(*draining, publishDone(_)).WillOnce([&](const PublishDone&) {
     drainingSubscriber->unsubscribe();
     return folly::makeExpected<MoQPublishError>(folly::unit);
@@ -3779,13 +3955,16 @@ TEST_F(MoQForwarderTest, PublishDoneMayReenterUnsubscribe) {
 // Removing one subscriber can remove the last other one from its publishDone.
 // The forwarder then becomes empty once; it does not first report that
 // forwarding stopped.
-TEST_F(MoQForwarderTest, ReentrantRemovalOfLastOtherSubscriberOnlyEmpties) {
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+TEST_F(
+    MoQSubscriptionForwarderTest,
+    ReentrantRemovalOfLastOtherSubscriberOnlyEmpties) {
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
   auto callback = std::make_shared<CountingCallback>();
   forwarder->setCallback(callback);
   auto first = createMockConsumer();
   auto second = createMockConsumer();
-  std::shared_ptr<MoQForwarder::Subscriber> secondSubscriber;
+  std::shared_ptr<MoQSubscriptionForwarder::Subscriber> secondSubscriber;
   EXPECT_CALL(*first, publishDone(_)).WillOnce([&](const PublishDone&) {
     secondSubscriber->unsubscribe();
     return folly::makeExpected<MoQPublishError>(folly::unit);
@@ -3809,8 +3988,9 @@ TEST_F(MoQForwarderTest, ReentrantRemovalOfLastOtherSubscriberOnlyEmpties) {
 
 // A fill reaching further back than the filter does not widen what the
 // forwarder sends; the publisher session serves the fill.
-TEST_F(MoQForwarderTest, FillDoesNotWidenTheSubscriptionRange) {
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+TEST_F(MoQSubscriptionForwarderTest, FillDoesNotWidenTheSubscriptionRange) {
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
   forwarder->setLargest(AbsoluteLocation{50, 0});
   auto session = createMockSession();
 
@@ -3833,8 +4013,11 @@ TEST_F(MoQForwarderTest, FillDoesNotWidenTheSubscriptionRange) {
 
 // Pausing is subscription state and a fill is not, so an update carrying both
 // applies the pause and leaves the fill for the publisher session.
-TEST_F(MoQForwarderTest, RequestUpdateWithFillStillAppliesForwardState) {
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+TEST_F(
+    MoQSubscriptionForwarderTest,
+    RequestUpdateWithFillStillAppliesForwardState) {
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
   forwarder->setLargest(AbsoluteLocation{50, 0});
   auto session = createMockSession();
   auto subscriber =
@@ -3854,8 +4037,11 @@ TEST_F(MoQForwarderTest, RequestUpdateWithFillStillAppliesForwardState) {
   forwarder->removeSubscriber(session->sessionId(), std::nullopt, "test");
 }
 
-TEST_F(MoQForwarderTest, SubscribersGetTheirRequestIDAsAliasNotTheUpstreams) {
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+TEST_F(
+    MoQSubscriptionForwarderTest,
+    SubscribersGetTheirRequestIDAsAliasNotTheUpstreams) {
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
   ASSERT_TRUE(forwarder->setTrackAlias(TrackAlias(77)).hasValue());
   auto firstSession = createMockSession();
   auto secondSession = createMockSession();
@@ -3878,9 +4064,10 @@ TEST_F(MoQForwarderTest, SubscribersGetTheirRequestIDAsAliasNotTheUpstreams) {
 }
 
 TEST_F(
-    MoQForwarderTest,
+    MoQSubscriptionForwarderTest,
     DuplicateSubscriptionSharesTheSessionSubscriberByDefault) {
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
   auto session = createMockSession();
 
   auto first =
@@ -3893,8 +4080,11 @@ TEST_F(
   forwarder->removeSubscriber(session->sessionId(), std::nullopt, "test");
 }
 
-TEST_F(MoQForwarderTest, DuplicateSubscriptionReplacesTheFirstWithItsOwnAlias) {
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+TEST_F(
+    MoQSubscriptionForwarderTest,
+    DuplicateSubscriptionReplacesTheFirstWithItsOwnAlias) {
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
   forwarder->setReplaceDuplicateSubscriptions(true);
   ASSERT_TRUE(forwarder->setTrackAlias(TrackAlias(77)).hasValue());
   auto session = createMockSession();
@@ -3921,9 +4111,10 @@ TEST_F(MoQForwarderTest, DuplicateSubscriptionReplacesTheFirstWithItsOwnAlias) {
 }
 
 TEST_F(
-    MoQForwarderTest,
+    MoQSubscriptionForwarderTest,
     UnsubscribingAReplacedSubscriptionLeavesItsReplacement) {
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
   forwarder->setReplaceDuplicateSubscriptions(true);
   auto session = createMockSession();
   auto firstConsumer = createMockConsumer();
@@ -3951,9 +4142,10 @@ TEST_F(
 }
 
 TEST_F(
-    MoQForwarderTest,
+    MoQSubscriptionForwarderTest,
     ReplacingASubscriptionMovesForwardStateWithoutEmptying) {
-  auto forwarder = std::make_shared<MoQForwarder>(kFwdTestTrackName);
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kFwdTestTrackName);
   forwarder->setReplaceDuplicateSubscriptions(true);
   auto callback = std::make_shared<CountingCallback>();
   forwarder->setCallback(callback);

@@ -15,8 +15,8 @@
 #include <moxygen/Publisher.h>
 #include <moxygen/Subscriber.h>
 #include <moxygen/events/MoQFollyExecutorImpl.h>
-#include <moxygen/relay/MoQForwarder.h>
 #include <moxygen/relay/MoQRelayClient.h>
+#include <moxygen/relay/MoQSubscriptionForwarder.h>
 #include <atomic>
 #include <memory>
 #include <mutex>
@@ -105,8 +105,8 @@ class MoQVideoPublisher
   std::shared_ptr<MoQFollyExecutorImpl> moqExecutor_;
   std::unique_ptr<MoQRelayClient> relayClient_;
   // uint64_t timescale_{30};
-  MoQForwarder videoForwarder_;
-  MoQForwarder audioForwarder_;
+  MoQSubscriptionForwarder videoForwarder_;
+  MoQSubscriptionForwarder audioForwarder_;
   AbsoluteLocation largestVideo_{0, 0};
   std::shared_ptr<TrackConsumer> audioTrackPublisher_;
   bool audioPublishReady_{false};

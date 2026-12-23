@@ -10,7 +10,7 @@
 #include <folly/coro/SharedPromise.h>
 #include "moxygen/MoQSession.h"
 #include "moxygen/relay/MoQCache.h"
-#include "moxygen/relay/MoQForwarder.h"
+#include "moxygen/relay/MoQSubscriptionForwarder.h"
 #include "moxygen/util/TimedBaton.h"
 
 #include <folly/container/F14Map.h>
@@ -21,7 +21,7 @@ namespace moxygen {
 // role verbs need to know which peer is calling, so a per-session
 // MoQRelay::SessionHandler is registered on each session and passes it in.
 class MoQRelay : public std::enable_shared_from_this<MoQRelay>,
-                 public MoQForwarder::Callback {
+                 public MoQSubscriptionForwarder::Callback {
  public:
   using SubscribeResult = Publisher::SubscribeResult;
   using FetchResult = Publisher::FetchResult;
@@ -355,11 +355,11 @@ class MoQRelay : public std::enable_shared_from_this<MoQRelay>,
 
   struct RelaySubscription {
     RelaySubscription(
-        std::shared_ptr<MoQForwarder> f,
+        std::shared_ptr<MoQSubscriptionForwarder> f,
         std::shared_ptr<MoQSession> u)
         : forwarder(std::move(f)), upstream(std::move(u)) {}
 
-    std::shared_ptr<MoQForwarder> forwarder;
+    std::shared_ptr<MoQSubscriptionForwarder> forwarder;
     std::shared_ptr<MoQSession> upstream;
     std::shared_ptr<Publisher::SubscriptionHandle> handle;
     folly::coro::SharedPromise<folly::Unit> promise;
@@ -379,20 +379,21 @@ class MoQRelay : public std::enable_shared_from_this<MoQRelay>,
       std::shared_ptr<MoQSession> downstreamSession,
       std::shared_ptr<MoQSession> upstreamSession);
 
-  void onEmpty(MoQForwarder* forwarder) override;
+  void onEmpty(MoQSubscriptionForwarder* forwarder) override;
   void forwardChanged(
-      MoQForwarder* forwarder,
+      MoQSubscriptionForwarder* forwarder,
       bool forward,
-      MoQForwarder::LargestPromise largest) override;
-  void newGroupRequested(MoQForwarder* forwarder, uint64_t group) override;
+      MoQSubscriptionForwarder::LargestPromise largest) override;
+  void newGroupRequested(MoQSubscriptionForwarder* forwarder, uint64_t group)
+      override;
   void fillRequested(
-      MoQForwarder* forwarder,
+      MoQSubscriptionForwarder* forwarder,
       std::shared_ptr<TrackConsumer> consumer,
       Fetch fetch) override;
 
   folly::coro::movable_task<void> publishToSession(
       std::shared_ptr<MoQSession> session,
-      std::shared_ptr<MoQForwarder> forwarder,
+      std::shared_ptr<MoQSubscriptionForwarder> forwarder,
       bool forward,
       TrackNamespace trackNamespacePrefix = {},
       std::shared_ptr<Publisher::TracksPublishHandle> tracksPublishHandle =
@@ -443,7 +444,7 @@ class MoQRelay : public std::enable_shared_from_this<MoQRelay>,
   folly::coro::movable_task<void> doSubscribeUpdate(
       std::shared_ptr<Publisher::SubscriptionHandle> handle,
       bool forward,
-      MoQForwarder::LargestPromise largest = {},
+      MoQSubscriptionForwarder::LargestPromise largest = {},
       folly::Function<void(AbsoluteLocation)> onLargest = nullptr);
 
   folly::coro::movable_task<void> doPublishForwardUpdate(

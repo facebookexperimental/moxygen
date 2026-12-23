@@ -74,7 +74,7 @@ target_compile_options(
 target_link_libraries(
   moxygen_moq_test_publisher PUBLIC
   moqtest_utils
-  moxygen_relay_moq_forwarder
+  moxygen_relay_moq_subscription_forwarder
 )
 
 install(

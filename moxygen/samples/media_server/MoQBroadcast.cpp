@@ -53,27 +53,27 @@ class MediaFetchHandle : public Publisher::FetchHandle {
 // Per-forwarder lifecycle callback. Holds a weak ref to the broadcast so it
 // never keeps it alive, and forwards the two lifecycle edges (last subscriber
 // left / source ended) to the broadcast, which defers the actual reap.
-class ForwarderCallback : public MoQForwarder::Callback {
+class ForwarderCallback : public MoQSubscriptionForwarder::Callback {
  public:
   ForwarderCallback(
       std::weak_ptr<MoQBroadcast> broadcast,
       std::string trackName)
       : broadcast_(std::move(broadcast)), trackName_(std::move(trackName)) {}
 
-  void onEmpty(MoQForwarder*) override {
+  void onEmpty(MoQSubscriptionForwarder*) override {
     if (auto b = broadcast_.lock()) {
       b->onForwarderEmpty(trackName_);
     }
   }
 
-  void onPublishDone(MoQForwarder*) override {
+  void onPublishDone(MoQSubscriptionForwarder*) override {
     if (auto b = broadcast_.lock()) {
       b->onForwarderSourceEnded(trackName_);
     }
   }
 
   void fillRequested(
-      MoQForwarder*,
+      MoQSubscriptionForwarder*,
       std::shared_ptr<TrackConsumer> consumer,
       Fetch fetch) override {
     if (auto b = broadcast_.lock()) {
@@ -96,7 +96,7 @@ class ForwarderCallback : public MoQForwarder::Callback {
 // life.
 folly::coro::movable_task<void> runTrackLoop(
     std::shared_ptr<SegmentSource> source,
-    std::shared_ptr<MoQForwarder> forwarder,
+    std::shared_ptr<MoQSubscriptionForwarder> forwarder,
     folly::Executor* executor,
     folly::CancellationToken token,
     std::string trackName) {
@@ -125,7 +125,8 @@ MoQBroadcast::getOrCreateTrack(const std::string& name) {
     // Plain forwarder, group id = segmentStartPts. Do NOT pre-seed largest: an
     // unset largest means "nothing published yet", so a subscriber that joins
     // before the loop starts receives from the very first object.
-    stack->forwarder = std::make_shared<MoQForwarder>(fullTrackName(name));
+    stack->forwarder =
+        std::make_shared<MoQSubscriptionForwarder>(fullTrackName(name));
     stack->callback =
         std::make_shared<ForwarderCallback>(weak_from_this(), name);
     stack->forwarder->setCallback(stack->callback);
@@ -185,7 +186,7 @@ void MoQBroadcast::startLoop(
       .start();
 }
 
-MoQForwarder* MoQBroadcast::forwarderFor(const std::string& name) {
+MoQSubscriptionForwarder* MoQBroadcast::forwarderFor(const std::string& name) {
   auto it = mediaTracks_.find(name);
   return it != mediaTracks_.end() ? it->second->forwarder.get() : nullptr;
 }

@@ -35,7 +35,7 @@ moxygen_add_library(moxygen_samples_media_server
     moxygen_moq_qmux_server
     moxygen_moq_server
     moxygen_moq_types
-    moxygen_relay_moq_forwarder
+    moxygen_relay_moq_subscription_forwarder
     Folly::folly_cancellation_token
     Folly::folly_container_f14_hash
     Folly::folly_coro_async_generator

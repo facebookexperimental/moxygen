@@ -5849,7 +5849,7 @@ void MoQSession::onSubscribeImpl(
 
   // TODO: The publisher should maintain some state like
   //   Subscribe ID -> Track Name, Locations [currently held in
-  //   MoQForwarder] Track Alias -> Track Name
+  //   MoQSubscriptionForwarder] Track Alias -> Track Name
   // If ths session holds this state, it can check for duplicate
   // subscriptions
   auto it = pubTracks_.find(subscribeRequest.requestID);

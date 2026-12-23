@@ -1846,9 +1846,10 @@ TEST_F(MoQTrackServerTest, FetchRejectsDescendingGroupOrder) {
 }
 
 // requestUpdate Testing
-// Verify that the handle returned by subscribe() is a MoQForwarder::Subscriber
-// that properly handles requestUpdate forward=0 (pause) and forward=1 (resume),
-// and that objects published while paused are not delivered to the consumer.
+// Verify that the handle returned by subscribe() is a
+// MoQSubscriptionForwarder::Subscriber that properly handles requestUpdate
+// forward=0 (pause) and forward=1 (resume), and that objects published while
+// paused are not delivered to the consumer.
 TEST_F(MoQTrackServerTest, RequestUpdateTogglesForward) {
   using namespace testing;
   using namespace moxygen::test;
@@ -1858,7 +1859,7 @@ TEST_F(MoQTrackServerTest, RequestUpdateTogglesForward) {
       .WillByDefault(Return(moxygen::kVersionDraftCurrent));
 
   moxygen::TrackNamespace ns{std::vector<std::string>{"moq-test-00"}};
-  auto forwarder = std::make_shared<moxygen::MoQForwarder>(
+  auto forwarder = std::make_shared<moxygen::MoQSubscriptionForwarder>(
       moxygen::FullTrackName{ns, "test"});
 
   auto mockConsumer = std::make_shared<NiceMock<moxygen::MockTrackConsumer>>();

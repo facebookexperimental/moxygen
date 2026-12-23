@@ -123,7 +123,7 @@ folly::coro::movable_task<void> sleepUntil(
 folly::coro::movable_task<uint64_t> publishSubgroup(
     SubgroupBatch batch,
     const std::shared_ptr<SegmentSource>& source,
-    const std::shared_ptr<MoQForwarder>& forwarder,
+    const std::shared_ptr<MoQSubscriptionForwarder>& forwarder,
     uint64_t fakeBandwidthSampleIndex) {
   if (batch.objects.empty()) {
     co_return 0;
@@ -185,7 +185,7 @@ folly::coro::movable_task<uint64_t> publishSubgroup(
 folly::coro::movable_task<void> publishDelayed(
     SubgroupBatch batch,
     std::shared_ptr<SegmentSource> source,
-    std::shared_ptr<MoQForwarder> forwarder,
+    std::shared_ptr<MoQSubscriptionForwarder> forwarder,
     folly::CancellationToken cancellationToken,
     std::shared_ptr<PublishState> state,
     uint64_t fakeBandwidthSampleIndex) {
@@ -209,7 +209,7 @@ folly::coro::movable_task<void> publishDelayed(
 folly::coro::movable_task<void> dispatchSubgroup(
     SubgroupBatch batch,
     const std::shared_ptr<SegmentSource>& source,
-    const std::shared_ptr<MoQForwarder>& forwarder,
+    const std::shared_ptr<MoQSubscriptionForwarder>& forwarder,
     folly::Executor* executor,
     folly::CancellationToken cancellationToken,
     const std::shared_ptr<PublishState>& state) {
@@ -247,7 +247,7 @@ std::chrono::steady_clock::time_point objectReleaseTime(
 
 folly::coro::movable_task<void> runPublishLoop(
     std::shared_ptr<SegmentSource> source,
-    std::shared_ptr<MoQForwarder> forwarder,
+    std::shared_ptr<MoQSubscriptionForwarder> forwarder,
     folly::Executor* executor,
     folly::CancellationToken cancellationToken,
     bool waitForSubscriber) {

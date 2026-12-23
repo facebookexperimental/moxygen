@@ -81,8 +81,8 @@ folly::coro::movable_task<PublishRequest> DatePublisher::callPublish(
     startPublishing(executor.get(), nowLocation());
   }
 
-  // MoQForwarder::Subscriber is itself a SubscriptionHandle, so add it to
-  // the forwarder first and pass it directly as the handle to publish().
+  // MoQSubscriptionForwarder::Subscriber is itself a SubscriptionHandle, so add
+  // it to the forwarder first and pass it directly as the handle to publish().
   auto subscriptionHandle =
       forwarder_.addSubscriber(session->sessionId(), req.forward);
   if (!subscriptionHandle) {

@@ -35,7 +35,7 @@ class Timekeeper;
 
 namespace moxygen {
 
-class MoQForwarder;
+class MoQSubscriptionForwarder;
 class MoQFetchCacheWriter;
 class MoQProxyFetchConsumer;
 class MoQSession;
@@ -537,7 +537,7 @@ class MoQProxyTrack : public std::enable_shared_from_this<MoQProxyTrack> {
 
   FullTrackName fullTrackName_;
   std::vector<std::shared_ptr<MoQUpstreamProvider>> upstreamProviders_;
-  std::shared_ptr<MoQForwarder> forwarder_;
+  std::shared_ptr<MoQSubscriptionForwarder> forwarder_;
   std::shared_ptr<MoQGroupCache> cache_;
   const std::function<bool()> cancelReplayOnUnauthorized_;
   folly::CancellationSource replayStopped_;

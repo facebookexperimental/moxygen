@@ -8051,9 +8051,10 @@ TEST_F(ParameterValidationFlowTest, ParseParamsIgnoresInvalidParam) {
 }
 
 TEST_F(ParameterValidationFlowTest, SubscribeOkRejectsInvalidParam) {
-  // This tests the same code path as MoQForwarder::Subscriber::setParam()
-  // DELIVERY_TIMEOUT is NOT allowed for SUBSCRIBE_OK (only for PUBLISH_OK,
-  // SUBSCRIBE, SUBSCRIBE_UPDATE)
+  // This tests the same code path as
+  // MoQSubscriptionForwarder::Subscriber::setParam().
+  // DELIVERY_TIMEOUT is allowed only for PUBLISH_OK, SUBSCRIBE, and
+  // SUBSCRIBE_UPDATE.
   SubscribeOk subscribeOk;
   subscribeOk.requestID = RequestID(1);
   subscribeOk.trackAlias = TrackAlias(1);

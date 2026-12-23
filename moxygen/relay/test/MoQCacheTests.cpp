@@ -4649,7 +4649,7 @@ TEST_F(MoQCacheTest, SubgroupWritebackCacheErrorResetsInnerConsumer) {
   writeback1.reset();
 
   // Step 2: Create a new SubscribeWriteback with a mock inner consumer.
-  // The inner consumer represents the MoQForwarder in production.
+  // The inner consumer represents the MoQSubscriptionForwarder in production.
   auto innerConsumer = std::make_shared<NiceMock<MockTrackConsumer>>();
   auto innerSg = std::make_shared<StrictMock<MockSubgroupConsumer>>();
 

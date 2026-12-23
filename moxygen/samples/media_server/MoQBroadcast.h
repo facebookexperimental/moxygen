@@ -7,7 +7,7 @@
 #pragma once
 
 #include <moxygen/Publisher.h>
-#include <moxygen/relay/MoQForwarder.h>
+#include <moxygen/relay/MoQSubscriptionForwarder.h>
 #include <moxygen/samples/media_server/MediaSourceResolver.h>
 #include <moxygen/samples/media_server/MoQMediaSource.h>
 
@@ -32,9 +32,9 @@ namespace moxygen::media_server {
 // or an updating source for kCatalogTrackName. Both flow through the same stack
 // and expose their latest object through FETCH.
 //
-// Teardown is demand-driven, two ways, both via the track's MoQForwarder
-// callbacks and always deferred onto the loop executor (never destroy a
-// forwarder from inside its own callback):
+// Teardown is demand-driven, two ways, both via the track's
+// MoQSubscriptionForwarder callbacks and always deferred onto the loop executor
+// (never destroy a forwarder from inside its own callback):
 //   - onEmpty (last subscriber left): reclaim the stack - cancel the loop,
 //     close the source, drop the forwarder. The content still exists; a later
 //     subscribe rebuilds it (re-resolve, join the live edge).
@@ -87,8 +87,8 @@ class MoQBroadcast : public std::enable_shared_from_this<MoQBroadcast> {
   // handle. Built on the first request for that track (join-or-create).
   struct TrackStack {
     std::shared_ptr<SegmentSource> source;
-    std::shared_ptr<MoQForwarder> forwarder;
-    std::shared_ptr<MoQForwarder::Callback> callback;
+    std::shared_ptr<MoQSubscriptionForwarder> forwarder;
+    std::shared_ptr<MoQSubscriptionForwarder::Callback> callback;
     folly::CancellationSource loopCancel;
     folly::coro::SharedPromise<folly::Unit> ready;
     bool resolveStarted{false};
@@ -109,7 +109,7 @@ class MoQBroadcast : public std::enable_shared_from_this<MoQBroadcast> {
   void maybeNotifyEmpty();
 
   // The forwarder for a track name; nullptr if absent.
-  MoQForwarder* forwarderFor(const std::string& name);
+  MoQSubscriptionForwarder* forwarderFor(const std::string& name);
 
   folly::coro::movable_task<void> serveMediaFetch(
       std::shared_ptr<FetchConsumer> consumer,

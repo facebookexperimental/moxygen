@@ -97,7 +97,7 @@ moxygen_add_library(moxygen_proxy_moq_proxy_track
     moxygen_moq_filters
     moxygen_moq_location
     moxygen_proxy_moq_fetch_cache_writer
-    moxygen_relay_moq_forwarder
+    moxygen_relay_moq_subscription_forwarder
     Folly::folly_coro_current_executor
     Folly::folly_coro_invoke
     Folly::folly_coro_result

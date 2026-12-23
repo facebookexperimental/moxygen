@@ -15,17 +15,17 @@
 
 namespace moxygen {
 
-class MoQForwarder : public TrackConsumer {
+class MoQSubscriptionForwarder : public TrackConsumer {
  public:
-  explicit MoQForwarder(
+  explicit MoQSubscriptionForwarder(
       FullTrackName ftn,
       std::optional<AbsoluteLocation> largest = std::nullopt);
 
-  ~MoQForwarder() override;
-  MoQForwarder(const MoQForwarder&) = delete;
-  MoQForwarder& operator=(const MoQForwarder&) = delete;
-  MoQForwarder(MoQForwarder&&) = delete;
-  MoQForwarder& operator=(MoQForwarder&&) = delete;
+  ~MoQSubscriptionForwarder() override;
+  MoQSubscriptionForwarder(const MoQSubscriptionForwarder&) = delete;
+  MoQSubscriptionForwarder& operator=(const MoQSubscriptionForwarder&) = delete;
+  MoQSubscriptionForwarder(MoQSubscriptionForwarder&&) = delete;
+  MoQSubscriptionForwarder& operator=(MoQSubscriptionForwarder&&) = delete;
 
   const FullTrackName& fullTrackName() const {
     return fullTrackName_;
@@ -101,31 +101,36 @@ class MoQForwarder : public TrackConsumer {
   class Callback {
    public:
     virtual ~Callback() = default;
-    virtual void onEmpty(MoQForwarder*) = 0;
+    virtual void onEmpty(MoQSubscriptionForwarder*) = 0;
     // Fires after a subscriber is removed, before onEmpty.
-    virtual void onSubscriberRemoved(MoQForwarder*, SessionId, RequestID) {}
+    virtual void
+    onSubscriberRemoved(MoQSubscriptionForwarder*, SessionId, RequestID) {}
     // Fires when the forwarder's source terminates (publishDone), before its
     // subscribers are drained. Distinct from onEmpty (last subscriber left):
     // this signals the publisher/upstream is gone, which bounds the forwarder's
     // lifetime in any owning registry.
-    virtual void onPublishDone(MoQForwarder*) {}
-    virtual void forwardChanged(MoQForwarder* fwd, bool /*forward*/) {
+    virtual void onPublishDone(MoQSubscriptionForwarder*) {}
+    virtual void forwardChanged(
+        MoQSubscriptionForwarder* fwd,
+        bool /*forward*/) {
       forwardChanged(fwd);
     }
-    virtual void forwardChanged(MoQForwarder*) {}
+    virtual void forwardChanged(MoQSubscriptionForwarder*) {}
     // The forwarder calls this overload. largest is empty when forward is
     // false. The default destroys it, so subscribers do not wait.
     virtual void forwardChanged(
-        MoQForwarder* fwd,
+        MoQSubscriptionForwarder* fwd,
         bool forward,
         LargestPromise /*largest*/) {
       forwardChanged(fwd, forward);
     }
     // This fires whenever an unseen NGR is received
-    virtual void newGroupRequested(MoQForwarder*, uint64_t /*group*/) {}
+    virtual void newGroupRequested(
+        MoQSubscriptionForwarder*,
+        uint64_t /*group*/) {}
     // Serve `fetch` into consumer->beginFill(fetch.requestID).
     virtual void fillRequested(
-        MoQForwarder*,
+        MoQSubscriptionForwarder*,
         std::shared_ptr<TrackConsumer> /*consumer*/,
         Fetch /*fetch*/) {}
   };
@@ -177,7 +182,7 @@ class MoQForwarder : public TrackConsumer {
         SubgroupIdentifier::hash>;
 
     Subscriber(
-        MoQForwarder& f,
+        MoQSubscriptionForwarder& f,
         SubscribeOk ok,
         SessionId sessId,
         RequestID sid,
@@ -195,7 +200,8 @@ class MoQForwarder : public TrackConsumer {
     // Deprecated: track properties are now carried in extensions
     void setParam(const TrackRequestParameter& param);
 
-    // Deprecated: MoQForwarder::setExtensions now updates all subscribers
+    // Deprecated: MoQSubscriptionForwarder::setExtensions now updates all
+    // subscribers
     void setExtensions(Extensions extensions);
 
     // Constructs a PublishRequest from the forwarder's track-level state.
@@ -255,7 +261,7 @@ class MoQForwarder : public TrackConsumer {
     // when the subgroup finishes or a forward 0->1 update renews interest.
     folly::F14FastSet<SubgroupIdentifier, SubgroupIdentifier::hash>
         tombstonedSubgroups;
-    MoQForwarder* forwarder;
+    MoQSubscriptionForwarder* forwarder;
     bool shouldForward;
     // Largest as of the last Forward State 0 -> 1 transition, raised to a
     // pending resume's reply. A joining FETCH ends here so that it meets the
@@ -294,12 +300,12 @@ class MoQForwarder : public TrackConsumer {
 
   // subReq's request ID becomes the subscriber's alias, so it has to be a
   // request ID of sessionId's session.
-  std::shared_ptr<MoQForwarder::Subscriber> addSubscriber(
+  std::shared_ptr<MoQSubscriptionForwarder::Subscriber> addSubscriber(
       SessionId sessionId,
       const SubscribeRequest& subReq,
       std::shared_ptr<TrackConsumer> consumer);
 
-  std::shared_ptr<MoQForwarder::Subscriber> addSubscriber(
+  std::shared_ptr<MoQSubscriptionForwarder::Subscriber> addSubscriber(
       SessionId sessionId,
       bool forward);
 
@@ -382,7 +388,7 @@ class MoQForwarder : public TrackConsumer {
 
   class SubgroupForwarder : public SubgroupConsumer {
     std::optional<uint64_t> currentObjectLength_;
-    MoQForwarder* forwarder_;
+    MoQSubscriptionForwarder* forwarder_;
     SubgroupIdentifier identifier_;
     Priority priority_;
     TrackConsumer::BeginSubgroupOptions options_;
@@ -435,13 +441,14 @@ class MoQForwarder : public TrackConsumer {
 
    public:
     SubgroupForwarder(
-        MoQForwarder& forwarder,
+        MoQSubscriptionForwarder& forwarder,
         uint64_t group,
         uint64_t subgroup,
         Priority priority,
         TrackConsumer::BeginSubgroupOptions options = {});
 
-    // Detach from the owning MoQForwarder (called from MoQForwarder destructor)
+    // Detach from the owning MoQSubscriptionForwarder (called from
+    // MoQSubscriptionForwarder destructor)
     void detach();
 
     // While set, data that no subscriber accepts is a successful no-op and
@@ -521,7 +528,8 @@ class MoQForwarder : public TrackConsumer {
   uint32_t deferOnEmptyDepth_{0};
   bool onEmptyPending_{false};
   struct OnEmptyGuard {
-    explicit OnEmptyGuard(MoQForwarder* forwarder) : forwarder_(forwarder) {
+    explicit OnEmptyGuard(MoQSubscriptionForwarder* forwarder)
+        : forwarder_(forwarder) {
       if (forwarder_) {
         forwarder_->deferOnEmptyDepth_++;
       }
@@ -537,7 +545,7 @@ class MoQForwarder : public TrackConsumer {
     OnEmptyGuard& operator=(const OnEmptyGuard&) = delete;
     OnEmptyGuard(OnEmptyGuard&&) = delete;
     OnEmptyGuard& operator=(OnEmptyGuard&&) = delete;
-    MoQForwarder* forwarder_;
+    MoQSubscriptionForwarder* forwarder_;
   };
 
   // Helper that removes a subscriber given an iterator (avoids lookup)

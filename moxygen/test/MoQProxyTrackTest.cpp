@@ -29,7 +29,7 @@
 
 #include "moxygen/events/MoQFollyExecutorImpl.h"
 #include "moxygen/proxy/MoQProxyTrack.h"
-#include "moxygen/relay/MoQForwarder.h"
+#include "moxygen/relay/MoQSubscriptionForwarder.h"
 #include "moxygen/test/MockMoQSession.h"
 #include "moxygen/test/Mocks.h"
 

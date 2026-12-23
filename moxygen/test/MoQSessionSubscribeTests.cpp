@@ -9,7 +9,7 @@
 #include <folly/coro/Collect.h>
 #include <folly/coro/Timeout.h>
 #include "moxygen/MoQTrackProperties.h"
-#include "moxygen/relay/MoQForwarder.h"
+#include "moxygen/relay/MoQSubscriptionForwarder.h"
 
 using namespace moxygen;
 using namespace moxygen::test;
@@ -227,7 +227,7 @@ void expectObjectZero(MockTrackConsumer& consumer, bool& received) {
       .WillOnce(testing::Return(subgroup));
 }
 
-bool publishObjectZero(MoQForwarder& forwarder) {
+bool publishObjectZero(MoQSubscriptionForwarder& forwarder) {
   auto subgroup = forwarder.beginSubgroup(0, 0, kDefaultPriority);
   return subgroup.hasValue() &&
       (*subgroup)
@@ -251,7 +251,7 @@ std::function<folly::coro::movable_task<Publisher::SubscribeResult>(
     const SubscribeRequest&,
     std::shared_ptr<TrackConsumer>)>
 subscribeThrough(
-    std::shared_ptr<MoQForwarder> forwarder,
+    std::shared_ptr<MoQSubscriptionForwarder> forwarder,
     SessionId sessionId,
     HeldAnswer* held = nullptr) {
   return [forwarder, sessionId, held](
@@ -274,7 +274,7 @@ CO_TEST_P_X(
     MoQSessionTest,
     DuplicateSubscribeThroughAForwarderClosesTheSessionByDefault) {
   co_await setupMoQSession();
-  auto forwarder = std::make_shared<MoQForwarder>(kTestTrackName);
+  auto forwarder = std::make_shared<MoQSubscriptionForwarder>(kTestTrackName);
   EXPECT_CALL(*serverPublisher, subscribe(_, _))
       .Times(2)
       .WillRepeatedly(subscribeThrough(forwarder, serverSession_->sessionId()));
@@ -306,8 +306,9 @@ CO_TEST_P_X(
 CO_TEST_P_X(MoQSessionTest, ForwardersWhoseSourcesShareAnAliasKeepTracksApart) {
   co_await setupMoQSession();
   const FullTrackName otherTrackName{kTestTrackName.trackNamespace, "other"};
-  auto forwarder = std::make_shared<MoQForwarder>(kTestTrackName);
-  auto otherForwarder = std::make_shared<MoQForwarder>(otherTrackName);
+  auto forwarder = std::make_shared<MoQSubscriptionForwarder>(kTestTrackName);
+  auto otherForwarder =
+      std::make_shared<MoQSubscriptionForwarder>(otherTrackName);
   EXPECT_TRUE(forwarder->setTrackAlias(TrackAlias(0)).hasValue());
   EXPECT_TRUE(otherForwarder->setTrackAlias(TrackAlias(0)).hasValue());
   EXPECT_CALL(*serverPublisher, subscribe(_, _))
@@ -354,7 +355,7 @@ CO_TEST_P_X(MoQSessionTest, ForwardersWhoseSourcesShareAnAliasKeepTracksApart) {
 
 CO_TEST_P_X(MoQSessionTest, ReplacingForwarderEndsTheFirstOfTwoLiveSubscribes) {
   co_await setupMoQSession();
-  auto forwarder = std::make_shared<MoQForwarder>(kTestTrackName);
+  auto forwarder = std::make_shared<MoQSubscriptionForwarder>(kTestTrackName);
   forwarder->setReplaceDuplicateSubscriptions(true);
   EXPECT_CALL(*serverPublisher, subscribe(_, _))
       .Times(2)
@@ -393,7 +394,7 @@ CO_TEST_P_X(
     MoQSessionTest,
     ReplacedSubscribeUnsubscribedAfterTheNewOkKeepsTheNew) {
   co_await setupMoQSession();
-  auto forwarder = std::make_shared<MoQForwarder>(kTestTrackName);
+  auto forwarder = std::make_shared<MoQSubscriptionForwarder>(kTestTrackName);
   forwarder->setReplaceDuplicateSubscriptions(true);
   EXPECT_CALL(*serverPublisher, subscribe(_, _))
       .Times(2)
@@ -435,7 +436,7 @@ CO_TEST_P_X(
     MoQSessionTest,
     ReplacedSubscribeUnsubscribedBeforeTheNewOkKeepsTheNew) {
   co_await setupMoQSession();
-  auto forwarder = std::make_shared<MoQForwarder>(kTestTrackName);
+  auto forwarder = std::make_shared<MoQSubscriptionForwarder>(kTestTrackName);
   forwarder->setReplaceDuplicateSubscriptions(true);
   HeldAnswer held;
   EXPECT_CALL(*serverPublisher, subscribe(_, _))

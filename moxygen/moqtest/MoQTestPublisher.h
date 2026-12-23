@@ -15,7 +15,7 @@
 #include "moxygen/Publisher.h"
 #include "moxygen/moqtest/Types.h"
 #include "moxygen/moqtest/Utils.h"
-#include "moxygen/relay/MoQForwarder.h"
+#include "moxygen/relay/MoQSubscriptionForwarder.h"
 
 namespace moxygen {
 
@@ -171,15 +171,15 @@ class MoQTestPublisher : public Publisher,
   // One publishTrack, from the PUBLISH until its generator finishes. The
   // publish waits on `unpaused` until the peer turns forwarding on. cancelAll()
   // cancels both the wait and the generator.
-  struct PublishedTrack : public MoQForwarder::Callback {
+  struct PublishedTrack : public MoQSubscriptionForwarder::Callback {
     folly::coro::SharedPromise<void> unpaused;
     folly::CancellationSource cancelSource;
 
-    void onEmpty(MoQForwarder*) override {}
+    void onEmpty(MoQSubscriptionForwarder*) override {}
 
     // forwardChanged can fire more than once as the flag toggles; only the
     // first unpause matters here.
-    void forwardChanged(MoQForwarder*, bool forward) override {
+    void forwardChanged(MoQSubscriptionForwarder*, bool forward) override {
       if (forward && !unpaused.isFulfilled()) {
         unpaused.setValue();
       }
@@ -196,25 +196,25 @@ class MoQTestPublisher : public Publisher,
 
   // Drops the track from tracks_ when its last subscriber leaves or its
   // generator finishes.
-  struct TrackCallback : public MoQForwarder::Callback {
+  struct TrackCallback : public MoQSubscriptionForwarder::Callback {
     std::weak_ptr<MoQTestPublisher> publisher;
     FullTrackName ftn;
 
-    void onEmpty(MoQForwarder* forwarder) override {
+    void onEmpty(MoQSubscriptionForwarder* forwarder) override {
       retire(forwarder);
     }
 
-    void onPublishDone(MoQForwarder* forwarder) override {
+    void onPublishDone(MoQSubscriptionForwarder* forwarder) override {
       retire(forwarder);
     }
 
     void fillRequested(
-        MoQForwarder* forwarder,
+        MoQSubscriptionForwarder* forwarder,
         std::shared_ptr<TrackConsumer> consumer,
         Fetch fetch) override;
 
    private:
-    void retire(MoQForwarder* forwarder) {
+    void retire(MoQSubscriptionForwarder* forwarder) {
       if (auto p = publisher.lock()) {
         p->retireTrack(ftn, forwarder);
       }
@@ -224,7 +224,7 @@ class MoQTestPublisher : public Publisher,
   // Second phase of startPublishTrack.
   folly::coro::movable_task<void> streamPublishedTrack(
       std::shared_ptr<PublishedTrack> published,
-      std::shared_ptr<MoQForwarder> forwarder,
+      std::shared_ptr<MoQSubscriptionForwarder> forwarder,
       MoQTestParameters params,
       RequestID requestID,
       TrackTiming timing);
@@ -301,7 +301,7 @@ class MoQTestPublisher : public Publisher,
   // The forwarder every subscriber to `ftn` attaches to.  Deliberately leaves
   // the track alias unset: addSubscriber then gives each subscriber its own
   // request ID as the alias, which is what keeps aliases unique per session.
-  std::shared_ptr<MoQForwarder> makeForwarder(
+  std::shared_ptr<MoQSubscriptionForwarder> makeForwarder(
       const FullTrackName& ftn,
       uint64_t version,
       const TrackTiming& timing);
@@ -309,16 +309,18 @@ class MoQTestPublisher : public Publisher,
   // Generates the track and retires it from tracks_ however it ends.
   folly::coro::movable_task<void> runTrack(
       FullTrackName ftn,
-      std::shared_ptr<MoQForwarder> forwarder,
+      std::shared_ptr<MoQSubscriptionForwarder> forwarder,
       MoQTestParameters params,
       RequestID requestID,
       TrackTiming timing);
 
   // Idempotent, and a no-op if the name now maps to a different forwarder.
-  void retireTrack(const FullTrackName& ftn, const MoQForwarder* forwarder);
+  void retireTrack(
+      const FullTrackName& ftn,
+      const MoQSubscriptionForwarder* forwarder);
 
   struct TrackState {
-    std::shared_ptr<MoQForwarder> forwarder;
+    std::shared_ptr<MoQSubscriptionForwarder> forwarder;
     folly::CancellationSource cancelSource;
     TrackTiming timing;
   };

@@ -12,8 +12,8 @@
 #include <folly/portability/GTest.h>
 #include <moxygen/MoQTrackProperties.h>
 #include <moxygen/events/MoQFollyExecutorImpl.h>
-#include <moxygen/relay/MoQForwarder.h>
 #include <moxygen/relay/MoQRelay.h>
+#include <moxygen/relay/MoQSubscriptionForwarder.h>
 #include <moxygen/test/MockMoQSession.h>
 #include <moxygen/test/Mocks.h>
 #include <moxygen/test/TestUtils.h>
@@ -1970,7 +1970,8 @@ TEST_F(MoQRelayTest, RelaySubscribePreservesFirstSubscriberRequest) {
   EXPECT_FALSE(upstreamReq.fill.has_value());
 
   EXPECT_EQ(handle->subscribeOk().groupOrder, GroupOrder::NewestFirst);
-  auto* subscriber = dynamic_cast<MoQForwarder::Subscriber*>(handle.get());
+  auto* subscriber =
+      dynamic_cast<MoQSubscriptionForwarder::Subscriber*>(handle.get());
   ASSERT_NE(subscriber, nullptr);
   EXPECT_EQ(subscriber->range.start, (AbsoluteLocation{4, 0}));
   EXPECT_EQ(subscriber->range.end, (AbsoluteLocation{9, 0}));
@@ -2075,7 +2076,8 @@ TEST_F(MoQRelayTest, ForwarderRequestUpdateServesFill) {
     handle = std::move(res.value());
   });
   getOrCreateMockState(subscriberSession)->subscribeHandles.push_back(handle);
-  auto* subscriber = dynamic_cast<MoQForwarder::Subscriber*>(handle.get());
+  auto* subscriber =
+      dynamic_cast<MoQSubscriptionForwarder::Subscriber*>(handle.get());
   ASSERT_NE(subscriber, nullptr);
 
   auto fill = std::make_shared<NiceMock<MockFetchConsumer>>();
@@ -2451,9 +2453,9 @@ TEST_F(MoQRelayTest, SubscribeRoutesPastSubscribeNamespaceCreatedNode) {
 
 namespace {
 // Simple callback that records every newGroupRequested call.
-struct TestNGRCallback : public MoQForwarder::Callback {
-  void onEmpty(MoQForwarder*) override {}
-  void newGroupRequested(MoQForwarder*, uint64_t group) override {
+struct TestNGRCallback : public MoQSubscriptionForwarder::Callback {
+  void onEmpty(MoQSubscriptionForwarder*) override {}
+  void newGroupRequested(MoQSubscriptionForwarder*, uint64_t group) override {
     calls.push_back(group);
   }
   std::vector<uint64_t> calls;
@@ -2585,7 +2587,8 @@ TEST_F(MoQRelayTest, RelayRequestUpdateNGRCascadedUpstream) {
       subscriberSession, kTestTrackName, consumer, RequestID(1));
   ASSERT_NE(handle, nullptr);
 
-  auto* subscriber = dynamic_cast<MoQForwarder::Subscriber*>(handle.get());
+  auto* subscriber =
+      dynamic_cast<MoQSubscriptionForwarder::Subscriber*>(handle.get());
   ASSERT_NE(subscriber, nullptr);
 
   // The relay must cascade NGR=9 upstream via REQUEST_UPDATE
@@ -2628,7 +2631,8 @@ TEST_F(MoQRelayTest, SubscriberOnPublishOkPostprocessing) {
   ASSERT_NE(handle, nullptr);
 
   // Cast to access Subscriber internals
-  auto* subscriber = dynamic_cast<MoQForwarder::Subscriber*>(handle.get());
+  auto* subscriber =
+      dynamic_cast<MoQSubscriptionForwarder::Subscriber*>(handle.get());
   ASSERT_NE(subscriber, nullptr);
 
   // Test 1: Range update from PublishOk
@@ -3336,7 +3340,7 @@ TEST_F(MoQRelayTest, PublishReplacesSubscribeDrainsOldAndServesNew) {
 }
 
 // ---------------------------------------------------------------------------
-// MoQForwarder double-add tests
+// MoQSubscriptionForwarder double-add tests
 //
 // When addSubscriber(session, subReq, consumer) is called for a session that
 // already has a subscriber in the forwarder (e.g. from a prior
@@ -3358,7 +3362,8 @@ TEST_F(
     MoQRelayTest,
     ForwarderDoubleAdd_ReturnsExistingSubscriberAndNoCountInflation) {
   auto session = createMockSession();
-  auto forwarder = std::make_shared<MoQForwarder>(kTestTrackName, std::nullopt);
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kTestTrackName, std::nullopt);
 
   // First add via the publishToSession path.
   auto first = forwarder->addSubscriber(session->sessionId(), /*forward=*/true);
@@ -3395,7 +3400,8 @@ TEST_F(
     MoQRelayTest,
     ForwarderDoubleAdd_ForwardOverload_ReturnsExistingSubscriberAndNoCountInflation) {
   auto session = createMockSession();
-  auto forwarder = std::make_shared<MoQForwarder>(kTestTrackName, std::nullopt);
+  auto forwarder =
+      std::make_shared<MoQSubscriptionForwarder>(kTestTrackName, std::nullopt);
 
   auto first = forwarder->addSubscriber(session->sessionId(), /*forward=*/true);
   ASSERT_NE(first, nullptr);
@@ -3694,12 +3700,12 @@ TEST_F(MoQRelayTest, ForwarderFirstObjectNotSetWhenUpstreamDidNotSetIt) {
 // REQUEST_UPDATE when the peer says fwd=false.
 TEST_F(MoQRelayTest, OnPublishOkUpdatesForwardingCount) {
   auto session = createMockSession();
-  auto forwarder =
-      std::make_shared<MoQForwarder>(kTestTrackName, AbsoluteLocation{0, 0});
+  auto forwarder = std::make_shared<MoQSubscriptionForwarder>(
+      kTestTrackName, AbsoluteLocation{0, 0});
 
-  struct ForwardCallback : MoQForwarder::Callback {
-    void onEmpty(MoQForwarder*) override {}
-    void forwardChanged(MoQForwarder* f) override {
+  struct ForwardCallback : MoQSubscriptionForwarder::Callback {
+    void onEmpty(MoQSubscriptionForwarder*) override {}
+    void forwardChanged(MoQSubscriptionForwarder* f) override {
       calls.push_back(f->numForwardingSubscribers());
     }
     std::vector<uint64_t> calls;

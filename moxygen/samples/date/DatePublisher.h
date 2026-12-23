@@ -9,7 +9,7 @@
 #include <folly/CancellationToken.h>
 #include <folly/coro/Task.h>
 #include <moxygen/FillFetch.h>
-#include <moxygen/relay/MoQForwarder.h>
+#include <moxygen/relay/MoQSubscriptionForwarder.h>
 #include <chrono>
 #include <functional>
 #include <memory>
@@ -119,13 +119,13 @@ class DatePublisher : public Publisher,
 
   // Serves fills from this publisher's own fetch(). The publisher owns the
   // forwarder that owns this callback, so the pointer outlives it.
-  struct FillCallback : public MoQForwarder::Callback {
+  struct FillCallback : public MoQSubscriptionForwarder::Callback {
     DatePublisher* publisher{nullptr};
 
-    void onEmpty(MoQForwarder*) override {}
+    void onEmpty(MoQSubscriptionForwarder*) override {}
 
     void fillRequested(
-        MoQForwarder* /*forwarder*/,
+        MoQSubscriptionForwarder* /*forwarder*/,
         std::shared_ptr<TrackConsumer> consumer,
         Fetch fetch) override {
       serveFillFromFetch(
@@ -138,7 +138,7 @@ class DatePublisher : public Publisher,
 
   Mode mode_{Mode::STREAM_PER_GROUP};
   std::string ns_;
-  MoQForwarder forwarder_;
+  MoQSubscriptionForwarder forwarder_;
   folly::Executor* publisherEvb_{nullptr};
   std::shared_ptr<SubgroupConsumer> subgroupPub_;
   uint64_t currentMinute_{0};

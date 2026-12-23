@@ -6,7 +6,7 @@
 
 #pragma once
 
-#include <moxygen/relay/MoQForwarder.h>
+#include <moxygen/relay/MoQSubscriptionForwarder.h>
 #include <moxygen/samples/media_server/MoQMediaSource.h>
 
 #include <folly/CancellationToken.h>
@@ -38,7 +38,7 @@ std::chrono::steady_clock::time_point objectReleaseTime(
 //    forwarder is being dropped anyway.
 folly::coro::movable_task<void> runPublishLoop(
     std::shared_ptr<SegmentSource> source,
-    std::shared_ptr<MoQForwarder> forwarder,
+    std::shared_ptr<MoQSubscriptionForwarder> forwarder,
     folly::Executor* executor,
     folly::CancellationToken cancellationToken,
     bool waitForSubscriber = false);

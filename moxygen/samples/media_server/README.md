@@ -86,6 +86,6 @@ to that `file_pr` track and never affect the reliable `file` namespace.
   `moof+mdat` object per encoded video or audio frame.
 - `FilePrControlServer` / `FilePrFaultState` — HTTP UI and process-local
   controls used only by the disposable `file_pr` fixture.
-- `PublishLoop` — drains a `SegmentSource` into a `MoQForwarder`.
+- `PublishLoop` — drains a `SegmentSource` into a `MoQSubscriptionForwarder`.
 - `MediaCatalog` — catalog metadata parse/serialize.
 - `MoQMp4Receiver` — reference test subscriber.

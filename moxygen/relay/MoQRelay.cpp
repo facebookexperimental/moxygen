@@ -55,7 +55,7 @@ namespace moxygen {
 folly::coro::movable_task<void> MoQRelay::doSubscribeUpdate(
     std::shared_ptr<Publisher::SubscriptionHandle> handle,
     bool forward,
-    MoQForwarder::LargestPromise largest,
+    MoQSubscriptionForwarder::LargestPromise largest,
     folly::Function<void(AbsoluteLocation)> onLargest) {
   auto updateRes = co_await handle->requestUpdate(
       {RequestID(0),
@@ -529,8 +529,8 @@ Subscriber::PublishResult MoQRelay::publish(
   }
 
   // Create Forwarder for this publish
-  auto forwarder =
-      std::make_shared<MoQForwarder>(pub.fullTrackName, pub.largest);
+  auto forwarder = std::make_shared<MoQSubscriptionForwarder>(
+      pub.fullTrackName, pub.largest);
 
   // Set Forwarder Params
   forwarder->setExtensions(pub.extensions);
@@ -632,7 +632,7 @@ void MoQRelay::publishBlockedToTracksSubscriber(
 
 folly::coro::movable_task<void> MoQRelay::publishToSession(
     std::shared_ptr<MoQSession> session,
-    std::shared_ptr<MoQForwarder> forwarder,
+    std::shared_ptr<MoQSubscriptionForwarder> forwarder,
     bool forward,
     TrackNamespace trackNamespacePrefix,
     std::shared_ptr<Publisher::TracksPublishHandle> tracksPublishHandle,
@@ -1800,8 +1800,8 @@ MoQRelay::subscribeToFirstRelaySubscription(
   // TODO: carry the first subscriber's FILL_PARAMETERS upstream once the
   // cache can take in an upstream fill.
   upstreamSubReq.fill.reset();
-  auto forwarder =
-      std::make_shared<MoQForwarder>(subReq.fullTrackName, std::nullopt);
+  auto forwarder = std::make_shared<MoQSubscriptionForwarder>(
+      subReq.fullTrackName, std::nullopt);
   forwarder->setCallback(shared_from_this());
   forwarder->setReplaceDuplicateSubscriptions(replaceDuplicateSubscriptions_);
   subscriptions_.emplace(
@@ -2076,7 +2076,7 @@ folly::coro::movable_task<Publisher::TrackStatusResult> MoQRelay::trackStatus(
   }
 }
 
-void MoQRelay::onEmpty(MoQForwarder* forwarder) {
+void MoQRelay::onEmpty(MoQSubscriptionForwarder* forwarder) {
   auto subscriptionIt = subscriptions_.find(forwarder->fullTrackName());
   if (subscriptionIt == subscriptions_.end()) {
     return;
@@ -2107,9 +2107,9 @@ void MoQRelay::onEmpty(MoQForwarder* forwarder) {
 }
 
 void MoQRelay::forwardChanged(
-    MoQForwarder* forwarder,
+    MoQSubscriptionForwarder* forwarder,
     bool /*forward*/,
-    MoQForwarder::LargestPromise largest) {
+    MoQSubscriptionForwarder::LargestPromise largest) {
   auto subscriptionIt = subscriptions_.find(forwarder->fullTrackName());
   if (subscriptionIt == subscriptions_.end()) {
     return;
@@ -2148,7 +2148,9 @@ void MoQRelay::forwardChanged(
       .start();
 }
 
-void MoQRelay::newGroupRequested(MoQForwarder* forwarder, uint64_t group) {
+void MoQRelay::newGroupRequested(
+    MoQSubscriptionForwarder* forwarder,
+    uint64_t group) {
   auto subscriptionIt = subscriptions_.find(forwarder->fullTrackName());
   if (subscriptionIt == subscriptions_.end()) {
     return;
@@ -2170,7 +2172,7 @@ void MoQRelay::newGroupRequested(MoQForwarder* forwarder, uint64_t group) {
 
 // Serves the fill through MoQRelay::fetch: from the cache, else upstream.
 void MoQRelay::fillRequested(
-    MoQForwarder* /*forwarder*/,
+    MoQSubscriptionForwarder* /*forwarder*/,
     std::shared_ptr<TrackConsumer> consumer,
     Fetch fetch) {
   auto session = MoQSession::getRequestSession();

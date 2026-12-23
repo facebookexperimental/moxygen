@@ -4,9 +4,9 @@
 
 # Manually maintained - has MoQRelayServer binary
 
-moxygen_add_library(moxygen_relay_moq_forwarder
+moxygen_add_library(moxygen_relay_moq_subscription_forwarder
   SRCS
-    MoQForwarder.cpp
+    MoQSubscriptionForwarder.cpp
   DEPS
     Folly::folly_futures_core
   EXPORTED_DEPS
@@ -43,7 +43,7 @@ moxygen_add_library(moxygen_relay_moq_relay
     moxygen_moq_consumers
     moxygen_moq_types
     moxygen_relay_moq_cache
-    moxygen_relay_moq_forwarder
+    moxygen_relay_moq_subscription_forwarder
     Folly::folly_container_f14_hash
     Folly::folly_coro_shared_promise
 )
