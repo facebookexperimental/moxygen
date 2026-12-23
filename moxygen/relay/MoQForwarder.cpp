@@ -5,6 +5,7 @@
  */
 
 #include "moxygen/relay/MoQForwarder.h"
+#include <folly/futures/Future.h>
 #include <folly/logging/xlog.h>
 #include "moxygen/FillFetch.h"
 #include "moxygen/MoQTrackProperties.h"
@@ -237,6 +238,7 @@ std::shared_ptr<MoQForwarder::Subscriber> MoQForwarder::addSubscriber(
     XLOG(ERR) << "addSubscriber called on draining track";
     return nullptr;
   }
+  applyFulfilledLargest();
   const TrackAlias trackAlias(subReq.requestID.value);
   XCHECK(consumer);
   consumer->setTrackAlias(trackAlias);
@@ -280,6 +282,7 @@ std::shared_ptr<MoQForwarder::Subscriber> MoQForwarder::addSubscriber(
     XLOG(ERR) << "addSubscriber called on draining track";
     return nullptr;
   }
+  applyFulfilledLargest();
   auto subscriber = std::make_shared<MoQForwarder::Subscriber>(
       *this,
       SubscribeOk{
@@ -803,13 +806,49 @@ void MoQForwarder::drainSubscribers(const PublishDone& pubDone) {
 
 void MoQForwarder::addForwardingSubscriber() {
   if (forwardingSubscribers_++ == 0 && callback_) {
-    callback_->forwardChanged(this, true);
+    fireForwardChanged(true);
   }
+}
+
+void MoQForwarder::fireForwardChanged(bool forward) {
+  LargestPromise largest;
+  if (forward) {
+    auto state = std::make_shared<LargestPromise::State>();
+    pendingLargest_.push_back(state);
+    largest = LargestPromise(std::move(state));
+  }
+  callback_->forwardChanged(this, forward, std::move(largest));
+}
+
+void MoQForwarder::applyFulfilledLargest() {
+  std::erase_if(pendingLargest_, [this](const auto& state) {
+    if (!state->isFulfilled()) {
+      return false;
+    }
+    if (auto largest = state->getSemiFuture().value()) {
+      updateLargest(largest->group, largest->object);
+    }
+    return true;
+  });
+}
+
+std::optional<folly::SemiFuture<folly::Unit>> MoQForwarder::largestReady() {
+  applyFulfilledLargest();
+  if (pendingLargest_.empty()) {
+    return std::nullopt;
+  }
+  // Wait for all of them. The newest one can complete empty.
+  std::vector<folly::SemiFuture<folly::Unit>> ready;
+  ready.reserve(pendingLargest_.size());
+  for (const auto& state : pendingLargest_) {
+    ready.push_back(state->getSemiFuture().unit());
+  }
+  return folly::collectAll(std::move(ready)).unit();
 }
 
 void MoQForwarder::removeForwardingSubscriber() {
   if (--forwardingSubscribers_ == 0 && callback_) {
-    callback_->forwardChanged(this, false);
+    fireForwardChanged(false);
   }
 }
 
@@ -825,6 +864,7 @@ void MoQForwarder::tryProcessNewGroupRequest(
   if (!getPublisherDynamicGroups(extensions_).value_or(false)) {
     return;
   }
+  applyFulfilledLargest();
   // non-zero value <= LargestGroup means the new group is already
   // available — do not send upstream.
   if (*value != 0 && largest_.has_value() && *value <= largest_->group) {
@@ -877,6 +917,15 @@ void MoQForwarder::Subscriber::updateLargest(AbsoluteLocation largest) {
   subscribeOk_->largest = largest;
   if (shouldForward) {
     joiningLocation = largest;
+  }
+  resolveStart(largest);
+}
+
+void MoQForwarder::Subscriber::resolveStart(
+    std::optional<AbsoluteLocation> largest) {
+  // Such a filter is open-ended, so the later start cannot pass the end.
+  if (filter.needsLargest()) {
+    range.start = toSubscribeRange(filter, largest).start;
   }
 }
 
@@ -940,6 +989,7 @@ void MoQForwarder::Subscriber::onPublishOk(const PublishOk& pubOk) {
     return;
   }
   range = toSubscribeRange(pubOk.filter, forwarder->largest());
+  filter = pubOk.filter;
 
   updateForwardState(pubOk.forward);
 
@@ -984,47 +1034,76 @@ MoQForwarder::Subscriber::requestUpdate(RequestUpdate requestUpdate) {
       .requestID = requestUpdate.requestID,
       .requestSpecificParams = {},
       .trackProperties = {}};
-  if (forwarder) {
-    // Only update forward state if explicitly provided
-    if (requestUpdate.forward.has_value()) {
-      updateForwardState(*requestUpdate.forward);
-      // A subscriber can ask for a refused subgroup again while it is still
-      // forwarding, so the clear cannot wait for a false->true flip.
-      if (shouldForward) {
-        tombstonedSubgroups.clear();
-        if (joiningLocation) {
-          // The end of the gap that the subscriber can now fetch.
-          ok.requestSpecificParams.emplace_back(
-              folly::to_underlying(TrackRequestParamKey::LARGEST_OBJECT),
-              *joiningLocation);
-        }
-      }
-    }
-    // Only update new group request if provided
-    forwarder->tryProcessNewGroupRequest(requestUpdate.params);
-    if (requestUpdate.fill) {
-      requestFill(
-          requestUpdate.requestID, *requestUpdate.fill, forwarder->largest());
+  if (!forwarder) {
+    co_return ok;
+  }
+  bool resumed = false;
+  // Only update forward state if explicitly provided
+  if (requestUpdate.forward.has_value()) {
+    resumed = !shouldForward && *requestUpdate.forward;
+    updateForwardState(*requestUpdate.forward);
+    // A subscriber can ask for a refused subgroup again while it is still
+    // forwarding, so the clear cannot wait for a false->true flip.
+    if (shouldForward) {
+      tombstonedSubgroups.clear();
     }
   }
+  // Only update new group request if provided
+  forwarder->tryProcessNewGroupRequest(requestUpdate.params);
 
+  // A later update can replace these during the wait.
+  auto fillFilter = filter;
+  auto fillPriority = priority;
+  // The gap from a pause ends at the Largest Object in upstream's reply. A fill
+  // or a relative filter resolves against it too, even without a resume here.
+  if (resumed || requestUpdate.fill ||
+      (requestUpdate.filter && requestUpdate.filter->needsLargest())) {
+    if (auto ready = forwarder->largestReady()) {
+      co_await std::move(*ready);
+    }
+  }
+  if (forwarder) {
+    if (resumed && shouldForward) {
+      joiningLocation = forwarder->largest();
+    }
+    if (requestUpdate.filter) {
+      resolveStart(forwarder->largest());
+    }
+  }
+  if (requestUpdate.forward.has_value() && shouldForward && joiningLocation) {
+    // The end of the gap that the subscriber can now fetch.
+    ok.requestSpecificParams.emplace_back(
+        folly::to_underlying(TrackRequestParamKey::LARGEST_OBJECT),
+        *joiningLocation);
+  }
+  // After the wait, so a fill resolves against the source's Largest.
+  if (requestUpdate.fill && forwarder) {
+    requestFill(
+        requestUpdate.requestID,
+        *requestUpdate.fill,
+        forwarder->largest(),
+        fillFilter,
+        fillPriority);
+  }
   co_return ok;
 }
 
 void MoQForwarder::Subscriber::requestFill(
     RequestID fillRequestID,
     const FillParameters& fill,
-    std::optional<AbsoluteLocation> largest) {
+    std::optional<AbsoluteLocation> largest,
+    const LocationFilter& fillFilter,
+    uint8_t fillPriority) {
   if (!forwarder || !forwarder->callback_ || !trackConsumer) {
     return;
   }
   auto fetch = makeFillFetch(
       forwarder->fullTrackName(),
       fillRequestID,
-      filter,
+      fillFilter,
       fill,
       largest,
-      priority,
+      fillPriority,
       params);
   if (!fetch) {
     return;

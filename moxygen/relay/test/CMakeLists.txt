@@ -27,6 +27,7 @@ moxygen_add_test(TARGET MoQForwarderTest
     moqtestutils
     testmain
     Folly::folly_coro_gtest_helpers
+    Folly::folly_executors_manual_executor
 )
 
 moxygen_add_test(TARGET MoQRelayTest

@@ -7,11 +7,14 @@
 moxygen_add_library(moxygen_relay_moq_forwarder
   SRCS
     MoQForwarder.cpp
+  DEPS
+    Folly::folly_futures_core
   EXPORTED_DEPS
     moxygen_moq
     moxygen_moq_location
     moxygen_moq_types
     Folly::folly_container_f14_hash
+    Folly::folly_futures_shared_promise
     Folly::folly_hash_hash
 )
 
