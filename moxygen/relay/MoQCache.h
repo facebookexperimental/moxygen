@@ -136,6 +136,8 @@ class MoQCache {
       const FullTrackName& ftn,
       std::optional<AbsoluteLocation> largest,
       Extensions extensions);
+  // Largest from REQUEST_UPDATE_OK, which does not carry track properties.
+  void updateLargest(const FullTrackName& ftn, AbsoluteLocation largest);
 
   TimePoint now() const {
     return clock_();

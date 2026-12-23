@@ -2070,16 +2070,20 @@ void MoQCache::setTrackState(
     const FullTrackName& ftn,
     std::optional<AbsoluteLocation> largest,
     Extensions extensions) {
-  auto& track = getOrCreateTrack(ftn);
-  track.extensions = std::move(extensions);
-  if (!largest) {
-    return;
+  getOrCreateTrack(ftn).extensions = std::move(extensions);
+  if (largest) {
+    updateLargest(ftn, *largest);
   }
-  auto res = track.updateLargest(*largest);
+}
+
+void MoQCache::updateLargest(
+    const FullTrackName& ftn,
+    AbsoluteLocation largest) {
+  auto res = getOrCreateTrack(ftn).updateLargest(largest);
   if (res.hasError()) {
     // Upstream is past a cached end of track, which the writeback also
     // rejects as malformed.
-    XLOG(ERR) << "setTrackState ftn=" << ftn << " err=" << res.error().msg;
+    XLOG(ERR) << "updateLargest ftn=" << ftn << " err=" << res.error().msg;
   }
 }
 

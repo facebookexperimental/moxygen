@@ -4,6 +4,7 @@
  * LICENSE file in the root directory of this source tree.
  */
 
+#include <folly/coro/Baton.h>
 #include <folly/coro/BlockingWait.h>
 #include <folly/io/async/EventBase.h>
 #include <folly/logging/LoggerDB.h>
@@ -1311,7 +1312,10 @@ TEST_F(MoQRelayRendezvousTest, MultipleWaitersOnSameTrackAllResolveOnPublish) {
 
   auto pubSession = createMockSession();
   doPublish(pubSession, kTestTrackName);
-  exec_->drive();
+  // The first SUBSCRIBE resumes the PUBLISH and waits for its reply.
+  for (int i = 0; i < 3; i++) {
+    exec_->drive();
+  }
 
   ASSERT_TRUE(futureA.isReady());
   ASSERT_TRUE(futureB.isReady());
@@ -3960,6 +3964,206 @@ TEST_F(MoQRelayTest, ResumeReportsLargestFromUpstreamRequestUpdateOk) {
   for (int i = 0; i < 3; i++) {
     exec_->drive();
   }
+}
+
+// A publisher's handle that answers REQUEST_UPDATE only after release().
+class HeldUpdateHandle : public SubscriptionHandle {
+ public:
+  explicit HeldUpdateHandle(AbsoluteLocation largest)
+      : SubscriptionHandle(makeOk()), largest_(largest) {}
+
+  void unsubscribe(ResetStreamErrorCode) override {}
+
+  folly::coro::movable_task<RequestUpdateResult> requestUpdate(
+      RequestUpdate) override {
+    co_await released_;
+    RequestOk ok;
+    ok.requestSpecificParams.emplace_back(
+        folly::to_underlying(TrackRequestParamKey::LARGEST_OBJECT), largest_);
+    co_return ok;
+  }
+
+  void release() {
+    released_.post();
+  }
+
+ private:
+  static SubscribeOk makeOk() {
+    SubscribeOk ok;
+    ok.requestID = RequestID(0);
+    ok.trackAlias = TrackAlias(0);
+    ok.expires = std::chrono::milliseconds(0);
+    ok.groupOrder = GroupOrder::OldestFirst;
+    return ok;
+  }
+
+  AbsoluteLocation largest_;
+  folly::coro::Baton released_;
+};
+
+class MoQRelayResumeTest : public MoQRelayTest {
+ protected:
+  // Publishes kTestTrackName at Largest {1,0}. The publisher answers a resume
+  // with Largest {5,0} once the test releases it.
+  void publishPausedTrack() {
+    pubSession_ = createMockSession();
+    doPublishNamespace(pubSession_, kTestNamespace);
+    pubHandle_ = std::make_shared<HeldUpdateHandle>(AbsoluteLocation{5, 0});
+    withSessionContext(pubSession_, [&]() {
+      PublishRequest pub;
+      pub.fullTrackName = kTestTrackName;
+      pub.largest = AbsoluteLocation{1, 0};
+      auto res = relay_->publish(pubSession_, std::move(pub), pubHandle_);
+      ASSERT_TRUE(res.hasValue());
+      getOrCreateMockState(pubSession_)
+          ->publishConsumers.push_back(res->consumer);
+    });
+  }
+
+  // Starts a forwarding SUBSCRIBE, which resumes the track.
+  folly::SemiFuture<Publisher::SubscribeResult> startSubscribe(
+      std::shared_ptr<MoQSession> session) {
+    SubscribeRequest subReq;
+    subReq.fullTrackName = kTestTrackName;
+    subReq.requestID = RequestID(1);
+    subReq.filter = LocationFilter::nextObject();
+    subReq.forward = true;
+    return withSessionContext(session, [&]() {
+      return co_withExecutor(
+                 exec_.get(),
+                 relay_->subscribe(
+                     session, std::move(subReq), createMockConsumer()))
+          .start();
+    });
+  }
+
+  void driveSome() {
+    for (int i = 0; i < 3; i++) {
+      exec_->drive();
+    }
+  }
+
+  std::shared_ptr<MockMoQSession> pubSession_;
+  std::shared_ptr<HeldUpdateHandle> pubHandle_;
+};
+
+// A SUBSCRIBE that resumes a paused track gets its SUBSCRIBE_OK only after the
+// publisher's REQUEST_UPDATE_OK, and the SUBSCRIBE_OK carries that Largest.
+TEST_F(MoQRelayResumeTest, SubscribeOkWaitsForPublisherLargest) {
+  publishPausedTrack();
+  auto sub = createMockSession();
+  auto pending = startSubscribe(sub);
+  driveSome();
+  EXPECT_FALSE(pending.isReady());
+
+  pubHandle_->release();
+  driveSome();
+  ASSERT_TRUE(pending.isReady());
+  auto res = std::move(pending).get();
+  ASSERT_TRUE(res.hasValue());
+  getOrCreateMockState(sub)->subscribeHandles.push_back(*res);
+  EXPECT_EQ((*res)->subscribeOk().largest, (AbsoluteLocation{5, 0}));
+
+  removeSession(sub);
+  removeSession(pubSession_);
+  driveSome();
+}
+
+// A joining FETCH sent before the resume's REQUEST_UPDATE_OK starts from the
+// publisher's Largest, not from the Largest before the pause.
+TEST_F(MoQRelayResumeTest, PipelinedJoiningFetchStartsAtPublisherLargest) {
+  publishPausedTrack();
+  auto sub = createMockSession();
+  auto pendingSubscribe = startSubscribe(sub);
+
+  Fetch upstreamFetch;
+  EXPECT_CALL(*pubSession_, fetch(_, _))
+      .WillOnce(
+          [&upstreamFetch](const Fetch& fetch, std::shared_ptr<FetchConsumer>) {
+            upstreamFetch = fetch;
+            return folly::coro::makeTask<Publisher::FetchResult>(
+                folly::makeUnexpected(
+                    FetchError{
+                        fetch.requestID,
+                        FetchErrorCode::NOT_SUPPORTED,
+                        "not supported"}));
+          });
+  Fetch joining(RequestID(3), RequestID(1), 0, FetchType::RELATIVE_JOINING);
+  joining.fullTrackName = kTestTrackName;
+  auto pendingFetch = withSessionContext(sub, [&]() {
+    return co_withExecutor(
+               exec_.get(),
+               relay_->fetch(
+                   sub,
+                   std::move(joining),
+                   std::make_shared<NiceMock<MockFetchConsumer>>()))
+        .start();
+  });
+  driveSome();
+  EXPECT_FALSE(pendingFetch.isReady());
+
+  pubHandle_->release();
+  driveSome();
+  ASSERT_TRUE(pendingFetch.isReady());
+  ASSERT_TRUE(pendingSubscribe.isReady());
+  auto subRes = std::move(pendingSubscribe).get();
+  ASSERT_TRUE(subRes.hasValue());
+  getOrCreateMockState(sub)->subscribeHandles.push_back(*subRes);
+  auto* standalone = std::get_if<StandaloneFetch>(&upstreamFetch.args);
+  ASSERT_NE(standalone, nullptr);
+  EXPECT_EQ(standalone->start, (AbsoluteLocation{5, 0}));
+
+  removeSession(sub);
+  removeSession(pubSession_);
+  driveSome();
+}
+
+// After a resume, a FETCH for the objects published during the pause is not
+// cut short at the Largest the cache had before the pause.
+TEST_F(MoQRelayResumeTest, CachedFetchCoversThePausedRange) {
+  relay_ = std::make_shared<MoQRelay>();
+  relay_->setAllowedNamespacePrefix(kAllowedPrefix);
+  publishPausedTrack();
+  ON_CALL(*pubSession_, fetch(_, _))
+      .WillByDefault([](const Fetch& fetch, auto) {
+        return folly::coro::makeTask<Publisher::FetchResult>(
+            folly::makeUnexpected(
+                FetchError{
+                    fetch.requestID,
+                    FetchErrorCode::NOT_SUPPORTED,
+                    "not supported"}));
+      });
+  auto sub = createMockSession();
+  auto pending = startSubscribe(sub);
+  pubHandle_->release();
+  driveSome();
+  ASSERT_TRUE(pending.isReady());
+  auto subRes = std::move(pending).get();
+  ASSERT_TRUE(subRes.hasValue());
+  getOrCreateMockState(sub)->subscribeHandles.push_back(*subRes);
+
+  auto fetchSession = createMockSession();
+  // Through {5,0}, the publisher's Largest.
+  Fetch fetch(
+      RequestID(0),
+      kTestTrackName,
+      AbsoluteLocation{2, 0},
+      AbsoluteLocation{5, 1});
+  withSessionContext(fetchSession, [&]() {
+    auto res = folly::coro::blockingWait(
+        relay_->fetch(
+            fetchSession,
+            std::move(fetch),
+            std::make_shared<NiceMock<MockFetchConsumer>>()),
+        exec_.get());
+    ASSERT_TRUE(res.hasValue()) << res.error().reasonPhrase;
+    EXPECT_EQ((*res)->fetchOk().endLocation, (AbsoluteLocation{5, 1}));
+  });
+
+  removeSession(fetchSession);
+  removeSession(sub);
+  removeSession(pubSession_);
+  driveSome();
 }
 
 // ============================================================================

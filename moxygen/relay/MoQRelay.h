@@ -438,10 +438,13 @@ class MoQRelay : public std::enable_shared_from_this<MoQRelay>,
       const std::shared_ptr<Publisher::TracksPublishHandle>&
           tracksPublishHandle) const;
 
+  // onLargest sees the Largest in upstream's REQUEST_UPDATE_OK before
+  // `largest` completes.
   folly::coro::movable_task<void> doSubscribeUpdate(
       std::shared_ptr<Publisher::SubscriptionHandle> handle,
       bool forward,
-      MoQForwarder::LargestPromise largest = {});
+      MoQForwarder::LargestPromise largest = {},
+      folly::Function<void(AbsoluteLocation)> onLargest = nullptr);
 
   folly::coro::movable_task<void> doPublishForwardUpdate(
       std::shared_ptr<Publisher::SubscriptionHandle> handle,

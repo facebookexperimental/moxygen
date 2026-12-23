@@ -55,7 +55,8 @@ namespace moxygen {
 folly::coro::movable_task<void> MoQRelay::doSubscribeUpdate(
     std::shared_ptr<Publisher::SubscriptionHandle> handle,
     bool forward,
-    MoQForwarder::LargestPromise largest) {
+    MoQForwarder::LargestPromise largest,
+    folly::Function<void(AbsoluteLocation)> onLargest) {
   auto updateRes = co_await handle->requestUpdate(
       {RequestID(0),
        handle->subscribeOk().requestID,
@@ -69,6 +70,9 @@ folly::coro::movable_task<void> MoQRelay::doSubscribeUpdate(
   for (const auto& param : updateRes->requestSpecificParams) {
     if (param.key ==
         folly::to_underlying(TrackRequestParamKey::LARGEST_OBJECT)) {
+      if (onLargest && param.largestObject) {
+        onLargest(*param.largestObject);
+      }
       largest.complete(param.largestObject);
       break;
     }
@@ -1707,7 +1711,7 @@ MoQRelay::subscribeToExistingRelaySubscription(
           std::runtime_error("subscription is gone"));
     }
   }
-  auto& forwarder = subscriptionIt->second.forwarder;
+  auto forwarder = subscriptionIt->second.forwarder;
   // Draft 22 accepts a filter entirely before Largest Object. Older drafts
   // refuse it, but only for a subscriber joining an existing subscription.
   // TODO: retire the asymmetry along with the drafts that need it.
@@ -1736,6 +1740,27 @@ MoQRelay::subscribeToExistingRelaySubscription(
   }
   XLOG(DBG4) << "added subscriber for ftn=" << subReq.fullTrackName;
   forwarder->tryProcessNewGroupRequest(subReq.params);
+  // While a resume is pending, the SUBSCRIBE_OK waits for upstream's Largest,
+  // as a resuming REQUEST_UPDATE_OK does.
+  while (subscriber->forwarder) {
+    auto ready = forwarder->joiningLocationReady(*subscriber);
+    if (!ready) {
+      break;
+    }
+    co_await std::move(*ready);
+  }
+  // A PUBLISH_DONE during the wait removes the subscriber.
+  if (!subscriber->forwarder) {
+    co_return folly::makeUnexpected(
+        SubscribeError{
+            subReq.requestID,
+            SubscribeErrorCode::INTERNAL_ERROR,
+            "subscription ended while resuming"});
+  }
+  // The SUBSCRIBE_OK reports where its joining FETCH ends.
+  if (subscriber->joiningLocation) {
+    subscriber->updateLargest(*subscriber->joiningLocation);
+  }
   if (subReq.fill) {
     subscriber->requestFill(
         subReq.requestID, *subReq.fill, subscriber->subscribeOk().largest);
@@ -1925,8 +1950,12 @@ folly::coro::movable_task<Publisher::FetchResult> MoQRelay::fetch(
       }
     }
     if (subscriptionIt->second.promise.isFulfilled()) {
-      auto res = subscriptionIt->second.forwarder->resolveJoiningFetch(
-          session->sessionId(), *joining);
+      auto forwarder = subscriptionIt->second.forwarder;
+      // A pending resume can raise the subscriber's joiningLocation.
+      while (auto ready = forwarder->largestReady()) {
+        co_await std::move(*ready);
+      }
+      auto res = forwarder->resolveJoiningFetch(session->sessionId(), *joining);
       if (res.hasError()) {
         co_return folly::makeUnexpected(res.error());
       }
@@ -2099,13 +2128,23 @@ void MoQRelay::forwardChanged(
   XLOG(INFO) << "Updating forward for " << subscriptionIt->first
              << " numForwardingSubs=" << forwarder->numForwardingSubscribers();
 
+  // The cache takes upstream's Largest before waiters resume, so a FETCH for
+  // the paused range is not cut short at the cache's older Largest.
+  auto updateCache =
+      [weakSelf = weak_from_this(),
+       ftn = forwarder->fullTrackName()](AbsoluteLocation upstreamLargest) {
+        if (auto self = weakSelf.lock(); self && self->cache_) {
+          self->cache_->updateLargest(ftn, upstreamLargest);
+        }
+      };
   auto exec = subscription.upstream->getExecutor();
   co_withExecutor(
       exec,
       doSubscribeUpdate(
           subscription.handle,
           /*forward=*/forwarder->numForwardingSubscribers() > 0,
-          std::move(largest)))
+          std::move(largest),
+          std::move(updateCache)))
       .start();
 }
 
