@@ -822,13 +822,16 @@ void MoQForwarder::addForwardingSubscriber(Subscriber& subscriber) {
   subscriber.awaitingResume = !pendingResumes_.empty();
 }
 
+MoQForwarder::LargestPromise MoQForwarder::addPendingLargest() {
+  auto state = std::make_shared<LargestPromise::State>();
+  pendingResumes_.push_back({.reply = state, .largestBeforeResume = largest_});
+  return LargestPromise(std::move(state));
+}
+
 void MoQForwarder::fireForwardChanged(bool forward) {
   LargestPromise largest;
   if (forward) {
-    auto state = std::make_shared<LargestPromise::State>();
-    pendingResumes_.push_back(
-        {.reply = state, .largestBeforeResume = largest_});
-    largest = LargestPromise(std::move(state));
+    largest = addPendingLargest();
   }
   callback_->forwardChanged(this, forward, std::move(largest));
 }
@@ -1090,6 +1093,8 @@ MoQForwarder::Subscriber::requestUpdate(RequestUpdate requestUpdate) {
   if (!forwarder) {
     co_return ok;
   }
+  bool forwards = requestUpdate.forward.value_or(false);
+  bool resumes = forwards && !shouldForward;
   // Only update forward state if explicitly provided
   if (requestUpdate.forward.has_value()) {
     updateForwardState(*requestUpdate.forward);
@@ -1105,13 +1110,12 @@ MoQForwarder::Subscriber::requestUpdate(RequestUpdate requestUpdate) {
   // A later update can replace these during the wait.
   auto fillFilter = filter;
   auto fillPriority = priority;
-  // While a resume of this subscriber is pending, the gap ends at
-  // joiningLocation once the replies are applied. Otherwise it ends at
-  // largest(). The OK's Largest, a fill and a relative filter resolve there.
-  bool resolvesLargest = requestUpdate.fill ||
-      (requestUpdate.filter && requestUpdate.filter->needsLargest());
-  bool joining = shouldForward && awaitingResume;
-  if (joining && (resolvesLargest || requestUpdate.forward.has_value())) {
+  // When this subscriber resumes, the gap ends at joiningLocation once the
+  // replies are applied. Otherwise it ends at largest(). The OK's Largest, a
+  // fill and any filter change resolve there.
+  bool resolvesLargest = forwards || requestUpdate.fill || requestUpdate.filter;
+  bool joining = shouldForward && (resumes || awaitingResume);
+  if (joining && resolvesLargest) {
     while (forwarder) {
       auto ready = forwarder->joiningLocationReady(*this);
       if (!ready) {
@@ -1131,11 +1135,15 @@ MoQForwarder::Subscriber::requestUpdate(RequestUpdate requestUpdate) {
       resolveStart(largest);
     }
   }
-  if (requestUpdate.forward.has_value() && shouldForward && joiningLocation) {
-    // The end of the gap that the subscriber can now fetch.
+  // Every REQUEST_UPDATE_OK carries the Largest Object once the track has
+  // one. A forward update during a resume reports the end of the gap it can
+  // fetch. Others report the forwarder's, which joiningLocation lags.
+  auto okLargest = joining && forwards && shouldForward && joiningLocation
+      ? joiningLocation
+      : (forwarder ? forwarder->largest() : std::nullopt);
+  if (okLargest) {
     ok.requestSpecificParams.emplace_back(
-        folly::to_underlying(TrackRequestParamKey::LARGEST_OBJECT),
-        *joiningLocation);
+        folly::to_underlying(TrackRequestParamKey::LARGEST_OBJECT), *okLargest);
   }
   // After the wait, so a fill resolves against the source's Largest.
   if (requestUpdate.fill && forwarder) {

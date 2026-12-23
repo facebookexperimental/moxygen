@@ -145,6 +145,9 @@ class MoQForwarder : public TrackConsumer {
   }
 
   struct Subscriber;
+  // Subscribers wait on it as on a resume, e.g. for upstream's reply to a
+  // filter change.
+  LargestPromise addPendingLargest();
   // Ready when every pending LargestPromise completes, after which largest()
   // includes their values. Empty when no promise is pending.
   std::optional<folly::SemiFuture<folly::Unit>> largestReady();
