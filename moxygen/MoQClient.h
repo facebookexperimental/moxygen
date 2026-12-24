@@ -7,7 +7,6 @@
 #pragma once
 
 #include <folly/coro/Task.h>
-#include <proxygen/lib/http/webtransport/QuicWebTransport.h>
 #include <proxygen/lib/utils/URL.h>
 #include <moxygen/MoQClientBase.h>
 
@@ -18,25 +17,19 @@ class MoQClient : public MoQClientBase {
   MoQClient(
       std::shared_ptr<MoQExecutor> exec,
       proxygen::URL url,
-      std::shared_ptr<fizz::CertificateVerifier> verifier = nullptr,
-      bool useQuicWtSession = false)
-      : MoQClientBase(std::move(exec), std::move(url), std::move(verifier)),
-        useQuicWtSession_(useQuicWtSession) {}
+      std::shared_ptr<fizz::CertificateVerifier> verifier = nullptr)
+      : MoQClientBase(std::move(exec), std::move(url), std::move(verifier)) {}
 
   MoQClient(
       std::shared_ptr<MoQExecutor> exec,
       proxygen::URL url,
       SessionFactory sessionFactory,
-      std::shared_ptr<fizz::CertificateVerifier> verifier = nullptr,
-      bool useQuicWtSession = false)
+      std::shared_ptr<fizz::CertificateVerifier> verifier = nullptr)
       : MoQClientBase(
             std::move(exec),
             std::move(url),
             std::move(sessionFactory),
-            std::move(verifier)),
-        useQuicWtSession_(useQuicWtSession) {}
-
-  ~MoQClient() override;
+            std::move(verifier)) {}
 
  protected:
   folly::coro::movable_task<std::shared_ptr<quic::QuicClientTransport>>
@@ -45,17 +38,6 @@ class MoQClient : public MoQClientBase {
       std::shared_ptr<fizz::CertificateVerifier> verifier,
       const std::vector<std::string>& alpns,
       const quic::TransportSettings& transportSettings) override;
-
-  // Uses the older QuicWebTransport unless useQuicWtSession was requested.
-  folly::MaybeManagedPtr<proxygen::WebTransport> wrapQuicTransport(
-      std::shared_ptr<quic::QuicClientTransport> quicClient) override;
-
-  void setWebTransportHandler(proxygen::WebTransportHandler* handler) override;
-
-  std::shared_ptr<proxygen::QuicWebTransport> quicWebTransport_;
-
- private:
-  bool useQuicWtSession_{false};
 };
 
 } // namespace moxygen

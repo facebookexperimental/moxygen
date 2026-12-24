@@ -2684,8 +2684,6 @@ TEST_P(MoQRequestStreamTest, PeerCloseAfterGoawayWithUnansweredServerRequests) {
           }));
 }
 
-// The client runs HqWtSession too. MoQWebTransportClient does not advertise
-// stream limits, so this server cannot open streams to it.
 class MoQHqWtSessionTest : public MoQIntegrationTest {
  protected:
   folly::coro::movable_task<std::shared_ptr<MoQSession>> connectWebTransport(
@@ -2882,11 +2880,10 @@ TEST_P(MoQHqWtSessionTest, SendsPastInitialDataCredit) {
   }));
 }
 
-// MoQWebTransportClient runs WebTransportImpl, which never grants more credit,
-// so it has to set up and receive past the default limits on what it
-// advertises up front.
-TEST_P(MoQHqWtSessionTest, WebTransportImplClientReceivesPastDefaultCredit) {
-  static constexpr uint64_t kGroups = 40;
+TEST_P(MoQHqWtSessionTest, WebTransportClientReceivesPastInitialStreamCredit) {
+  // More than the client's initial limit of 100 streams, but few enough that at
+  // most 64 subgroups wait for credit (the server's maxPendingUniStreams).
+  static constexpr uint64_t kGroups = 150;
   publisher_->setSubscribeHandler(
       [](SubscribeRequest sub, std::shared_ptr<TrackConsumer> callback)
           -> folly::coro::movable_task<Publisher::SubscribeResult> {

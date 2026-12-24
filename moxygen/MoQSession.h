@@ -1738,7 +1738,7 @@ class MoQSession : public Subscriber,
   std::vector<std::shared_ptr<JoiningDependency>> joiningDependencies_;
   size_t numJoiningDependencies_{0};
 
-  // QuicWebTransport allows one uni stream credit waiter at a time, so every
+  // The WebTransport allows one uni stream credit waiter at a time, so every
   // request on the session shares a single transport wait.
   folly::SemiFuture<folly::Unit> awaitUniStreamCredit();
   std::vector<folly::Promise<folly::Unit>> uniStreamCreditWaiters_;

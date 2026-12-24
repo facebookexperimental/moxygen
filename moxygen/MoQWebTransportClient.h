@@ -13,8 +13,6 @@
 #include <optional>
 #include <string>
 
-#include <proxygen/lib/http/session/HTTPTransaction.h>
-
 namespace moxygen {
 
 class MoQWebTransportClient : public MoQClient {
@@ -50,72 +48,25 @@ class MoQWebTransportClient : public MoQClient {
       const quic::TransportSettings& transportSettings,
       const std::vector<std::string>& alpns = {}) noexcept override;
 
-  class HTTPHandler : public proxygen::HTTPTransactionHandler {
-   public:
-    explicit HTTPHandler(MoQWebTransportClient& client)
-        : client_(client), moqSession_(client.moqSession_) {}
-    ~HTTPHandler() override {
-      if (txn_) {
-        txn_->setHandler(nullptr);
-      }
-    }
-
-    void setTransaction(proxygen::HTTPTransaction* txn) noexcept override {
-      txn_ = txn;
-    }
-    void detachTransaction() noexcept override {
-      txn_ = nullptr;
-    }
-    void onHeadersComplete(
-        std::unique_ptr<proxygen::HTTPMessage> resp) noexcept override;
-
-    void onBody(std::unique_ptr<folly::IOBuf>) noexcept override {}
-    void onTrailers(std::unique_ptr<proxygen::HTTPHeaders>) noexcept override {}
-    void onEgressPaused() noexcept override {}
-    void onEgressResumed() noexcept override {}
-
-    void onEOM() noexcept override {
-      if (moqSession_) {
-        moqSession_->onSessionEnd(folly::none);
-      }
-    }
-    void onError(const proxygen::HTTPException& ex) noexcept override;
-    void onWebTransportBidiStream(
-        proxygen::HTTPCodec::StreamID,
-        proxygen::WebTransport::BidiStreamHandle handle) noexcept override {
-      if (moqSession_) {
-        moqSession_->onNewBidiStream(std::move(handle));
-      }
-    }
-    void onWebTransportUniStream(
-        proxygen::HTTPCodec::StreamID,
-        proxygen::WebTransport::StreamReadHandle* handle) noexcept override {
-      if (moqSession_) {
-        moqSession_->onNewUniStream(handle);
-      }
-    }
-    void onDatagram(std::unique_ptr<folly::IOBuf> datagram) noexcept override {
-      if (moqSession_) {
-        moqSession_->onDatagram(std::move(datagram));
-      }
-    }
-
-    MoQWebTransportClient& client_;
-    std::shared_ptr<MoQSession>& moqSession_;
-    proxygen::HTTPTransaction* txn_{nullptr};
-    std::pair<
-        folly::coro::Promise<proxygen::WebTransport*>,
-        folly::coro::Future<proxygen::WebTransport*>>
-        wtContract{folly::coro::makePromiseContract<proxygen::WebTransport*>()};
-  };
+ protected:
+  std::shared_ptr<MoQSession> createSession(
+      folly::MaybeManagedPtr<proxygen::WebTransport> wt,
+      uint64_t negotiatedVersion) override;
 
  private:
+  // Shared by this client and the handler it gives the HqWtSession.
+  struct WtState {
+    std::weak_ptr<proxygen::WebTransport> wt;
+    std::weak_ptr<MoQSession> session;
+  };
+  class WtHandler;
+
   struct ConnectTarget {
     folly::SocketAddress address;
     std::string serverName;
   };
 
-  HTTPHandler httpHandler_{*this};
+  std::shared_ptr<WtState> wtState_{std::make_shared<WtState>()};
   std::optional<ConnectTarget> connectTarget_;
 };
 

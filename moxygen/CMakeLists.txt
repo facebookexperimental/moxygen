@@ -274,7 +274,6 @@ moxygen_add_library(moxygen_moqclient
     moxygen_util_quic_connector
   EXPORTED_DEPS
     moxygen_moqclient_base
-    proxygen::proxygen_http_webtransport_quicwebtransport
     proxygen::proxygen_utils_parse_url
     Folly::folly_coro_task
 )
@@ -360,7 +359,6 @@ moxygen_add_library(moxygen_moq_webtransport_client
   EXPORTED_DEPS
     moxygen_events_moq_folly_executor_impl
     moxygen_moqclient
-    proxygen::proxygen_http_session_http_transaction
     Folly::folly_network_address
 )
 

@@ -87,12 +87,6 @@ class MoQClientBase {
     return getQuicSocket() != nullptr;
   }
 
-  // True when the session runs over a QuicWtSession rather than the older
-  // QuicWebTransport path.
-  [[nodiscard]] bool usesQuicWtSession() const {
-    return quicWtSession_ != nullptr;
-  }
-
   // Empty until the transport negotiates one, and for transports that do not
   // negotiate a protocol at all. Exposed so clients can report which ALPN a
   // session actually ended up on.
@@ -195,14 +189,6 @@ class MoQClientBase {
   virtual std::shared_ptr<MoQSession> createSession(
       folly::MaybeManagedPtr<proxygen::WebTransport> wt,
       uint64_t negotiatedVersion);
-
-  // Wraps the connected QUIC transport in the WebTransport the session runs
-  // over. The default is a QuicWtSession.
-  virtual folly::MaybeManagedPtr<proxygen::WebTransport> wrapQuicTransport(
-      std::shared_ptr<quic::QuicClientTransport> quicClient);
-
-  // Points the transport made by wrapQuicTransport() at the new session.
-  virtual void setWebTransportHandler(proxygen::WebTransportHandler* handler);
 
   void completeSetupMoQSession(
       folly::MaybeManagedPtr<proxygen::WebTransport> wt,

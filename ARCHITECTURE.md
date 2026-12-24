@@ -175,11 +175,11 @@ This abstraction allows moxygen to work with multiple QUIC implementations:
   - Creates `MoQSession` for each accepted connection
   - Based on Proxygen's HQServer infrastructure
 
-### Native QUIC via QuicWebTransport
+### Native QUIC via QuicWtSession
 
 For scenarios requiring direct QUIC transport without HTTP/3:
 
-- **QuicWebTransport**: Wraps mvfst (Meta's QUIC implementation) as a `WebTransport`
+- **QuicWtSession**: Wraps mvfst (Meta's QUIC implementation) as a `WebTransport`
 - Used internally by MoQClient/MoQServer
 - Enables native QUIC support without HTTP layer overhead
 
