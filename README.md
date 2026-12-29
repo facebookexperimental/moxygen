@@ -66,7 +66,7 @@ build tree you end up with.
 
 | | Standalone CMake | getdeps |
 |---|------------------|---------|
-| Third-party dependencies | Must be installed first via `standalone/install-system-deps.sh` | Built or installed for you, including boost, zstd, double-conversion, and the rest |
+| Third-party dependencies | Must be installed first via `standalone/install-system-deps.sh` | Built or installed for you, including zstd, double-conversion, and the rest |
 | Meta dependencies | Fetched at the pinned revisions via CMake `FetchContent` | Built from the same pinned revisions |
 | Build tree | An ordinary CMake tree you can point an IDE or `compile_commands.json` at | getdeps scratch directory; binaries under `show-inst-dir` |
 | Building against a local dependency checkout | `FETCHCONTENT_SOURCE_DIR_<NAME>` substitutes your own folly, mvfst, proxygen, and so on | Not directly supported |

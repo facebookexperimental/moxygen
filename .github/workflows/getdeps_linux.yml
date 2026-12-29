@@ -34,9 +34,6 @@ jobs:
     - name: Fetch zstd
       if: ${{ steps.paths.outputs.zstd_SOURCE }}
       run: python3 build/fbcode_builder/getdeps.py --allow-system-packages fetch --no-tests zstd
-    - name: Fetch boost
-      if: ${{ steps.paths.outputs.boost_SOURCE }}
-      run: python3 build/fbcode_builder/getdeps.py --allow-system-packages fetch --no-tests boost
     - name: Fetch double-conversion
       if: ${{ steps.paths.outputs.double-conversion_SOURCE }}
       run: python3 build/fbcode_builder/getdeps.py --allow-system-packages fetch --no-tests double-conversion
@@ -160,22 +157,6 @@ jobs:
       with:
        path: ${{ steps.paths.outputs.zstd_INSTALL }}
        key: ${{ steps.paths.outputs.zstd_CACHE_KEY }}-install
-    - name: Restore boost from cache
-      id: restore_boost
-      if: ${{ steps.paths.outputs.boost_SOURCE }}
-      uses: actions/cache/restore@v4
-      with:
-       path: ${{ steps.paths.outputs.boost_INSTALL }}
-       key: ${{ steps.paths.outputs.boost_CACHE_KEY }}-install
-    - name: Build boost
-      if: ${{ steps.paths.outputs.boost_SOURCE && ! steps.restore_boost.outputs.cache-hit }}
-      run: python3 build/fbcode_builder/getdeps.py --allow-system-packages build --no-tests boost
-    - name: Save boost to cache
-      uses: actions/cache/save@v4
-      if: ${{ steps.paths.outputs.boost_SOURCE && ! steps.restore_boost.outputs.cache-hit }}
-      with:
-       path: ${{ steps.paths.outputs.boost_INSTALL }}
-       key: ${{ steps.paths.outputs.boost_CACHE_KEY }}-install
     - name: Restore double-conversion from cache
       id: restore_double-conversion
       if: ${{ steps.paths.outputs.double-conversion_SOURCE }}
