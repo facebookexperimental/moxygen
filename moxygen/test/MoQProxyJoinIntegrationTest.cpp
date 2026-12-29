@@ -1158,7 +1158,7 @@ TEST_P(ProxyJoinIntegrationTest, ProxyCloseEndsViewersWithGoingAway) {
 class ProxyFetchIntegrationTest : public ProxyJoinIntegrationTest {
  protected:
   // The viewer gets the origin's priorities before the origin's FETCH_OK.
-  folly::coro::Task<void> expectOriginPriorities(bool liveSubscriber) {
+  folly::coro::movable_task<void> expectOriginPriorities(bool liveSubscriber) {
     const std::map<AbsoluteLocation, uint64_t> history{
         {{1, 0}, 0}, {{2, 0}, 0}};
     origin_->history = &history;

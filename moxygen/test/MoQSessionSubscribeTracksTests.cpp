@@ -225,9 +225,8 @@ CO_TEST_P_X(
   co_await setupMoQSession();
   EXPECT_CALL(*serverPublisher, subscribeTracks(_, _))
       .WillOnce(
-          [this](
-              SubscribeTracks subTracks,
-              auto) -> folly::coro::Task<Publisher::SubscribeTracksResult> {
+          [this](SubscribeTracks subTracks, auto)
+              -> folly::coro::movable_task<Publisher::SubscribeTracksResult> {
             serverSession_->setPublishHandler(nullptr);
             co_return folly::makeUnexpected(
                 SubscribeTracksError{

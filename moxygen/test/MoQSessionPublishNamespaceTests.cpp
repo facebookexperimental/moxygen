@@ -42,9 +42,8 @@ CO_TEST_P_X(MoQSessionTest, PublishNamespaceAfterSubscribeHandlerCleared) {
   co_await setupMoQSession();
   EXPECT_CALL(*serverSubscriber, publishNamespace(_, _))
       .WillOnce(
-          [this](
-              auto pubNs,
-              auto) -> folly::coro::Task<Subscriber::PublishNamespaceResult> {
+          [this](auto pubNs, auto)
+              -> folly::coro::movable_task<Subscriber::PublishNamespaceResult> {
             serverSession_->setSubscribeHandler(nullptr);
             co_return folly::makeUnexpected(
                 PublishNamespaceError{

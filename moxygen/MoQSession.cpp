@@ -1489,7 +1489,7 @@ class RequestUpdateSequencer {
 // Awaits a handle's requestUpdate task and passes its result to done. An
 // exception becomes INTERNAL_ERROR with exceptionPhrase, or the exception text
 // if that is empty.
-folly::coro::Task<void> runRequestUpdate(
+folly::coro::movable_task<void> runRequestUpdate(
     // The task may outlive the publisher's reference to the handle.
     std::shared_ptr<void> handle,
     folly::coro::movable_task<RequestUpdateSequencer::Result> task,

@@ -1357,7 +1357,7 @@ TEST_F(MoQProxyJoiningTest, RejectedSubscribePreservesZeroRetryInterval) {
   EXPECT_CALL(*upstreamSession_, subscribe(_, _))
       .WillOnce(
           [&](SubscribeRequest request, std::shared_ptr<TrackConsumer>)
-              -> folly::coro::Task<Publisher::SubscribeResult> {
+              -> folly::coro::movable_task<Publisher::SubscribeResult> {
             co_await release;
             co_return folly::makeUnexpected(
                 SubscribeError{

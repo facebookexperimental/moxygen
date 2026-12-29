@@ -128,8 +128,8 @@ class SetupTokenCacheTest : public MoQSessionTest {
     co_return makeTrackStatusOkResult(request, AbsoluteLocation{0, 0});
   }
 
-  folly::coro::Task<Publisher::TrackStatusResult> recordTrackStatusTokens(
-      TrackStatus request) {
+  folly::coro::movable_task<Publisher::TrackStatusResult>
+  recordTrackStatusTokens(TrackStatus request) {
     auto& tokens = receivedTokens_.emplace_back();
     for (const auto& param : request.params) {
       tokens.emplace_back(
