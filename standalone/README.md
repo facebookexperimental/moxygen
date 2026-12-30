@@ -25,6 +25,7 @@ Or install manually:
 - zstd
 - boost (context, regex)
 - fmt
+- zlib
 - c-ares
 - gperf
 - googletest (for tests)
