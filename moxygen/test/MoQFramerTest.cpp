@@ -1772,6 +1772,77 @@ TEST_P(MoQFramerTest, ZeroLengthNormal) {
   EXPECT_EQ(*parseResult->objectHeader.length, 0);
 }
 
+TEST_P(MoQFramerTest, EmptyNormalDatagramWithEndOfGroupUsesPayloadForm) {
+  // An empty Normal object with End of Group must be written in the payload
+  // form (status=false): STATUS datagrams cannot express END_OF_GROUP, so
+  // taking the status branch would silently drop the flag.
+  folly::IOBufQueue writeBuf{folly::IOBufQueue::cacheChainLength()};
+  auto result = writer_.writeDatagramObject(
+      writeBuf,
+      TrackAlias(22),
+      {33, // group
+       0,  // subgroup
+       44, // id
+       55, // priority
+       ObjectStatus::NORMAL,
+       noExtensions(),
+       0},
+      nullptr,
+      /*endOfGroup=*/true);
+  ASSERT_TRUE(result.hasValue());
+  auto serialized = writeBuf.move();
+  folly::io::Cursor cursor(serialized.get());
+
+  auto dgType = parseDatagramType(cursor);
+  EXPECT_EQ(
+      dgType,
+      getDatagramType(
+          GetParam(),
+          /*status=*/false,
+          /*includeExtensions=*/false,
+          /*endOfGroup=*/true,
+          /*isObjectIdZero=*/false));
+  auto length = cursor.totalLength();
+  auto parseResult = parser_.parseDatagramObjectHeader(cursor, dgType, length);
+  ASSERT_TRUE(parseResult.hasValue());
+  EXPECT_EQ(parseResult->trackAlias, TrackAlias(22));
+  EXPECT_EQ(parseResult->objectHeader.group, 33);
+  EXPECT_EQ(parseResult->objectHeader.id, 44);
+  EXPECT_EQ(parseResult->objectHeader.priority, 55);
+  EXPECT_EQ(parseResult->objectHeader.status, ObjectStatus::NORMAL);
+  EXPECT_EQ(*parseResult->objectHeader.length, 0);
+  EXPECT_TRUE(parseResult->endOfGroup);
+}
+
+TEST_P(MoQFramerTest, NonNormalStatusDatagramIgnoresEndOfGroupFlag) {
+  // Non-NORMAL statuses stay in the status form; their End of Group is carried
+  // by the status itself, never by the datagram type bit.
+  folly::IOBufQueue writeBuf{folly::IOBufQueue::cacheChainLength()};
+  auto result = writer_.writeDatagramObject(
+      writeBuf,
+      TrackAlias(22),
+      {33, // group
+       0,  // subgroup
+       44, // id
+       55, // priority
+       ObjectStatus::END_OF_GROUP,
+       noExtensions(),
+       0},
+      nullptr,
+      /*endOfGroup=*/true);
+  ASSERT_TRUE(result.hasValue());
+  auto serialized = writeBuf.move();
+  folly::io::Cursor cursor(serialized.get());
+
+  auto dgType = parseDatagramType(cursor);
+  EXPECT_EQ(dgType, getDatagramType(GetParam(), true, false, false, false));
+  auto length = cursor.totalLength();
+  auto parseResult = parser_.parseDatagramObjectHeader(cursor, dgType, length);
+  ASSERT_TRUE(parseResult.hasValue());
+  EXPECT_EQ(parseResult->objectHeader.status, ObjectStatus::END_OF_GROUP);
+  EXPECT_FALSE(parseResult->endOfGroup);
+}
+
 TEST_P(MoQFramerTest, ParseStreamHeader) {
   ObjectHeader expectedObjectHeader = {
       33, // group
