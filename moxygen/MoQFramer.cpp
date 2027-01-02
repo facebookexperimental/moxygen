@@ -4427,8 +4427,14 @@ WriteResult MoQFrameWriter::writeDatagramObject(
   bool isObjectIdZero = (objectHeader.id == 0);
 
   requireConsistentPayload(objectHeader, hasLength, objectPayload.get());
-  const bool isStatus =
-      objectHeader.status != ObjectStatus::NORMAL || !hasLength;
+  // An empty Normal object can be sent in the payload form (with a zero-length
+  // payload), which is the only way to carry END_OF_GROUP: STATUS datagrams
+  // have no END_OF_GROUP bit. Only fall back to the status form for non-NORMAL
+  // statuses or for empty Normal objects without END_OF_GROUP.
+  const bool isEmptyNormalWithEndOfGroup =
+      objectHeader.status == ObjectStatus::NORMAL && !hasLength && endOfGroup;
+  const bool isStatus = !isEmptyNormalWithEndOfGroup &&
+      (objectHeader.status != ObjectStatus::NORMAL || !hasLength);
   writeVarint(
       writeBuf,
       folly::to_underlying(getDatagramType(
@@ -4459,7 +4465,7 @@ WriteResult MoQFrameWriter::writeDatagramObject(
   if (isStatus) {
     writeVarint(
         writeBuf, folly::to_underlying(objectHeader.status), size, error);
-  } else {
+  } else if (objectPayload) {
     writeBuf.append(std::move(objectPayload));
   }
   if (error) {
